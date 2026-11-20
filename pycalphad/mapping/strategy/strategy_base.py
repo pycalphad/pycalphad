@@ -80,12 +80,12 @@ class MapStrategy:
             else:
                 self.axis_lims[var] = (self.conditions[var][0], self.conditions[var][1])
 
-        self.models = kwargs.get('models', instantiate_models(self.dbf, self.components, self.phases))
+        self.models = kwargs.get('models') or instantiate_models(self.dbf, self.components, self.phases)
 
         state_vars = get_state_variables(self.models, self.conditions)
         self.num_potential_condition = len([av for av in self.axis_lims if av in state_vars])
         self.num_fixed_potentials = len([key for key in self.conditions if isinstance(key, (v.IndependentPotential, v.ChemicalPotential)) and key not in self.axis_vars])
-        self.phase_records = kwargs.get('phase_record_factory', PhaseRecordFactory(self.dbf, self.components, state_vars, self.models))
+        self.phase_records = kwargs.get('phase_record_factory') or PhaseRecordFactory(self.dbf, self.components, state_vars, self.models)
 
         # A component is absent at all points of the map if the conditions beside the axes leave no amount of it. The
         # composition of a point does not make a component absent: a composition set of the point with no amount can hold it.
