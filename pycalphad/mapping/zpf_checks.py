@@ -546,7 +546,8 @@ def check_global_min(zpf_line: ZPFLine, step_results: tuple[Point, list[Composit
 
 def check_similar_phase_composition(zpf_line: ZPFLine, step_results: tuple[Point, list[CompositionSet]], axis_data: Mapping, **kwargs):
     """
-    If two composition sets are close in composition, then we stop zpf line pre-maturely so that they don"t go on top of each other
+    If two composition sets of the same phase are close in composition, or swapped sides since the previous point
+    (the zpf line passed a critical point), then we stop zpf line pre-maturely so that they don"t go on top of each other
 
     If the composition are the same, it can result in ill-defined matrices in the solver
 
@@ -573,13 +574,17 @@ def check_similar_phase_composition(zpf_line: ZPFLine, step_results: tuple[Point
 
     new_point, orig_cs = step_results
     comp_sets = new_point.stable_composition_sets
+    prev_comp_sets = zpf_line.points[-1].stable_composition_sets
     for i in range(len(comp_sets)):
         for j in range(i+1, len(comp_sets)):
-            same_comp = np.allclose(comp_sets[i].X, comp_sets[j].X, atol=10*COMP_DIFFERENCE_TOL)
-            same_phase = comp_sets[i].phase_record.phase_name == comp_sets[j].phase_record.phase_name
-            if same_comp and same_phase:
+            if comp_sets[i].phase_record.phase_name != comp_sets[j].phase_record.phase_name:
+                continue
+            diff = np.asarray(comp_sets[i].X) - np.asarray(comp_sets[j].X)
+            same_comp = np.allclose(diff, 0, atol=10*COMP_DIFFERENCE_TOL)
+            crossed = len(prev_comp_sets) == len(comp_sets) and np.dot(diff, np.asarray(prev_comp_sets[i].X) - np.asarray(prev_comp_sets[j].X)) < 0
+            if same_comp or crossed:
                 zpf_line.status = ZPFState.REACHED_LIMIT
-                _log.info(f"Two composition sets have the same composition. Ending ZPF line. {comp_sets[i]} = {comp_sets[j]}")
+                _log.info(f"Two composition sets have the same composition or passed a critical point. Ending ZPF line. {comp_sets[i]}, {comp_sets[j]}")
                 return None
     return None
 

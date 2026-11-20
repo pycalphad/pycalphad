@@ -1592,3 +1592,18 @@ def test_transition_at_one_temperature_has_one_node_with_the_liquid(load_databas
     assert len(nodes) == 1 and sorted(nodes[0].stable_phases) == ["H_LA2O3", "ION", "X_LA2O3"]
     x_oxygen = sorted(cs.X[1] for cs in nodes[0].stable_composition_sets)
     np.testing.assert_allclose(x_oxygen, [0.526234, 0.588023, 0.588023], atol=1e-5)
+
+
+@select_database("alzn_mey.tdb")
+def test_miscibility_gap_zpf_line_ends_at_critical_point(load_database):
+    """
+    The fcc miscibility gap of Al-Zn is mapped up to its critical point (625.7 K), not back down the other side
+    """
+    dbf = load_database()
+    strategy = TielineStrategy(dbf, ["AL", "ZN", "VA"], ["FCC_A1"], {v.N: 1, v.P: 101325, v.T: (500, 700, 10), v.X("ZN"): (0, 1, 0.02)})
+    strategy.add_nodes_from_conditions({v.N: 1, v.P: 101325, v.T: 550, v.X("ZN"): 0.4})
+    strategy.do_map()
+    Ts = [zpf_line.get_var_list(v.T) for zpf_line in strategy.zpf_lines]
+    assert max(np.max(T) for T in Ts) > 625
+    # The two composition sets swap sides past the critical point, so T has a maximum inside the line if it continues
+    assert all(np.argmax(T) in (0, len(T) - 1) for T in Ts)
