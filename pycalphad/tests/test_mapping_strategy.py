@@ -446,7 +446,7 @@ def test_ternary_strategy_process_metastable_node(load_database):
     This is done by purposely creating a known metastable node, which
     the TielineStrategy should be able to detect whether a node is metastable
     and perform the following:
-        a) if node is metastable, do not add to node queue and end the zpf line
+        a) if node is metastable, do not add to node queue and step again with a smaller step
         b) if node is stable, add to node queue
     """
     # Create system
@@ -476,12 +476,13 @@ def test_ternary_strategy_process_metastable_node(load_database):
     metastable_point = point_from_equilibrium(dbf, comps, metastable_phases, eq_conds, models=models, phase_record_factory=phase_record_factory)
     metastable_node = Node(metastable_point.global_conditions, metastable_point.chemical_potentials, [], metastable_point.stable_composition_sets, None)
 
-    # In _process_new_node, this will fail the global min check and end the zpf line
+    # In _process_new_node, this will fail the global min check, so the zpf line steps again with a smaller step
     num_nodes = len(strategy.node_queue.nodes)
+    delta = strategy.zpf_lines[0].current_delta
     strategy._process_new_node(strategy.zpf_lines[0], metastable_node)
-    # Test that zpf line was kept, but ended
     assert len(strategy.zpf_lines) == 1
-    assert strategy.zpf_lines[0].status == ZPFState.FAILED
+    assert strategy.zpf_lines[0].status == ZPFState.NOT_FINISHED
+    assert strategy.zpf_lines[0].current_delta < delta
     assert len(strategy.node_queue.nodes) == num_nodes
 
     # _process_new_node with correct/stable node
@@ -861,9 +862,9 @@ def test_circular_loop_check_normalizes_axes():
     assert np.max(x_liq) > 0.95
 
 @select_database("GaLa-11Idb.tdb")
-def test_automatic_starting_points_keep_forced_starting_points(load_database):
+def test_narrow_field_from_coarse_edge_step_map(load_database):
     """
-    Parentless recovery nodes from the edge step maps are kept, e.g. for the narrow La BCC window (1134-1194 K)
+    The narrow La BCC window (1134-1194 K) is mapped from an edge step map whose coarse step goes past it
     """
     from pycalphad.mapping.primitives import MIN_COMPOSITION
     dbf = load_database()
@@ -872,13 +873,13 @@ def test_automatic_starting_points_keep_forced_starting_points(load_database):
     conds = {v.P: 101325, v.N: 1, v.T: (1100, 1250, 20), v.X("LA"): (0.9, 1, 0.05)}
     strategy = TielineStrategy(dbf, ["GA", "LA", "VA"], phases, conds)
     # Step map of the automatic starting point search along the x(LA)=1 edge of the full Ga-La map (300-4000 K).
-    # Its coarse step (dT = 185 K) jumps over the BCC window to a metastable FCC_A1+LIQUID node, and the step map
-    # only records the LIQUID+BCC_A2 field by the recovery point that it force-adds (without a parent) below the node
+    # Its coarse step (dT = 185 K) jumps over the BCC window to a metastable FCC_A1+LIQUID node, so it steps again
+    # with smaller steps and finds the BCC_A2+LIQUID node
     step_conds = {v.P: 101325, v.N: 1, v.T: (300, 4000, 185), v.X("LA"): 1 - MIN_COMPOSITION}
     step = StepStrategy(dbf, ["GA", "LA", "VA"], phases, step_conds, models=strategy.models, phase_record_factory=strategy.phase_records)
     step.do_map()
     bcc_liquid_nodes = [node for node in step.node_queue.nodes if sorted(node.stable_phases) == ["BCC_A2", "LIQUID"]]
-    assert len(bcc_liquid_nodes) == 1 and bcc_liquid_nodes[0].parent is None
+    assert len(bcc_liquid_nodes) == 1 and bcc_liquid_nodes[0].parent is not None
 
     strategy.add_starting_points_from_step(step)
     strategy.do_map()
