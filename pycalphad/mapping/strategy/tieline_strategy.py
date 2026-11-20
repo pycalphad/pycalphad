@@ -16,7 +16,7 @@ from pycalphad.core.conditions import condition_rows
 from pycalphad.property_framework.computed_property import LinearCombination
 from pycalphad.property_framework.units import to_display_units
 
-from pycalphad.mapping.primitives import ZPFLine, Node, Point, ExitHint, Direction, MIN_COMPOSITION, ZPFState, _eq_compset, _get_phase_specific_variable
+from pycalphad.mapping.primitives import Node, Point, ExitHint, Direction, MIN_COMPOSITION, _eq_compset, _get_phase_specific_variable
 from pycalphad.mapping.starting_points import point_from_equilibrium
 import pycalphad.mapping.zpf_equilibrium as zeq
 import pycalphad.mapping.utils as map_utils
@@ -608,23 +608,6 @@ class TielineStrategy(MapStrategy):
                 _log.info("Point has already been added")
         else:
             _log.info("Could not find a new node from conditions")
-
-    def _process_new_node(self, zpf_line: ZPFLine, new_node: Node):
-        """
-        Post global min check after finding node to ensure it's not a metastable node
-        If it is, the zpf line is ended and the node is not added
-        """
-        _log.info("Checking if new node is metastable")
-        cs_result = zeq._find_global_min_cs(new_node, system_info=self.system_info, pdens=self.GLOBAL_MIN_PDENS, tol=self.GLOBAL_MIN_TOL)
-        if cs_result is not None:
-            if not zeq._detect_degenerate_phase(new_node, cs_result[0]):
-                cs_result = None
-        if cs_result is None:
-            _log.info("Global eq check on new node passed")
-            super()._process_new_node(zpf_line, new_node)
-        else:
-            _log.info("Global eq check failed. New node is metastable. Ending current zpf line.")
-            zpf_line.status = ZPFState.FAILED
 
     def get_invariant_data(self, x: v.StateVariable, y: v.StateVariable, global_x: bool = False, global_y: bool = False) -> list[PhaseRegionData]:
         """

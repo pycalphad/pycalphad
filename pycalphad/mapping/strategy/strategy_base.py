@@ -422,10 +422,21 @@ class MapStrategy:
 
     def _process_new_node(self, zpf_line: ZPFLine, new_node: Node):
         """
-        Back tracks zpf line until the angle between the last edge on the zpf line and the edge connect to the node is greater than 90 (dot product > 0)
+        If another phase is stable at the new node, the step went past an earlier node, so the zpf line steps again with a smaller step
+
+        Otherwise, back tracks zpf line until the angle between the last edge on the zpf line and the edge connect to the node is greater than 90 (dot product > 0)
 
         TODO: while this should allow for performing global min check every couple iterations, this is very iffy. It's fine for now since the global check interval defaults to 1
         """
+        if zeq.find_global_min_point(new_node, self.system_info, self.GLOBAL_MIN_PDENS, self.GLOBAL_MIN_TOL) is not None:
+            _log.info(f"Node {new_node.stable_phases}, {new_node.global_conditions} is metastable. Stepping again with a smaller step.")
+            zpf_line.current_delta *= self.DELTA_SCALE
+            if zpf_line.current_delta / self.axis_delta[zpf_line.axis_var] < self.MIN_DELTA_RATIO:
+                zpf_line.status = ZPFState.FAILED
+            else:
+                zpf_line.status = ZPFState.NOT_FINISHED
+            return
+
         _log.info("Back tracking zpf line to add node")
         node_pos = np.array([new_node.get_property(av) for av in self.axis_vars])
         orig_len = len(zpf_line.points)
