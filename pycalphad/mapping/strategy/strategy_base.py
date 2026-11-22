@@ -11,13 +11,44 @@ from pycalphad.core.composition_set import CompositionSet
 from pycalphad.core.condition_rows import condition_rows
 
 
-from pycalphad.mapping.primitives import ZPFLine, NodeQueue, Node, Point, ExitHint, Direction, ZPFState, _eq_compset
+from pycalphad.property_framework.units import to_display_units
+
+from pycalphad.mapping.primitives import ZPFLine, NodeQueue, Node, Point, ExitHint, Direction, ZPFState, _eq_compset, _get_phase_specific_variable
 from pycalphad.mapping.starting_points import point_from_equilibrium
 import pycalphad.mapping.zpf_equilibrium as zeq
 import pycalphad.mapping.zpf_checks as zchk
 import pycalphad.mapping.utils as map_utils
+from pycalphad.mapping.strategy.strategy_data import SinglePhaseData, StrategyData, PhaseRegionData
 
 _log = logging.getLogger(__name__)
+
+def _tieline_compositions(point: Point):
+    """
+    Phase compositions of point, ordered by phase name
+    """
+    rows = sorted((cs.phase_record.phase_name, tuple(np.asarray(cs.X, dtype=float))) for cs in point.stable_composition_sets)
+    return np.array([comps for _, comps in rows])
+
+def _same_tieline(key, other_key, potential_tol: float = 0.75, composition_tol: float = 0.01):
+    """
+    Compares tie-line keys from MapStrategy._tieline_key, with potential_tol in axis steps and composition_tol in mole fraction
+    """
+    phases, potentials, comps = key
+    other_phases, other_potentials, other_comps = other_key
+    if phases != other_phases or comps.shape != other_comps.shape:
+        return False
+    if len(potentials) > 0 and np.amax(np.abs(potentials - other_potentials)) >= potential_tol:
+        return False
+    return np.amax(np.abs(comps - other_comps)) < composition_tol
+
+def _get_phase_local_property(point: Point, comp_set: CompositionSet, var: v.StateVariable):
+    """
+    Local property of the composition set in point with the same phase as comp_set
+    """
+    phase_name = comp_set.phase_record.phase_name
+    candidates = [cs for cs in point.stable_composition_sets if cs.phase_record.phase_name == phase_name]
+    closest = min(candidates, key=lambda cs: np.amax(np.abs(np.asarray(cs.X) - np.asarray(comp_set.X))))
+    return point.get_local_property(closest, var)
 
 class MapStrategy:
     """
@@ -164,14 +195,11 @@ class MapStrategy:
         """
         return self.axis_delta[av]
 
-    def _other_av(self, av):
+    def _other_avs(self, av):
         """
-        Returns other axis variable if there are two free variables
+        Returns the axis variables other than av, which are freed when stepping in av
         """
-        if len(self.axis_vars) == 1:
-            return None
-        else:
-            return self.axis_vars[1-self.axis_vars.index(av)]
+        return [other for other in self.axis_vars if other != av]
 
     def add_nodes_from_conditions(self, conditions: dict[v.StateVariable, float], direction: Direction = None, force_add: bool = True):
         """
@@ -188,18 +216,23 @@ class MapStrategy:
         if point is None:
             _log.info(f"Point could not be found from {conditions}")
             return False
-        _log.info(f"Adding point {point.fixed_phases}, {point.free_phases}, {point.global_conditions}")
+        return self._add_starting_point(point, direction, force_add)
 
+    def _add_starting_point(self, point: Point, direction: Direction = None, force_add: bool = True):
+        """
+        Adds point as a starting node (see add_nodes_from_conditions)
+        """
+        _log.info(f"Adding point {point.fixed_phases}, {point.free_phases}, {point.global_conditions}")
         exit_hint, direction, err_reason = self._validate_custom_starting_point(point, direction)
         if err_reason is not None:
-            _log.info(f"Point could not be added at {conditions}. {err_reason}")
+            _log.info(f"Point could not be added at {point.global_conditions}. {err_reason}")
             return False
 
         if exit_hint == ExitHint.NORMAL:
             self.node_queue.add_node(self._create_node_from_point(point, None, None, None, exit_hint), force_add)
         else:
             if direction is None:
-                _log.info(f"No direction is given, adding point from {conditions} with both directions")
+                _log.info(f"No direction is given, adding point from {point.global_conditions} with both directions")
                 self.node_queue.add_node(self._create_node_from_point(point, None, None, Direction.POSITIVE, ExitHint.POINT_IS_EXIT), force_add)
                 self.node_queue.add_node(self._create_node_from_point(point, None, None, Direction.NEGATIVE, ExitHint.POINT_IS_EXIT), force_add)
             else:
@@ -354,7 +387,7 @@ class MapStrategy:
         if hit_axis_limit and new_conds[axis_var] == point.global_conditions[axis_var]:
             return None
         _log.info(f"Stepping point {point.fixed_phases}, {point.free_phases}, {point.global_conditions} along {axis_var}, {axis_delta*direction.value}")
-        return zeq.update_equilibrium_with_new_conditions(point, new_conds, self._other_av(axis_var))
+        return zeq.update_equilibrium_with_new_conditions(point, new_conds, self._other_avs(axis_var))
 
     def _step_zpf_line(self, zpf_line: ZPFLine):
         """
@@ -563,23 +596,15 @@ class MapStrategy:
             We"ll skip the other two checks (axis lims/distance and similar compositions) since technically, these are valid points that can be added
 
         The composition sets of the node that the point leaves behind are candidates of the global min check: the point is an exit of the node in the direction in which they are not stable
-        """
-        # For stepping, there is no other variable
-        # For tielines and isopleths, we keep track of the other av
-        #   This is mainly to check which axis variable changes the least when stepping
-        #   Where we want to be stepping in the variable that changes the other variable the least
-        if len(self.axis_vars) == 1:
-            other_av, other_av_val = None, None
-        else:
-            other_av = self.axis_vars[1-self.axis_vars.index(axis_var)]
-            other_av_val = point.get_property(other_av)
 
+        Returns the step size if stepping works, otherwise None
+        """
         # Set the starting delta to be the minimum (delta * min_delta_ratio). Then if direction is
         # successful, we can scale the delta after successful zpf line iterations
         curr_delta = self.axis_delta[axis_var] * self.MIN_DELTA_RATIO
         new_conds, hit_axis_limit = self._step_conditions(point, axis_var, curr_delta, self.axis_lims[axis_var], direction)
         if not hit_axis_limit:
-            step_results = zeq.update_equilibrium_with_new_conditions(point, new_conds, self._other_av(axis_var))
+            step_results = zeq.update_equilibrium_with_new_conditions(point, new_conds, self._other_avs(axis_var))
 
             extra_args = {
                 "system_info": self.system_info,
@@ -600,15 +625,137 @@ class MapStrategy:
                     valid_point = False
                     break
 
-            # If valid point, then record the change in the other axis and return both deltas
             if valid_point:
-                other_av_delta = None
-                new_point, orig_cs = step_results
-                if other_av is not None:
-                    new_other_av_val = new_point.get_property(other_av)
-                    other_av_delta = abs(other_av_val - new_other_av_val)
-                return curr_delta, other_av_delta
+                return curr_delta
 
         # If stepping failed, then returned None
         _log.info(f"Stepping point {point.fixed_phases}, {point.free_phases}, {point.global_conditions}, {direction} failed with step size {curr_delta}.")
         return None
+
+    def _tieline_key(self, point: Point):
+        """
+        Stable phases, potential-axis coordinates (in axis steps) and phase compositions of the tie-line through point
+        """
+        potential_axes = [av for av in self.axis_vars if map_utils.is_state_variable(av)]
+        potentials = np.array([np.squeeze(point.get_property(av)) / self.normalize_factor(av) for av in potential_axes], dtype=float)
+        return sorted(point.stable_phases), potentials, _tieline_compositions(point)
+
+    def _exit_already_mapped(self, exit_point: Point, axis_var: v.StateVariable, direction: Direction, distance_tol: float = 0.25):
+        """
+        Returns True if a zpf line through the same tie-line as exit_point already continues more than distance_tol (in axis steps) past it in direction
+        """
+        exit_key = self._tieline_key(exit_point)
+        free_cs = exit_point.free_composition_sets[0]
+        norm = self.normalize_factor(axis_var)
+        exit_pos = exit_point.get_local_property(free_cs, axis_var) / norm
+        for zpf_line in self.zpf_lines:
+            if sorted(zpf_line.stable_phases) != exit_key[0]:
+                continue
+            points = zpf_line.points
+            # Distance past exit_point (in axis steps) of the free phase, since global composition depends on which phase is fixed
+            distances = None
+            for i, line_point in enumerate(points):
+                if not _same_tieline(exit_key, self._tieline_key(line_point)):
+                    continue
+                if distances is None:
+                    distances = [(_get_phase_local_property(p, free_cs, axis_var) / norm - exit_pos) * direction.value for p in points]
+                for step in [-1, 1]:
+                    j = i
+                    while distances[j] <= distance_tol:
+                        if not 0 <= j + step < len(points) or distances[j + step] < distances[j]:
+                            break
+                        j += step
+                    if distances[j] > distance_tol:
+                        _log.info(f"Point {exit_point.stable_phases}, {exit_point.global_conditions} is already mapped by zpf line {zpf_line.stable_phases} along {axis_var}, {direction}. Skipping.")
+                        return True
+        return False
+
+    def get_invariant_data(self, x: v.StateVariable, y: v.StateVariable, global_x: bool = False, global_y: bool = False) -> list[PhaseRegionData]:
+        """
+        Create a dictionary of data for invariant plotting.
+
+        Parameters
+        ----------
+        x : v.StateVariable
+            The state variable to be used for the x-axis.
+        y : v.StateVariable
+            The state variable to be used for the y-axis.
+        global_x : bool
+            Whether variable x applies to the global system
+        global_y : bool
+            Whether variable y applies to the global system
+
+        Returns
+        -------
+        list of PhaseRegionData, which stores of list of SinglePhaseData with
+        x, y coordinates for each phase in the invariant reaction
+        """
+        self._ensure_mapped()
+        if hasattr(x, 'phase_name') and x.phase_name is None:
+            if not global_x:
+                x = copy.copy(x)
+                x.phase_name = '*'
+
+        if hasattr(y, 'phase_name') and y.phase_name is None:
+            if not global_y:
+                y = copy.copy(y)
+                y.phase_name = '*'
+
+        invariant_data = []
+        for node in self.node_queue.nodes:
+            # Nodes have one more composition set than the zpf lines
+            if len(node.stable_composition_sets) == len(self.axis_vars) + 1:
+                node_phases = node.stable_phases_with_multiplicity
+                data = []
+                for p in node_phases:
+                    x_var = _get_phase_specific_variable(p, x)
+                    y_var = _get_phase_specific_variable(p, y)
+                    x_data = to_display_units(node.get_property(x_var), node.stable_composition_sets, x_var)
+                    y_data = to_display_units(node.get_property(y_var), node.stable_composition_sets, y_var)
+                    data.append(SinglePhaseData(p, x_data, y_data))
+                invariant_data.append(StrategyData(data))
+
+        return invariant_data
+
+    def get_tieline_data(self, x: v.StateVariable, y: v.StateVariable, global_x: bool = False, global_y: bool = False) -> list[PhaseRegionData]:
+        """
+        Create a dictionary of data for plotting ZPF lines.
+
+        Parameters
+        ----------
+        x : v.StateVariable
+            The state variable to be used for the x-axis.
+        y : v.StateVariable
+            The state variable to be used for the y-axis.
+        global_x : bool
+            Whether variable x applies to the global system
+        global_y : bool
+            Whether variable y applies to the global system
+
+        Returns
+        -------
+        list of PhaseRegionData, which stores of list of SinglePhaseData with
+        x, y coordinates of the phase boundary for each phase
+        """
+        self._ensure_mapped()
+        if hasattr(x, 'phase_name') and x.phase_name is None:
+            if not global_x:
+                x = copy.copy(x)
+                x.phase_name = '*'
+
+        if hasattr(y, 'phase_name') and y.phase_name is None:
+            if not global_y:
+                y = copy.copy(y)
+                y.phase_name = '*'
+
+        zpf_data = []
+        for zpf_line in self.zpf_lines:
+            phases = zpf_line.stable_phases_with_multiplicity
+            data = []
+            for p in phases:
+                x_data = zpf_line.get_var_list(_get_phase_specific_variable(p, x))
+                y_data = zpf_line.get_var_list(_get_phase_specific_variable(p, y))
+                data.append(SinglePhaseData(p, x_data, y_data))
+            zpf_data.append(StrategyData(data))
+
+        return zpf_data
