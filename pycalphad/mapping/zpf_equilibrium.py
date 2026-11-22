@@ -17,7 +17,7 @@ import pycalphad.mapping.utils as map_utils
 
 _log = logging.getLogger(__name__)
 
-def update_equilibrium_with_new_conditions(point: Point, new_conditions: dict[v.StateVariable, str], free_var: v.StateVariable = None):
+def update_equilibrium_with_new_conditions(point: Point, new_conditions: dict[v.StateVariable, str], free_vars: list[v.StateVariable] = ()):
     """
     Update the point with a new set of conditions.
 
@@ -29,9 +29,9 @@ def update_equilibrium_with_new_conditions(point: Point, new_conditions: dict[v.
         The point to update.
     new_conditions : dict[v.StateVariable, str]
         The new set of conditions to apply.
-    free_var : v.StateVariable, optional
-        The variable to free when updating conditions. This is typically required
-        if a fixed composition set is specified, ensuring the Gibbs phase rule is conserved.
+    free_vars : list[v.StateVariable], optional
+        The variables to free when updating conditions, one per fixed composition set,
+        so that the Gibbs phase rule is conserved.
 
     Returns
     -------
@@ -51,8 +51,8 @@ def update_equilibrium_with_new_conditions(point: Point, new_conditions: dict[v.
         new_state_conds = map_utils.get_statevars_array(new_conditions, state_variables)
         cs.update(cs.dof[len(state_variables):], cs.NP, new_state_conds)
 
-    # Remove free variable condition if given - this assumes that Gibbs phase rule will be satisfy if done
-    if free_var is not None:
+    # Remove free variable conditions - this assumes that Gibbs phase rule will be satisfied if done
+    for free_var in free_vars:
         del new_conditions[free_var]
 
     # Keep track of original composition sets (these will be updated with the solver, but the original list will remain even if a phase becomes unstable)
@@ -65,8 +65,8 @@ def update_equilibrium_with_new_conditions(point: Point, new_conditions: dict[v.
     except Exception:
         return None
 
-    # Add free variable back
-    if free_var is not None:
+    # Add free variables back
+    for free_var in free_vars:
         new_conditions[free_var] = free_var.compute_property(comp_sets, new_conditions, results.chemical_potentials)
 
     new_point = Point(new_conditions, np.array(results.chemical_potentials), [cs for cs in comp_sets if cs.fixed], [cs for cs in comp_sets if not cs.fixed])

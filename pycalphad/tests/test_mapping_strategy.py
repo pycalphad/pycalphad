@@ -773,13 +773,13 @@ def test_degenerate_tieline_rejected_above_congruent_melting(load_database):
 
     conds = copy.deepcopy(zpf_point.global_conditions)
     conds[v.T] = 1135
-    below_results = update_equilibrium_with_new_conditions(zpf_point, conds, v.X("TE"))
+    below_results = update_equilibrium_with_new_conditions(zpf_point, conds, [v.X("TE")])
     assert below_results is not None
     assert not _degenerate_zero_width_tieline(below_results[0].stable_composition_sets)
 
     conds = copy.deepcopy(below_results[0].global_conditions)
     conds[v.T] = 1140
-    above_results = update_equilibrium_with_new_conditions(below_results[0], conds, v.X("TE"))
+    above_results = update_equilibrium_with_new_conditions(below_results[0], conds, [v.X("TE")])
     # No liquid is in equilibrium with AL2TE3_BETA above its melting point, so the solve fails or ends at zero width
     assert above_results is None or _degenerate_zero_width_tieline(above_results[0].stable_composition_sets)
 

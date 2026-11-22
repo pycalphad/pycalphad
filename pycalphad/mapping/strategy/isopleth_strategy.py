@@ -274,9 +274,8 @@ class IsoplethStrategy(MapStrategy):
         # Axis variable is determined by dot derivative at the point (unlike binary, we know which composition set to fix based off the exit)
         axis_var = _point_slope(exit_point, self.axis_vars, norm)
         for d in directions:
-            dir_results = self._test_direction(exit_point, axis_var, d, node)
-            if dir_results is not None:
-                av_delta, other_av_delta = dir_results
+            av_delta = self._test_direction(exit_point, axis_var, d, node)
+            if av_delta is not None:
                 _log.info(f"Found direction: {axis_var, d, av_delta} for point {exit_point.fixed_phases}, {exit_point.free_phases}, {exit_point.global_conditions}")
                 return exit_point, axis_var, d, av_delta
 
