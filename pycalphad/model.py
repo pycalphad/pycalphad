@@ -1160,6 +1160,11 @@ class Model(object):
     def twostate_energy(self, dbe):
         """
         Return the energy from liquid-amorphous two-state model.
+
+        A lone endmember GD in an ordinary CEF phase describes that endmember's
+        two states. Weight its Gibbs contribution, not its gap, by the
+        endmember fraction. Multiple GD records and GD interactions retain the
+        phase-wide gap interpolation.
         """
         phase = dbe.phases[self.phase_name]
         if phase.model_hints.get('ordered_phase', False):
@@ -1170,10 +1175,28 @@ class Model(object):
             (where('parameter_type') == 'GD') & \
             (where('constituent_array').test(self._array_validity))
         )
+        gd_params = param_search(gd_param_query)
+        if not gd_params:
+            return S.Zero
         gd = self.redlich_kister_sum(phase, param_search, gd_param_query)
+        rt = v.R * v.T
+        if (len(gd_params) == 1 and gd_params[0]['parameter_order'] == 0
+                and not phase.model_hints.get('ordered_phase', False)
+                and not phase.model_hints.get('ionic_liquid_2SL', False)):
+            array = gd_params[0]['constituent_array']
+            if all(len(subl) == 1 and subl[0] != v.Species('*') for subl in array):
+                fraction = Mul(*(v.Y(phase.name, i, subl[0]) for i, subl in enumerate(array)))
+                # Cancel the exact CEF weight symbolically, before evaluating
+                # any site fractions. A missing GD is not a zero physical gap.
+                gap = (gd / fraction) / rt
+                # Shift both Boltzmann exponents by a smooth lower bound on
+                # min(0, gap). This is an exact log-sum-exp rearrangement,
+                # not a gap correction, and avoids overflow near dilution.
+                shift = (gap - Pow(1 + gap**2, S.Half)) / 2
+                return fraction * rt * (shift - log(exp(shift) + exp(shift - gap)))
         if gd == S.Zero:
             return S.Zero
-        return -v.R * v.T * log(1 + exp(-gd / (v.R * v.T)))
+        return -rt * log(1 + exp(-gd / rt))
 
     @staticmethod
     def _einstein_function(theta):

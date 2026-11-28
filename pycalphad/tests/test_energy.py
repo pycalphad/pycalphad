@@ -5,7 +5,7 @@ correct abstract syntax tree for the energy.
 
 import pytest
 from symengine import S
-from pycalphad import Database, Model, ReferenceState
+from pycalphad import Database, Model, ReferenceState, calculate
 from pycalphad.tests.fixtures import select_database, load_database
 from pycalphad.core.errors import DofError
 import pycalphad.variables as v
@@ -212,6 +212,89 @@ def test_xiong_magnetic_energy(load_database, phase_name, x_ni, temperature, exp
                  {v.T: temperature, v.SiteFraction(phase_name, 0, 'CR'): 1 - x_ni,
                   v.SiteFraction(phase_name, 0, 'NI'): x_ni, v.SiteFraction(phase_name, 1, 'VA'): 1},
                  expected, mode='sympy')
+
+
+def _twostate_gas_database(fe_gap, c_gap=None):
+    db = f"""
+    ELEMENT C  GRAPHITE 12.011 0 0 !
+    ELEMENT FE BCC_A2   55.845 0 0 !
+    TYPE_DEFINITION % SEQ * !
+    PHASE GAS % 1 1 !
+    CONSTITUENT GAS :C,FE: !
+    PARAMETER G(GAS,C;0)   1 0;        6000 N !
+    PARAMETER G(GAS,FE;0)  1 0;        6000 N !
+    PARAMETER GD(GAS,FE;0) 1 {fe_gap}; 6000 N !
+    """
+    if c_gap is not None:
+        db += f"PARAMETER GD(GAS,C;0) 1 {c_gap}; 6000 N !"
+    return Database(db)
+
+
+@pytest.mark.parametrize("expression, intercept, slope", [
+    ("10000", 10000, 0),
+    ("0", 0, 0),
+    ("10000-10*T", 10000, -10),
+    ("-1E7", -1e7, 0),
+])
+def test_single_endmember_gd_weights_the_gibbs_contribution(expression, intercept, slope):
+    db = _twostate_gas_database(expression)
+    t = np.array([1., 1000., 2000.])
+    rt = float(v.R) * t[:, None]
+    gap = intercept + slope * t[:, None]
+    x_fe = np.array([0., 1e-6, .5, 1.])
+    y = np.column_stack((1 - x_fe, x_fe))
+    gm = calculate(db, ['C', 'FE'], 'GAS', T=t, P=101325., points=y).GM.values[0, 0]
+    gm_c = calculate(db, ['C'], 'GAS', T=t, P=101325., points=[[1.]]).GM.values.ravel()
+    gm_fe = calculate(db, ['FE'], 'GAS', T=t, P=101325., points=[[1.]]).GM.values.ravel()
+    fe_twostate = -rt * np.logaddexp(0., -gap / rt)
+    ideal = np.zeros(len(y))
+    ideal[1:-1] = np.sum(y[1:-1] * np.log(y[1:-1]), axis=1)
+    np.testing.assert_allclose(gm, rt * ideal + x_fe * fe_twostate, rtol=0, atol=1e-8)
+    np.testing.assert_allclose([gm_c, gm_fe], gm[:, [0, -1]].T, rtol=0, atol=1e-8)
+
+
+def test_single_endmember_gd_properties_at_a_zero_gap():
+    intercept, slope, t = 10000., -10., 1000.
+    db = _twostate_gas_database(f"{intercept}+({slope})*T")
+    r = float(v.R)
+    # The two states have equal populations here, but different enthalpies.
+    h = intercept / 2
+    s = h / t + r * np.log(2.)
+    cp = .25 * intercept**2 / (r * t**2)
+    for output, expected in [('HM', h), ('SM', s), ('CPM', cp)]:
+        result = calculate(db, ['C', 'FE'], 'GAS', T=t, P=101325., output=output,
+                           points=np.array([[1., 0.], [0., 1.]])).get(output).values.ravel()
+        np.testing.assert_allclose(result, [0., expected], rtol=0, atol=1e-8)
+
+
+def test_complete_twostate_gaps_are_still_interpolated_before_partitioning():
+    db = _twostate_gas_database(fe_gap=10000, c_gap=5000)
+    t = 1000
+    rt = float(v.R) * t
+    gm = calculate(db, ['C', 'FE'], 'GAS', T=t, P=101325., points=[[.5, .5]]).GM.item()
+    expected = -rt * np.log(2.) - rt * np.logaddexp(0., -7500. / rt)
+    np.testing.assert_allclose(gm, expected, rtol=0, atol=1e-8)
+
+
+def test_single_endmember_gd_with_vacancy_sublattice_is_normalized_once():
+    db = Database("""
+        ELEMENT C  GRAPHITE 12.011 0 0 !
+        ELEMENT FE BCC_A2   55.845 0 0 !
+        ELEMENT VA VACUUM    0.000 0 0 !
+        TYPE_DEFINITION % SEQ * !
+        PHASE BCC_A2 % 2 2 1 !
+        CONSTITUENT BCC_A2 :C,FE:VA: !
+        PARAMETER G(BCC_A2,C:VA;0)   1 0;     6000 N !
+        PARAMETER G(BCC_A2,FE:VA;0)  1 0;     6000 N !
+        PARAMETER GD(BCC_A2,FE:VA;0) 1 10000; 6000 N !
+    """)
+    t = 1000
+    rt = float(v.R) * t
+    points = np.array([[1., 0., 1.], [.5, .5, 1.], [0., 1., 1.]])
+    gm = calculate(db, ['C', 'FE', 'VA'], 'BCC_A2', T=t, P=101325., points=points).GM.values.ravel()
+    fe_twostate = -rt * np.logaddexp(0., -10000. / rt) / 2
+    np.testing.assert_allclose(gm, [0., -rt * np.log(2.) + .5 * fe_twostate, fe_twostate],
+                               rtol=0, atol=1e-8)
 
 
 # TERNARY TESTS
