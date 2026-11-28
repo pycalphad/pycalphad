@@ -4,6 +4,7 @@ calculations under specified conditions.
 """
 import copy
 import itertools
+import math
 import warnings
 from symengine import exp, log, Abs, Add, And, Float, Mul, Piecewise, Pow, S, sin, StrictGreaterThan, Symbol, zoo, oo
 from tinydb import where
@@ -1159,12 +1160,12 @@ class Model(object):
 
     def twostate_energy(self, dbe):
         """
-        Return the energy from liquid-amorphous two-state model.
+        Return the energy from the liquid-amorphous two-state model.
 
-        A lone endmember GD in an ordinary CEF phase describes that endmember's
-        two states. Weight its Gibbs contribution, not its gap, by the
-        endmember fraction. Multiple GD records and GD interactions retain the
-        phase-wide gap interpolation.
+        A CEF endmember participates only if it has a GD record (including
+        an explicitly zero gap). The participating fraction multiplies the
+        partition energy of the mean gap over those endmembers. GD interaction
+        terms modify that gap, but do not enable two states on their own.
         """
         phase = dbe.phases[self.phase_name]
         if phase.model_hints.get('ordered_phase', False):
@@ -1178,25 +1179,47 @@ class Model(object):
         gd_params = param_search(gd_param_query)
         if not gd_params:
             return S.Zero
-        gd = self.redlich_kister_sum(phase, param_search, gd_param_query)
+
         rt = v.R * v.T
-        if (len(gd_params) == 1 and gd_params[0]['parameter_order'] == 0
-                and not phase.model_hints.get('ordered_phase', False)
-                and not phase.model_hints.get('ionic_liquid_2SL', False)):
-            array = gd_params[0]['constituent_array']
-            if all(len(subl) == 1 and subl[0] != v.Species('*') for subl in array):
-                fraction = Mul(*(v.Y(phase.name, i, subl[0]) for i, subl in enumerate(array)))
-                # Cancel the exact CEF weight symbolically, before evaluating
-                # any site fractions. A missing GD is not a zero physical gap.
-                gap = (gd / fraction) / rt
-                # Shift both Boltzmann exponents by a smooth lower bound on
-                # min(0, gap). This is an exact log-sum-exp rearrangement,
-                # not a gap correction, and avoids overflow near dilution.
-                shift = (gap - Pow(1 + gap**2, S.Half)) / 2
-                return fraction * rt * (shift - log(exp(shift) + exp(shift - gap)))
-        if gd == S.Zero:
+        if phase.model_hints.get('ionic_liquid_2SL', False):
+            # Ionic-liquid parameter weights are not CEF endmember fractions.
+            gd = self.redlich_kister_sum(phase, param_search, gd_param_query)
+            return S.Zero if gd == S.Zero else -rt * log(1 + exp(-gd / rt))
+
+        endmember_query = ((where('parameter_order') == 0)
+                           & where('constituent_array').test(self._purity_test))
+        covered = set()
+        wildcard = v.Species('*')
+        for param in gd_params:
+            if endmember_query(param):
+                # Expand wildcard coverage and count overlapping endmembers only once.
+                choices = (self.constituents[i] if subl[0] == wildcard else subl
+                           for i, subl in enumerate(param['constituent_array']))
+                covered.update(itertools.product(*choices))
+        if not covered:
             return S.Zero
-        return -rt * log(1 + exp(-gd / rt))
+
+        if len(covered) == math.prod(map(len, self.constituents)):
+            fraction = S.One
+            gd = self.redlich_kister_sum(phase, param_search, gd_param_query)
+        else:
+            fraction = Add(*(Mul(*(v.Y(phase.name, i, sp) for i, sp in enumerate(config)))
+                             for config in sorted(covered)))
+            endmember_gd = self.redlich_kister_sum(phase, param_search, gd_param_query & endmember_query)
+            interaction_gd = self.redlich_kister_sum(phase, param_search, gd_param_query & ~endmember_query)
+            mean_gd = endmember_gd / fraction
+            if not mean_gd.free_symbols.isdisjoint(fraction.free_symbols):
+                # Guard the division even if code generation evaluates both branches.
+                # If the weights canceled, keep the exact dilute-limit gap instead.
+                denominator = Piecewise((fraction, fraction > 0), (S.One, True))
+                mean_gd = endmember_gd / denominator
+            gd = mean_gd + interaction_gd
+
+        gap = gd / rt
+        # Smooth log-sum-exp shift: both exponents are nonpositive, even
+        # for a large negative gap, without a cusp at an explicit zero gap.
+        shift = (gap - Pow(1 + gap**2, S.Half)) / 2
+        return fraction * rt * (shift - log(exp(shift) + exp(shift - gap)))
 
     @staticmethod
     def _einstein_function(theta):

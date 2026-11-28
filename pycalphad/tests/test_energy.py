@@ -276,6 +276,107 @@ def test_complete_twostate_gaps_are_still_interpolated_before_partitioning():
     np.testing.assert_allclose(gm, expected, rtol=0, atol=1e-8)
 
 
+def _sparse_twostate_database(gd_parameters=""):
+    return Database("""
+        ELEMENT C  GRAPHITE 12.011 0 0 !
+        ELEMENT CR BCC_A2   51.996 0 0 !
+        ELEMENT FE BCC_A2   55.845 0 0 !
+        ELEMENT NI FCC_A1   58.693 0 0 !
+        TYPE_DEFINITION % SEQ * !
+        PHASE GAS % 1 1 !
+        CONSTITUENT GAS :C,CR,FE,NI: !
+        PARAMETER G(GAS,C;0)  1 0; 6000 N !
+        PARAMETER G(GAS,CR;0) 1 0; 6000 N !
+        PARAMETER G(GAS,FE;0) 1 0; 6000 N !
+        PARAMETER G(GAS,NI;0) 1 0; 6000 N !
+    """ + gd_parameters)
+
+
+def test_sparse_gd_endmembers_are_continuous_and_independent_of_active_components():
+    db = _sparse_twostate_database("""
+        PARAMETER GD(GAS,FE;0) 1 10000; 6000 N !
+        PARAMETER GD(GAS,NI;0) 1     0; 6000 N !
+    """)
+    control = _sparse_twostate_database()
+    t = 1000.
+    rt = float(v.R) * t
+
+    def contribution(components, points):
+        conditions = dict(T=t, P=101325., points=np.asarray(points))
+        gm = calculate(db, components, 'GAS', **conditions).GM.values
+        baseline = calculate(control, components, 'GAS', **conditions).GM.values
+        return (gm - baseline).ravel()
+
+    comps = ['C', 'CR', 'FE', 'NI']
+    offsets = [0., 0., -rt * np.logaddexp(0., -10000. / rt), -rt * np.log(2.)]
+    np.testing.assert_allclose(contribution(comps, np.eye(4)), offsets, atol=1e-8, rtol=0)
+    for component, offset in zip(comps, offsets):
+        np.testing.assert_allclose(contribution([component], [[1.]]), [offset], atol=1e-8, rtol=0)
+
+    coverage = np.array([0., 1e-8, 1e-4, .4, 1.])
+    for i in (0, 1):
+        points = np.zeros((len(coverage), 4))
+        points[:, i] = 1 - coverage
+        points[:, 2:] = coverage[:, None] * [.25, .75]
+        expected = -coverage * rt * np.logaddexp(0., -2500. / rt)
+        np.testing.assert_allclose(contribution(comps, points), expected, atol=1e-8, rtol=0)
+        np.testing.assert_allclose(contribution([comps[i], 'FE', 'NI'], points[:, [i, 2, 3]]),
+                                   expected, atol=1e-8, rtol=0)
+
+    points = np.column_stack((1 - coverage, np.zeros_like(coverage),
+                              coverage, np.zeros_like(coverage)))
+    expected = coverage * offsets[2]
+    np.testing.assert_allclose(contribution(comps, points), expected, atol=1e-8, rtol=0)
+    np.testing.assert_allclose(contribution(['C', 'FE'], points[:, [0, 2]]),
+                               expected, atol=1e-8, rtol=0)
+
+
+def test_gd_interactions_modify_the_gap_of_the_covered_endmembers():
+    db = _sparse_twostate_database("""
+        PARAMETER GD(GAS,FE;0)    1 10000; 6000 N !
+        PARAMETER GD(GAS,NI;0)    1  5000; 6000 N !
+        PARAMETER GD(GAS,FE,NI;0) 1  4000; 6000 N !
+        PARAMETER GD(GAS,C,FE;0)  1  2000; 6000 N !
+        PARAMETER GD(GAS,C,CR;0)  1 -2000; 6000 N !
+    """)
+    control = _sparse_twostate_database()
+    t = 1000.
+    rt = float(v.R) * t
+    comps = ['C', 'CR', 'FE', 'NI']
+    # Fully covered Fe-Ni face, partly covered C-Fe face, and uncovered C-Cr face.
+    points = np.array([[0., 0., .5, .5], [.5, 0., .5, 0.], [.5, .5, 0., 0.]])
+    gm = calculate(db, comps, 'GAS', T=t, P=101325., points=points).GM.values.ravel()
+    baseline = calculate(control, comps, 'GAS', T=t, P=101325., points=points).GM.values.ravel()
+    expected = [-rt * np.logaddexp(0., -8500. / rt), -.5 * rt * np.logaddexp(0., -10500. / rt), 0.]
+    np.testing.assert_allclose(gm - baseline, expected, atol=1e-8, rtol=0)
+    gm_ccr = calculate(db, ['C', 'CR'], 'GAS', T=t, P=101325., points=[[.5, .5]]).GM.item()
+    np.testing.assert_allclose(gm_ccr, gm[-1], atol=1e-8, rtol=0)
+
+
+def test_gd_wildcard_endmember_coverage_does_not_count_overlaps_twice():
+    tdb = """
+        ELEMENT C  GRAPHITE 12.011 0 0 !
+        ELEMENT FE BCC_A2   55.845 0 0 !
+        TYPE_DEFINITION % SEQ * !
+        PHASE LIQUID % 2 1 1 !
+        CONSTITUENT LIQUID :C,FE:C,FE: !
+        PARAMETER G(LIQUID,*:*;0) 1 0; 6000 N !
+    """
+    db = Database(tdb + """
+        PARAMETER GD(LIQUID,C:*;0)  1 10000; 6000 N !
+        PARAMETER GD(LIQUID,*:FE;0) 1  5000; 6000 N !
+    """)
+    t = 1000.
+    rt = float(v.R) * t
+    points = np.array([[.5, .5, .5, .5], [0., 1., 1., 0.]])
+    gm = calculate(db, ['C', 'FE'], 'LIQUID', T=t, P=101325., points=points).GM.values.ravel()
+    baseline = calculate(Database(tdb), ['C', 'FE'], 'LIQUID', T=t, P=101325.,
+                         points=points).GM.values.ravel()
+    # Three of four endmembers are covered. C:FE has both gap terms.
+    expected = [-.75 * rt * np.logaddexp(0., -10000. / rt) / 2, 0.]
+    np.testing.assert_allclose(gm - baseline, expected, atol=1e-8, rtol=0)
+
+
 def test_single_endmember_gd_with_vacancy_sublattice_is_normalized_once():
     db = Database("""
         ELEMENT C  GRAPHITE 12.011 0 0 !
