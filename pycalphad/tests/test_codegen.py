@@ -75,6 +75,19 @@ def test_phase_records_are_picklable(load_database):
     assert np.all(out == out_unpickled)
 
 
+@select_database("alnipt.tdb")
+def test_phase_record_from_numpy_phase_name(load_database):
+    "PhaseRecordFactory accepts phase names from numpy arrays, as the solver passes them from grids."
+    dbf = load_database()
+    mod = Model(dbf, ['AL'], 'LIQUID')
+    prxs = PhaseRecordFactory(dbf, [v.Species('AL')], [v.T], {'LIQUID': mod})
+    prx_liquid = prxs[np.array(['LIQUID'])[0]]
+    out = np.array([0.0])
+    prx_liquid.obj(out, np.array([300, 1.0]))
+    assert type(prx_liquid.phase_name) is str
+    assert np.isclose(out[0], -1037.653911)
+
+
 def test_exponents_of_negative_bases_can_be_built():
     """A simple expression that substitues to an exponent of a negative base does not raise an exception."""
     # This is a canary test for the simplest case
