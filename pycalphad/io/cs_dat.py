@@ -787,7 +787,8 @@ class Phase_SUBQ(PhaseBase):
             i, j, k, l = quadruplet_idxs(record)
             if i > j or k > l:
                 warnings.warn(f"Ignoring the record for quadruplet {i} {j} {k} {l} of phase {self.phase_name}: its "
-                              f"constituent indices decrease within a sublattice.")
+                              f"constituent indices decrease within a sublattice, so it has no effect. List each "
+                              f"sublattice's constituents in increasing order to include it.")
             else:
                 kept.append(record)
         return kept
