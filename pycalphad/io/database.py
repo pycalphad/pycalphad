@@ -1,3 +1,11 @@
+# Purpose: Store thermodynamic models and dispatch database format I/O.
+# Created: Pre-existing; header updated 2026-11-30.
+# Authoring agent/model: Original authors retained in Git; curated by OpenAI Codex
+# (exact runtime model identifier unavailable).
+# Rationale: Preserve DAT layout without making source text part of model identity.
+# Inputs: Database records, paths and format readers/writers.
+# Outputs: Database objects and serialized database files.
+
 """
 The database module provides support for reading and writing data types
 associated with structured thermodynamic/kinetic data.
@@ -137,7 +145,7 @@ class Database(object): #pylint: disable=R0902
         return cls(val)
 
     def __hash__(self):
-        return fhash(self.__dict__)
+        return fhash({key: value for key, value in self.__dict__.items() if key != "_chemsage_source"})
 
 
     def __getstate__(self):
@@ -231,7 +239,7 @@ class Database(object): #pylint: disable=R0902
         else:
             # It's not file-like, so it's probably a filename
             need_to_close = True
-            fd = open(fname, mode='r')
+            fd = open(fname, mode='r', newline="" if fmt == "dat" else None)
         try:
             dbf = Database()
             format_registry[fmt.lower()].read(dbf, fd)
@@ -312,6 +320,12 @@ class Database(object): #pylint: disable=R0902
                 else:
                     # equivalent to 'raise'
                     raise FileExistsError('File {} already exists'.format(fname))
+            if fmt == "dat":
+                # Verify edits can be encoded before opening an existing destination.
+                contents = self.to_string(fmt=fmt, **write_kwargs)
+                with open(fname, mode='w', newline="") as fd:
+                    fd.write(contents)
+                return
             with open(fname, mode='w') as fd:
                 format_registry[fmt].write(self, fd, **write_kwargs)
 
@@ -347,13 +361,13 @@ class Database(object): #pylint: disable=R0902
             return True
         elif type(self) != type(other):
             return False
-        elif sorted(self.__dict__.keys()) != sorted(other.__dict__.keys()):
+        elif self.__dict__.keys() - {"_chemsage_source"} != other.__dict__.keys() - {"_chemsage_source"}:
             return False
         else:
             def param_sort_key(x):
                 return x['phase_name'], x['parameter_type'], x['constituent_array'], \
                        x['parameter_order'], x['diffusing_species']
-            for key in self.__dict__.keys():
+            for key in self.__dict__.keys() - {"_chemsage_source"}:
                 if key == '_parameters':
                     # Special handling for TinyDB objects
                     if len(self._parameters.all()) != len(other._parameters.all()):

@@ -1,3 +1,11 @@
+# Purpose: Check equilibrium solver behavior on bounded test cases.
+# Created: Pre-existing; header updated 2026-11-30.
+# Authoring agent/model: Original authors retained in Git; curated by OpenAI Codex
+# (exact runtime model identifier unavailable).
+# Rationale: Cover dummy-phase exclusion for MQMQA DAT calculations.
+# Inputs: Bundled databases and explicit equilibrium conditions.
+# Outputs: Pytest assertions; temporary solver results.
+
 """
 The equilibrium test module verifies that the Equilibrium class produces the
 correct solution for thermodynamic equilibrium.
@@ -1452,3 +1460,17 @@ def test_eq_more_than_25_unknowns():
     eq = equilibrium(dbf, comps, list(dbf.phases), conds)
     assert_allclose(eq.NP.values.squeeze()[:13], 1/13)
     assert_allclose(eq.MU.values.squeeze(), -1000*np.arange(1, 14))
+
+
+@pytest.mark.solver
+@select_database("Shishin_Fe-Sb-O-S_slag.dat")
+def test_MQMQA_equilibrium_excludes_chemsage_dummy_phases(load_database):
+    dbf = load_database()
+    conditions = {
+        v.N: 1, v.P: 101325, v.T: 1000, v.X("FE"): 0.2, v.X("S"): 0.3, v.X("SB"): 0.2,
+    }
+    result = equilibrium(dbf, ["FE", "O", "S", "SB"], list(dbf.phases), conditions)
+    present = result.Phase.values != ""
+    assert result.Phase.values[present].tolist() == ["SLAG-LIQ"]
+    assert_allclose(result.NP.values[present], [1.0], rtol=0, atol=1e-8)
+    assert_allclose(result.GM.item(), -131831.083715, rtol=0, atol=0.05)

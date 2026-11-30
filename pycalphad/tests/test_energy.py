@@ -1,3 +1,11 @@
+# Purpose: Check model energies at explicit internal coordinates.
+# Created: Pre-existing; header updated 2026-11-30.
+# Authoring agent/model: Original authors retained in Git; curated by OpenAI Codex
+# (exact runtime model identifier unavailable).
+# Rationale: Retain precise MQMQA reference state points in direct-energy regressions.
+# Inputs: Bundled databases and recorded reference values.
+# Outputs: Pytest assertions; no persistent outputs.
+
 """
 The energy test module verifies that the Model class produces the
 correct abstract syntax tree for the energy.
@@ -1288,20 +1296,20 @@ def test_MQMQA_SUBQ_Q_mixing_Fe_O_S_2(load_database):
     assert O in mod.anions
     assert S in mod.anions
 
-    subs_dict = {  # Thermochimica site fractions
-        mod._X_ijkl(FE2,FE2,O,O): 5.0999E-03,
-        mod._X_ijkl(FE3,FE3,O,O): 0.16282   ,
-        mod._X_ijkl(FE2,FE3,O,O): 0.14021   ,
-        mod._X_ijkl(FE2,FE2,S,S): 0.16575   ,
-        mod._X_ijkl(FE3,FE3,S,S): 2.1897E-02,
-        mod._X_ijkl(FE2,FE3,S,S): 0.12049   ,
-        mod._X_ijkl(FE2,FE2,O,S): 4.2382E-02,
-        mod._X_ijkl(FE3,FE3,O,S): 0.11942   ,
-        mod._X_ijkl(FE2,FE3,O,S): 0.22193   ,
+    subs_dict = {  # Quadruplet fractions from Thermochimica at 1c076b2, 1000 K and 1 atm
+        mod._X_ijkl(FE2,FE2,O,O): 0.0050999344453209,
+        mod._X_ijkl(FE3,FE3,O,O): 0.162819120947689,
+        mod._X_ijkl(FE2,FE3,O,O): 0.140213576868484,
+        mod._X_ijkl(FE2,FE2,S,S): 0.16574620064092,
+        mod._X_ijkl(FE3,FE3,S,S): 0.0218973649102273,
+        mod._X_ijkl(FE2,FE3,S,S): 0.120489089648538,
+        mod._X_ijkl(FE2,FE2,O,S): 0.042381703021123,
+        mod._X_ijkl(FE3,FE3,O,S): 0.119420435614146,
+        mod._X_ijkl(FE2,FE3,O,S): 0.221932573903551,
         v.T: 1000.0,
     }
 
-    check_energy(mod, subs_dict, -1.39362E+05, mode="sympy")  # Thermochimica energy
+    check_energy(mod, subs_dict, -139322.429213, mode="sympy")  # Thermochimica energy
     assert np.isclose(float(mod.moles("FE").subs(subs_dict)), 0.45, 1e-5)
     assert np.isclose(float(mod.moles("O").subs(subs_dict)), 0.275, 1e-5)
     assert np.isclose(float(mod.moles("S").subs(subs_dict)), 0.275, 1e-5)
@@ -1390,17 +1398,17 @@ def test_MQMQA_SUBQ_Q_mixing_Fe2_Fe3_Sb_S(load_database):
     assert O not in mod.anions
     assert S in mod.anions
 
-    subs_dict = {  # Thermochimica site fractions
-        mod._X_ijkl(FE2,FE2,S,S): 8.6505E-02,
-        mod._X_ijkl(FE3,FE3,S,S): 0.12457   ,
-        mod._X_ijkl(SB3,SB3,S,S): 0.12457   ,
-        mod._X_ijkl(FE2,FE3,S,S): 0.20761   ,
-        mod._X_ijkl(FE2,SB3,S,S): 0.20761   ,
-        mod._X_ijkl(FE3,SB3,S,S): 0.24913   ,
+    subs_dict = {  # Quadruplet fractions from Thermochimica at 1c076b2, 1000 K and 1 atm
+        mod._X_ijkl(FE2,FE2,S,S): 0.086505224266842,
+        mod._X_ijkl(FE3,FE3,S,S): 0.124567490028858,
+        mod._X_ijkl(SB3,SB3,S,S): 0.124567490028852,
+        mod._X_ijkl(FE2,FE3,S,S): 0.207612451539672,
+        mod._X_ijkl(FE2,SB3,S,S): 0.207612451539667,
+        mod._X_ijkl(FE3,SB3,S,S): 0.249134892596109,
         v.T: 1000.0,
     }
 
-    check_energy(mod, subs_dict, -7.82909E+04, mode="sympy")  # Thermochimica energy
+    check_energy(mod, subs_dict, -78256.373890, mode="sympy")  # Thermochimica energy
     assert np.isclose(float(mod.moles("FE").subs(subs_dict)), 3.0000E-01, 1e-5)
     assert np.isclose(float(mod.moles("SB").subs(subs_dict)), 0.13333333, 1e-5)
     assert np.isclose(float(mod.moles("S").subs(subs_dict)), 0.56666667, 1e-5)
@@ -1422,17 +1430,17 @@ def test_MQMQA_SUBQ_Q_mixing_Fe2_Fe3_Sb_O(load_database):
     assert O in mod.anions
     assert S not in mod.anions
 
-    subs_dict = {  # Thermochimica site fractions
-        mod._X_ijkl(FE2,FE2,O,O): 5.6596E-02,
-        mod._X_ijkl(FE3,FE3,O,O): 9.1011E-02,
-        mod._X_ijkl(SB3,SB3,O,O): 0.14645   ,
-        mod._X_ijkl(FE2,FE3,O,O): 0.29296   ,
-        mod._X_ijkl(FE2,SB3,O,O): 0.18208   ,
-        mod._X_ijkl(FE3,SB3,O,O): 0.23090   ,
+    subs_dict = {  # Quadruplet fractions from Thermochimica at 1c076b2, 1000 K and 1 atm
+        mod._X_ijkl(FE2,FE2,O,O): 0.0565959071716166,
+        mod._X_ijkl(FE3,FE3,O,O): 0.0910110144504049,
+        mod._X_ijkl(SB3,SB3,O,O): 0.146450459010694,
+        mod._X_ijkl(FE2,FE3,O,O): 0.292961213195184,
+        mod._X_ijkl(FE2,SB3,O,O): 0.182082324074634,
+        mod._X_ijkl(FE3,SB3,O,O): 0.230899082097467,
         v.T: 1000.00,
     }
 
-    check_energy(mod, subs_dict, -1.83603E+05, mode="sympy")  # Thermochimica energy
+    check_energy(mod, subs_dict, -183568.745445, mode="sympy")  # Thermochimica energy
     assert np.isclose(float(mod.moles("FE").subs(subs_dict)), 3.0000E-01, 1e-5)
     assert np.isclose(float(mod.moles("SB").subs(subs_dict)), 0.13333333, 1e-5)
     assert np.isclose(float(mod.moles("O").subs(subs_dict)), 0.56666667, 1e-5)

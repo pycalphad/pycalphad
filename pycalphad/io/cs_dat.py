@@ -1,15 +1,24 @@
+# Purpose: Read ChemSage DAT records and round-trip supported MQMQA edits.
+# Created: Pre-existing; header updated 2026-11-30.
+# Authoring agent/model: Original authors retained in Git; curated by OpenAI Codex
+# (exact runtime model identifier unavailable).
+# Rationale: Keep model metadata and source coefficient bindings consistent.
+# Inputs: DAT text streams and thermodynamic databases.
+# Outputs: Database records or serialized DAT text.
+
 """
 Support for reading ChemSage DAT files.
 """
 
 from typing import Dict, List, Optional, Tuple
+import math
 import re
 import warnings
 import numpy as np
 import itertools
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from collections import deque
-from symengine import S, log, Piecewise, And
+from symengine import S, Symbol, log, Piecewise, And, sympify
 from pycalphad import Database, variables as v
 from .grammar import parse_chemical_formula
 
@@ -41,11 +50,13 @@ class TokenParserError(Exception):
     pass
 
 class TokenParser():
-    def __init__(self, string):
+    def __init__(self, string, record_positions=False):
         self._line_number = 1  # user facing, so make it one-indexed
         self._lines_deque = deque(string.split("\n"))
         self._current_line = self._lines_deque.popleft()
         self._tokens_deque = deque(self._current_line.split())
+        self._record_positions = record_positions
+        self.heat_capacity_functions = None
 
     def __getitem__(self, i: int):
         # Instantiate a new TokenParser for the current state so we can look ahead without messing up our line numbers
@@ -84,6 +95,16 @@ class TokenParser():
             raise ValueError(f'N must be >=1, got {N}')
         return [self.parse(cls) for _ in range(N)]
 
+    def parse_coefficients(self, count):
+        if not self._record_positions:
+            return self.parseN(count, float), ()
+        values, positions = [], []
+        for _ in range(count):
+            values.append(self.parse(float))
+            column = len(self._current_line.split()) - len(self._tokens_deque) - 1
+            positions.append((self._line_number, column))
+        return values, tuple(positions)
+
     def _discard_remaining_tokens(self):
         self._tokens_deque.clear()
 
@@ -96,6 +117,7 @@ class Header:
     pure_elements_mass: List[float]
     gibbs_coefficient_idxs: List[int]
     excess_coefficient_idxs: List[int]
+    heat_capacity_functions: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -144,6 +166,7 @@ class IntervalG(IntervalBase):
     coefficients: List[float]
     additional_coeff_pairs: List[AdditionalCoefficientPair]
     PTVm_terms: List[PTVmTerms]
+    coefficient_positions: tuple = ()
 
     def expr(self, indices):
         """Return an expression for the energy in this temperature interval"""
@@ -156,6 +179,130 @@ class IntervalG(IntervalBase):
         if len(self.PTVm_terms) > 0:
             raise NotImplementedError("P-T molar volume terms are not supported")
         return energy
+
+
+@dataclass
+class IntervalHeatCapacityGibbs(IntervalBase):
+    gibbs: object
+
+    def expr(self, indices):
+        return self.gibbs
+
+
+@dataclass
+class HeatCapacityFunction:
+    intervals: List[IntervalHeatCapacityGibbs]
+    reference_positions: tuple
+    coefficient_positions: list
+
+    def expr(self):
+        if len(self.intervals) == 1:
+            return self.intervals[0].gibbs
+        # A compound may combine functions with unequal final temperatures.
+        # Its own last bound limits the extrapolation of a shorter function.
+        return Piecewise(
+            *((interval.gibbs, v.T < interval.T_max) for interval in self.intervals[:-1]),
+            (self.intervals[-1].gibbs, S.true),
+        )
+
+
+def _integrate_power(power):
+    if power == -1:
+        return log(v.T)
+    return v.T ** (power + 1) / (power + 1)
+
+
+def _parse_hscp(toks, count, name, *, inline=False):
+    reference, reference_positions = toks.parse_coefficients(2)
+    enthalpy, entropy = reference
+    lower = 298.15
+    intervals = []
+    coefficient_positions = []
+    for _ in range(count):
+        upper = toks.parse(float)
+        if upper <= lower:
+            raise TokenParserError(
+                f"H–S–Cp {name} at line {toks._line_number + 1}: "
+                f"temperature bound {upper} must exceed {lower}"
+            )
+        coefficients, positions = toks.parse_coefficients(4)
+        # Inline records can include a zero-valued extension before the
+        # additional term count.
+        if inline and not re.fullmatch(r"[+-]?\d+", toks[0]):
+            transition = toks.parse(float)
+            if transition != 0:
+                raise TokenParserError(
+                    f"H–S–Cp {name} at line {toks._line_number + 1}: "
+                    "nonzero interval extension is unsupported"
+                )
+        powers = (0, 1, 2, -2)
+        terms = list(zip(coefficients, powers))
+        positions_by_power = dict(zip(powers, positions))
+        for _ in range(toks.parse(int)):
+            (coefficient, power), positions = toks.parse_coefficients(2)
+            terms.append((coefficient, power))
+            if positions:
+                positions_by_power.setdefault(power, positions[0])
+        coefficient_positions.append(positions_by_power)
+        h_integral = sum(coef * _integrate_power(power) for coef, power in terms if coef)
+        s_integral = sum(coef * _integrate_power(power - 1) for coef, power in terms if coef)
+        h_integral = sympify(h_integral)
+        s_integral = sympify(s_integral)
+        h = enthalpy + h_integral - h_integral.subs({v.T: lower})
+        s = entropy + s_integral - s_integral.subs({v.T: lower})
+        intervals.append(IntervalHeatCapacityGibbs(upper, (h - v.T * s).expand()))
+        enthalpy, entropy = h.subs({v.T: upper}), s.subs({v.T: upper})
+        lower = upper
+    if not intervals:
+        raise TokenParserError(f"H–S–Cp {name} at line {toks._line_number + 1}: no intervals")
+    return HeatCapacityFunction(intervals, reference_positions, coefficient_positions)
+
+
+def _parse_hscp_functions(toks):
+    function_count = toks.parse(int)
+    if any(toks.parseN(3, int)):
+        raise TokenParserError(f"Unsupported H–S–Cp function header at line {toks._line_number + 1}")
+    functions = {}
+    for _ in range(function_count):
+        name = toks.parse(str)
+        if name in functions:
+            raise TokenParserError(f"Duplicate H–S–Cp function {name} at line {toks._line_number + 1}")
+        functions[name] = _parse_hscp(toks, toks.parse(int), name)
+    return functions
+
+
+def _parse_modern_endmember_intervals(toks, species_name, interval_count, data_type):
+    if data_type != 10:
+        raise TokenParserError(
+            f"FactSage H–S–Cp {species_name} at line {toks._line_number + 1}: "
+            f"unsupported thermodynamic data option {data_type}"
+        )
+    function_count, reserved = toks.parseN(2, int)
+    if reserved != 0 or function_count < 0:
+        raise TokenParserError(f"Invalid H–S–Cp function reference for {species_name} at line {toks._line_number + 1}")
+    if function_count == 0:
+        return _parse_hscp(toks, interval_count, species_name, inline=True).intervals
+
+    references = []
+    for _ in range(function_count):
+        toks.parseN(3, int)  # Function index and interval indices accompany the function name.
+        multiplier = toks.parse(float)
+        name = toks.parse(str)
+        try:
+            references.append((name, multiplier, toks.heat_capacity_functions[name].intervals))
+        except KeyError as exc:
+            raise TokenParserError(f"Unknown H–S–Cp function {name} for {species_name} at line {toks._line_number + 1}") from exc
+    # Combine the component functions on their common set of interval bounds.
+    # The final interval of each function supplies values beyond its bound.
+    upper_bounds = sorted({interval.T_max for _, _, intervals in references for interval in intervals[:-1]})
+    upper_bounds.append(max(intervals[-1].T_max for _, _, intervals in references))
+    if len(upper_bounds) != interval_count:
+        raise TokenParserError(
+            f"H–S–Cp {species_name} at line {toks._line_number + 1}: "
+            f"expected {interval_count} intervals, found {len(upper_bounds)}"
+        )
+    gibbs = sum(multiplier * Symbol(name) for name, multiplier, _ in references)
+    return [IntervalHeatCapacityGibbs(upper_bounds[-1], gibbs)]
 
 
 # TODO: not yet supported
@@ -180,6 +327,7 @@ class Endmember():
     gibbs_eq_type: str
     stoichiometry_pure_elements: List[float]
     intervals: List[IntervalBase]
+    is_dummy: bool = field(default=False, kw_only=True)
 
     def expr(self, indices):
         """Return a Piecewise (in temperature) energy expression for this endmember (i.e. only the data from the energy intervals)"""
@@ -217,6 +365,14 @@ class EndmemberQKTO(Endmember):
     stoichiometric_factor: float
     chemical_group: int
 
+    def constituent_array(self):
+        # A colon suffix can denote particles per formula unit in a
+        # single-sublattice QKTO species such as (AL2O3):2.
+        return [[self.species_name]]
+
+    def species(self, pure_elements):
+        return [v.Species(self.species_name, constituents=self.constituents(pure_elements))]
+
     def insert(self, dbf: Database, phase_name: str, constituent_array: List[List[str]], gibbs_coefficient_idxs: List[int]):
         dbf.add_parameter('G', phase_name, constituent_array, 0, self.expr(gibbs_coefficient_idxs), force_insert=False)
         # Most databases in the wild use stoichiometric factors of unity,
@@ -230,14 +386,14 @@ class EndmemberMagnetic(Endmember):
     curie_temperature: float
     magnetic_moment: float
 
-    def insert(self, dbf: Database, phase_name: str, pure_elements: List[str], gibbs_coefficient_idxs: List[int]):
+    def insert(self, dbf: Database, phase_name: str, constituent_array: List[List[str]], gibbs_coefficient_idxs: List[int]):
         # add Gibbs energy
-        super().insert(dbf, phase_name, pure_elements, gibbs_coefficient_idxs)
+        super().insert(dbf, phase_name, constituent_array, gibbs_coefficient_idxs)
 
         # also add magnetic parameters
-        dbf.add_parameter('BMAGN', phase_name, self.constituent_array(),
+        dbf.add_parameter('BMAGN', phase_name, constituent_array,
                           0, self.magnetic_moment, force_insert=False)
-        dbf.add_parameter('TC', phase_name, self.constituent_array(),
+        dbf.add_parameter('TC', phase_name, constituent_array,
                           0, self.curie_temperature, force_insert=False)
 
 
@@ -435,6 +591,8 @@ class Phase_Stoichiometric(PhaseBase):
             model_hints['ihj_magnetic_afm_factor'] = -1/self.magnetic_afm_factor
 
         assert len(self.endmembers) == 1  # stoichiometric phase
+        if self.endmembers[0].is_dummy:
+            model_hints["chemsage_dummy"] = True
 
         # For stoichiometric endmembers, the endmember "constituent array" is
         # just the phase name. We can just define the real constituent array in
@@ -519,10 +677,15 @@ class Phase_CEF(PhaseBase):
                     const_subl.extend(subl)
             self.constituent_array = constituents  # Be careful to preserve ordering here, since the mapping from species indices to species depends on the order of this
         else:
-            # add the species to the database
+            # ChemSage uses electron columns for CEF charge constraints.
+            # Bracketed valences in constituent names can also be labels.
+            has_electrons = any(el.startswith("E(") or el == "E-" for el in pure_elements)
             for subl in self.constituent_array:
                 for const in subl:
-                    dbf.species.add(_parse_species_postfix_charge(const))
+                    species = _parse_species_postfix_charge(const)
+                    if species.charge and not has_electrons:
+                        species = v.Species(species.name, constituents=species.constituents)
+                    dbf.species.add(species)
         dbf.add_phase_constituents(self.phase_name, self.constituent_array)
 
         # Now that all the species are in the database, we are free to add the parameters
@@ -555,14 +718,18 @@ def rename_element_charge(element, charge):
 class SUBQPair(Endmember):
     stoichiometry_quadruplet: List[float]
     zeta: float
+    zeta_positions: tuple = ()
 
-    def insert(self, dbf: Database, phase_name: str, constituent_array: List[str], gibbs_coefficient_idxs: List[int]):
+    def insert(self, dbf: Database, phase_name: str, constituent_array: List[str],
+               gibbs_coefficient_idxs: List[int], pure_elements: List[str]):
         # Here the constituent array should be the pair name using the corrected
         # names, i.e. CU1.0CL1.0
         dbf.add_parameter(
             'MQMG', phase_name, constituent_array, param_order=None,
             param=self.expr(gibbs_coefficient_idxs), zeta=self.zeta,
             stoichiometry=self.stoichiometry_quadruplet,
+            elemental_stoichiometry=self.constituents(pure_elements),
+            chemsage_pair_name=self.species_name,
             force_insert=False,
             )
 
@@ -571,19 +738,20 @@ class SUBQPair(Endmember):
 class SUBQQuadrupletCoordinations:
     quadruplet_idxs: List[int]  # exactly four
     quadruplet_coordinations: List[float]  # exactly four
+    coefficient_positions: tuple = ()
+
+    def sort_indices(self, linear_species):
+        keys = [linear_species[index] for index in self.quadruplet_idxs]
+        return sorted((0, 1), key=keys.__getitem__) + sorted((2, 3), key=keys.__getitem__)
 
     def insert(self, dbf: Database, phase_name: str, As: List[str], Xs: List[str]):
         """Add a Z_i_AB:XY parameter for each species defined in the quadruplet"""
         linear_species = [''] + As + Xs  # the leading '' element pads for one-indexed quadruplet_idxs
-        A, B, X, Y = tuple(linear_species[idx] for idx in self.quadruplet_idxs)
-        Z_A, Z_B, Z_X, Z_Y = self.quadruplet_coordinations
         # Constituents and coordinations need to be canonically sorted (within each sublattice)
-        constituent_array = []  # Should be split by sublattice, List[List[float]]
-        coordinations = []  # Should be "linear", List[float]
-        for const_subl, coord_subl in zip([[A, B], [X, Y]], [[Z_A, Z_B], [Z_X, Z_Y]]):
-            sorted_const, sorted_coord = zip(*[(const, coord) for const, coord in sorted(zip(const_subl, coord_subl))])
-            constituent_array.append(list(sorted_const))
-            coordinations.extend(sorted_coord)
+        order = self.sort_indices(linear_species)
+        ordered_names = [linear_species[self.quadruplet_idxs[i]] for i in order]
+        constituent_array = [ordered_names[:2], ordered_names[2:]]
+        coordinations = [self.quadruplet_coordinations[i] for i in order]
         dbf.add_parameter(
             "MQMZ", phase_name, constituent_array, param_order=None, param=None,
             coordinations=coordinations, force_insert=False,
@@ -600,6 +768,7 @@ class SUBQExcessQuadruplet:
     additional_cation_mixing_const: int
     additional_anion_mixing_const: int
     excess_coeffs: List[float]
+    coefficient_positions: tuple = ()
 
     def expr(self, indices):
         """Return an expression for the energy in this temperature interval"""
@@ -644,6 +813,8 @@ class SUBQExcessQuadruplet:
             mixing_code=mixing_code, exponents=exponents,
             additional_mixing_constituent=additional_mixing_constituent,
             additional_mixing_exponent=addtl_mixing_expon,
+            chemsage_mixing_type=self.mixing_type,
+            chemsage_interaction_auxiliary=tuple(self.metadata),
             force_insert=False,
             )
 
@@ -651,7 +822,7 @@ class SUBQExcessQuadruplet:
 def _species(el_chg):
     el, chg = el_chg
     name = rename_element_charge(el, chg)
-    constituents = dict(parse_chemical_formula(el)[0])
+    constituents = _parse_species_postfix_charge(el).constituents
     return v.Species(name, constituents=constituents, charge=chg)
 
 
@@ -712,8 +883,10 @@ class Phase_SUBQ(PhaseBase):
     quadruplets: List[SUBQQuadrupletCoordinations]
     excess_parameters: List[SUBQExcessQuadruplet]
     chemical_group_overrides: List[str]
+    weighted_quadruplet_entropy: bool = True
 
-    def insert(self, dbf: Database, pure_elements: List[str], gibbs_coefficient_idxs: List[int], excess_coefficient_idxs: List[int]):
+    def insert(self, dbf: Database, pure_elements: List[str], gibbs_coefficient_idxs: List[int],
+               excess_coefficient_idxs: List[int], write_bindings=None):
         # First: get the pair and quadruplet species added to the database:
         # Here we rename the species names according to their charges, to avoid creating duplicate pairs/quadruplets
         cation_el_chg_pairs = list(zip(self.subl_1_const, self.subl_1_charges))
@@ -740,12 +913,32 @@ class Phase_SUBQ(PhaseBase):
         model_hints = {
             "mqmqa": {
                 "type": self.phase_type,
+                "chemsage_constituent_order": (tuple(cations), tuple(anions)),
                 "chemical_groups": {
                     "cations": dict(zip(map(_species, cation_el_chg_pairs), self.subl_1_chemical_groups)),
                     "anions": dict(zip(map(_species, anion_el_chg_pairs), self.subl_2_chemical_groups)),
                 }
             }
         }
+        if not self.weighted_quadruplet_entropy:
+            model_hints["mqmqa"]["weighted_quadruplet_entropy"] = False
+        if self.chemical_group_overrides:
+            model_hints["mqmqa"]["chemical_group_overrides"] = tuple(self.chemical_group_overrides)
+            linear_species = [None] + [_species(item) for item in cation_el_chg_pairs + anion_el_chg_pairs]
+            rules = {}
+            for record in self.chemical_group_overrides:
+                override = _process_chemical_group_override_string(record)
+                indices = set(override["ternary_element_indices"])
+                toop = {entry["toop_element_index"] for entry in override["binary_interactions"]
+                        if entry["interaction_type"] == "T"}
+                if len(indices) != 3 or not toop <= indices or len(toop) not in (0, 2):
+                    raise ValueError(f"{self.phase_name}: invalid ternary interpolation override {record}")
+                fixed = linear_species[override["non_mixing_element_index"]]
+                ternary = tuple(sorted(linear_species[i] for i in indices))
+                # Toop records identify the two nonconstant constituents.
+                constant = linear_species[next(iter(indices - toop))] if toop else None
+                rules[fixed, ternary] = constant
+            model_hints["mqmqa"]["interpolation_overrides"] = rules
         dbf.add_phase(self.phase_name, model_hints, sublattices=[1.0])
         dbf.add_structure_entry(self.phase_name, self.phase_name)
         dbf.add_phase_constituents(self.phase_name, [cations, anions])
@@ -756,26 +949,37 @@ class Phase_SUBQ(PhaseBase):
 
         # Endmember pairs came in order of the specified subl_const_idx_pairs labels.
         for (i, j), endmember in zip(self.subl_const_idx_pairs, self.endmembers):
-            endmember.insert(dbf, self.phase_name, [[cations[i-1]], [anions[j-1]]], gibbs_coefficient_idxs)
+            endmember.insert(dbf, self.phase_name, [[cations[i-1]], [anions[j-1]]],
+                             gibbs_coefficient_idxs, pure_elements)
+            if write_bindings is not None:
+                index = len(dbf._parameter_queue) - 1
+                if all(isinstance(interval, IntervalG) for interval in endmember.intervals):
+                    write_bindings[index] = (
+                        tuple(GIBBS_TERMS[i] for i in gibbs_coefficient_idxs),
+                        tuple(interval.coefficient_positions for interval in endmember.intervals),
+                        True,
+                    )
+                if endmember.zeta_positions:
+                    write_bindings[index, "zeta"] = endmember.zeta_positions
 
         # Fourth: add parameters for coordinations
         for quadruplet in self.quadruplets:
             quadruplet.insert(dbf, self.phase_name, cations, anions)
+            if write_bindings is not None and quadruplet.coefficient_positions:
+                order = quadruplet.sort_indices([""] + cations + anions)
+                write_bindings[len(dbf._parameter_queue) - 1, "coordinations"] = tuple(
+                    quadruplet.coefficient_positions[i] for i in order
+                )
 
         # Fifth: add excess parameters
         for excess_param in self.excess_parameters:
             excess_param.insert(dbf, self.phase_name, cations, anions, excess_coefficient_idxs)
-
-        # Process chemical group overrides - for now we simply warn with the affected species if any overrides are detected.
-        for override_string in self.chemical_group_overrides:
-            override_dict = _process_chemical_group_override_string(override_string)
-            overriden_species_indices = override_dict["ternary_element_indices"] + [override_dict["non_mixing_element_index"]]
-            dummy_xs = ExcessBase(overriden_species_indices)
-            override_constituents = []
-            for subl_constituents in dummy_xs.constituent_array([self.subl_1_const, self.subl_2_const]):
-                override_constituents.extend(subl_constituents)
-            warnings.warn(f"Phase {self.phase_name} overrides the ternary extrapolation models for the system {override_constituents}. Use caution as extrapolated energies may be incorrect.")
-
+            if write_bindings is not None:
+                write_bindings[len(dbf._parameter_queue) - 1] = (
+                    tuple(EXCESS_TERMS[index] for index in excess_coefficient_idxs),
+                    (excess_param.coefficient_positions,),
+                    False,
+                )
 
 # TODO: not yet supported
 @dataclass
@@ -789,11 +993,10 @@ class Phase_Aqueous(PhaseBase):
     endmembers: List[EndmemberAqueous]
 
 
-def tokenize(instring, startline=0, force_upper=False):
+def tokenize(instring, startline=0, force_upper=False, record_positions=False):
     if force_upper:
-        return TokenParser('\n'.join(instring.upper().splitlines()[startline:]))
-    else:
-        return TokenParser('\n'.join(instring.splitlines()[startline:]))
+        instring = instring.upper()
+    return TokenParser('\n'.join(instring.splitlines()[startline:]), record_positions)
 
 
 def parse_header(toks: TokenParser) -> Header:
@@ -814,6 +1017,8 @@ def parse_header(toks: TokenParser) -> Header:
 
 def parse_additional_terms(toks: TokenParser) -> List[AdditionalCoefficientPair]:
     num_additional_terms = toks.parse(int)
+    if num_additional_terms == 0:
+        return []
     return [AdditionalCoefficientPair(*toks.parseN(2, float)) for _ in range(num_additional_terms)]
 
 
@@ -824,10 +1029,10 @@ def parse_PTVm_terms(toks: TokenParser) -> PTVmTerms:
 
 def parse_interval_Gibbs(toks: TokenParser, num_gibbs_coeffs, has_additional_terms, has_PTVm_terms) -> IntervalG:
     temperature_max = toks.parse(float)
-    coefficients = toks.parseN(num_gibbs_coeffs, float)
+    coefficients, positions = toks.parse_coefficients(num_gibbs_coeffs)
     additional_coeff_pairs = parse_additional_terms(toks) if has_additional_terms else []
     PTVm_terms = parse_PTVm_terms(toks) if has_PTVm_terms else []
-    return IntervalG(temperature_max, coefficients, additional_coeff_pairs, PTVm_terms)
+    return IntervalG(temperature_max, coefficients, additional_coeff_pairs, PTVm_terms, positions)
 
 
 def parse_interval_heat_capacity(toks: TokenParser, num_gibbs_coeffs, H298, S298, has_H_trans, has_additional_terms, has_PTVm_terms) -> IntervalCP:
@@ -846,9 +1051,12 @@ def parse_interval_heat_capacity(toks: TokenParser, num_gibbs_coeffs, H298, S298
 
 def parse_endmember(toks: TokenParser, num_pure_elements, num_gibbs_coeffs, is_stoichiometric=False):
     species_name = toks.parse(str)
+    is_dummy = is_stoichiometric and species_name.endswith('#')
+    if is_dummy:
+        species_name = species_name[:-1]
     if toks[0] == '#':
-        # special case for stoichiometric phases, this is a dummy species, skip it
-        _ = toks.parse(str)
+        toks.parse(str)
+        is_dummy = is_stoichiometric
     try:
         gibbs_eq_type = toks.parse(int)
     except TokenParserError:
@@ -873,10 +1081,12 @@ def parse_endmember(toks: TokenParser, num_pure_elements, num_gibbs_coeffs, is_s
     has_PTVm_terms = gibbs_eq_type_reduced in (3, 6, 9, 12)
     num_intervals = toks.parse(int)
     stoichiometry_pure_elements = toks.parseN(num_pure_elements, float)
-    if has_constant_Vm_terms:
+    if toks.heat_capacity_functions is None and has_constant_Vm_terms:
         raise ValueError("Constant molar volume equations (thermodynamic data options (2, 5, 8, 11)) are not supported yet.")
     # Piecewise endmember energy intervals
-    if is_gibbs_energy_interval:
+    if toks.heat_capacity_functions is not None:
+        intervals = _parse_modern_endmember_intervals(toks, species_name, num_intervals, gibbs_eq_type_reduced)
+    elif is_gibbs_energy_interval:
         intervals = [parse_interval_Gibbs(toks, num_gibbs_coeffs, has_additional_terms, has_PTVm_terms) for _ in range(num_intervals)]
     elif is_heat_capacity_interval:
         H298 = toks.parse(float)
@@ -891,13 +1101,17 @@ def parse_endmember(toks: TokenParser, num_pure_elements, num_gibbs_coeffs, is_s
     if has_magnetic:
         curie_temperature = toks.parse(float)
         magnetic_moment = toks.parse(float)
-        return EndmemberMagnetic(species_name, gibbs_eq_type, stoichiometry_pure_elements, intervals, curie_temperature, magnetic_moment)
-    return Endmember(species_name, gibbs_eq_type, stoichiometry_pure_elements, intervals)
+        return EndmemberMagnetic(species_name, gibbs_eq_type, stoichiometry_pure_elements, intervals, curie_temperature, magnetic_moment, is_dummy=is_dummy)
+    return Endmember(species_name, gibbs_eq_type, stoichiometry_pure_elements, intervals, is_dummy=is_dummy)
 
 
 def parse_endmember_qkto(toks: TokenParser, num_pure_elements: int, num_gibbs_coeffs: int):
     # add an extra "pure element" to parse the charge
     em = parse_endmember(toks, num_pure_elements, num_gibbs_coeffs)
+    if isinstance(em, EndmemberMagnetic) and (em.curie_temperature or em.magnetic_moment):
+        raise TokenParserError(
+            f"Unsupported QKTOM magnetic endmember {em.species_name} at line {toks._line_number + 1}"
+        )
     stoichiometric_factor = toks.parse(float)
     chemical_group = toks.parse(int)
     return EndmemberQKTO(em.species_name, em.gibbs_eq_type, em.stoichiometry_pure_elements, em.intervals, stoichiometric_factor, chemical_group)
@@ -909,20 +1123,20 @@ def parse_endmember_aqueous(toks: TokenParser, num_pure_elements: int, num_gibbs
     return EndmemberAqueous(em.species_name, em.gibbs_eq_type, em.stoichiometry_pure_elements[1:], em.intervals, em.stoichiometry_pure_elements[0])
 
 
-def parse_endmember_subq(toks: TokenParser, num_pure_elements, num_gibbs_coeffs, zeta=None):
+def parse_endmember_subq(toks: TokenParser, num_pure_elements, num_gibbs_coeffs, shared_zeta=None):
     em = parse_endmember(toks, num_pure_elements, num_gibbs_coeffs)
     # The first two entries are the stoichiometry of the pair (the cation and anion). It's unclear to what the last three are for.
     stoichiometry_quadruplet = toks.parseN(5, float)
-    if zeta is None:
-        # This is SUBQ we need to parse it. If zeta is passed, that means we're in SUBG mode
-        zeta = toks.parse(float)
-    return SUBQPair(em.species_name, em.gibbs_eq_type, em.stoichiometry_pure_elements, em.intervals, stoichiometry_quadruplet, zeta)
+    # SUBG shares one field across every pair. SUBQ specifies one field per pair.
+    values, positions = shared_zeta if shared_zeta is not None else toks.parse_coefficients(1)
+    return SUBQPair(em.species_name, em.gibbs_eq_type, em.stoichiometry_pure_elements,
+                    em.intervals, stoichiometry_quadruplet, values[0], positions)
 
 
 def parse_quadruplet(toks):
     quad_idx = toks.parseN(4, int)
-    quad_coords = toks.parseN(4, float)
-    return SUBQQuadrupletCoordinations(quad_idx, quad_coords)
+    quad_coords, positions = toks.parse_coefficients(4)
+    return SUBQQuadrupletCoordinations(quad_idx, quad_coords, positions)
 
 
 def parse_subq_excess(toks, mixing_type, num_excess_coeffs):
@@ -932,18 +1146,21 @@ def parse_subq_excess(toks, mixing_type, num_excess_coeffs):
     metadata = toks.parseN(12, float)  # TODO: not sure what this metadata is - could it be more parameters? They are usually all zeros.
     additional_cation_mixing_const = toks.parse(int)
     additional_anion_mixing_exponent = toks.parse(int)
-    excess_coeffs = toks.parseN(num_excess_coeffs, float)
-    return SUBQExcessQuadruplet(mixing_type, mixing_code, mixing_const, mixing_exponents, metadata, additional_cation_mixing_const, additional_anion_mixing_exponent, excess_coeffs)
+    excess_coeffs, positions = toks.parse_coefficients(num_excess_coeffs)
+    return SUBQExcessQuadruplet(mixing_type, mixing_code, mixing_const, mixing_exponents,
+                              metadata, additional_cation_mixing_const,
+                              additional_anion_mixing_exponent, excess_coeffs, positions)
 
 
 def parse_phase_subq(toks, phase_name, phase_type, num_pure_elements, num_gibbs_coeffs, num_excess_coeffs):
     if phase_type == 'SUBG':
-        zeta = toks.parse(float)
+        zeta = toks.parse_coefficients(1)
     else:
         zeta = None
     num_pairs = toks.parse(int)
     num_quadruplets = toks.parse(int)
-    endmembers = [parse_endmember_subq(toks, num_pure_elements, num_gibbs_coeffs, zeta=zeta) for _ in range(num_pairs)]
+    endmembers = [parse_endmember_subq(toks, num_pure_elements, num_gibbs_coeffs, shared_zeta=zeta)
+                  for _ in range(num_pairs)]
     num_subl_1_const = toks.parse(int)
     num_subl_2_const = toks.parse(int)
     subl_1_const = toks.parseN(num_subl_1_const, str)
@@ -971,7 +1188,8 @@ def parse_phase_subq(toks, phase_name, phase_type, num_pure_elements, num_gibbs_
             break
         excess_parameters.append(parse_subq_excess(toks, mixing_type, num_excess_coeffs))
 
-    return Phase_SUBQ(phase_name, phase_type, endmembers, num_pairs, num_quadruplets, num_subl_1_const, num_subl_2_const, subl_1_const, subl_2_const, subl_1_charges, subl_1_chemical_groups, subl_2_charges, subl_2_chemical_groups, subl_const_idx_pairs, quadruplets, excess_parameters, chemical_group_overrides)
+    return Phase_SUBQ(phase_name, phase_type, endmembers, num_pairs, num_quadruplets, num_subl_1_const, num_subl_2_const, subl_1_const, subl_2_const, subl_1_charges, subl_1_chemical_groups, subl_2_charges, subl_2_chemical_groups, subl_const_idx_pairs, quadruplets, excess_parameters, chemical_group_overrides,
+                      weighted_quadruplet_entropy=toks.heat_capacity_functions is None)
 
 
 def parse_excess_magnetic_parameters(toks):
@@ -1105,6 +1323,8 @@ def parse_phase_cef(toks, phase_name, phase_type, num_pure_elements, num_gibbs_c
             excess_parameters.extend(parse_excess_magnetic_parameters(toks))
         excess_parameters.extend(parse_excess_parameters(toks, num_excess_coeffs))
     elif sanitized_phase_type in ('QKTO',):
+        if is_magnetic_phase_type and toks.parse(int) != 0:
+            raise TokenParserError(f"Unsupported QKTOM magnetic interaction in {phase_name} at line {toks._line_number + 1}")
         excess_parameters = parse_excess_qkto(toks, num_excess_coeffs)
     return Phase_CEF(phase_name, phase_type, endmembers, subl_ratios, constituent_array, endmember_constituent_idxs, excess_parameters, magnetic_afm_factor=magnetic_afm_factor, magnetic_structure_factor=magnetic_structure_factor)
 
@@ -1137,7 +1357,7 @@ def parse_phase(toks, num_pure_elements, num_gibbs_coeffs, num_excess_coeffs, nu
         phase = parse_phase_real_gas(toks, phase_name, phase_type, num_pure_elements, num_gibbs_coeffs, num_const)
     elif phase_type == 'IDWZ':
         phase = parse_phase_aqueous(toks, phase_name, phase_type, num_pure_elements, num_gibbs_coeffs, num_const)
-    elif phase_type in ('IDMX', 'RKMP', 'RKMPM', 'QKTO', 'SUBL', 'SUBLM', 'PITZ'):
+    elif phase_type in ('IDMX', 'RKMP', 'RKMPM', 'QKTO', 'QKTOM', 'SUBL', 'SUBLM', 'PITZ'):
         # all these phases parse the same
         phase = parse_phase_cef(toks, phase_name, phase_type, num_pure_elements, num_gibbs_coeffs, num_excess_coeffs, num_const)
     else:
@@ -1157,9 +1377,13 @@ def parse_stoich_phase(toks, num_pure_elements, num_gibbs_coeffs):
     return Phase_Stoichiometric(phase_name, None, [endmember], magnetic_afm_factor=magnetic_afm_factor, magnetic_structure_factor=magnetic_structure_factor)
 
 
-def parse_cs_dat(instring):
-    toks = tokenize(instring, startline=1)
+def parse_cs_dat(instring, record_positions=False):
+    toks = tokenize(instring, startline=1, record_positions=record_positions)
+    if instring.partition("\n")[0].upper().split()[-2:] == ["L", "F"]:
+        toks.heat_capacity_functions = _parse_hscp_functions(toks)
     header = parse_header(toks)
+    if toks.heat_capacity_functions is not None:
+        header.heat_capacity_functions = toks.heat_capacity_functions
     num_pure_elements = len(header.pure_elements)
     num_gibbs_coeffs = len(header.gibbs_coefficient_idxs)
     num_excess_coeffs = len(header.excess_coefficient_idxs)
@@ -1172,7 +1396,7 @@ def parse_cs_dat(instring):
     return header, solution_phases, stoichiometric_phases
 
 
-def read_cs_dat(dbf: Database, fd):
+def read_cs_dat(dbf: Database, fd, *, _write_bindings=None):
     """
     Parse a ChemSage DAT file into a pycalphad Database object.
 
@@ -1183,7 +1407,14 @@ def read_cs_dat(dbf: Database, fd):
     fd : file-like
         File descriptor.
     """
-    header, solution_phases, stoichiometric_phases = parse_cs_dat(fd.read().upper())
+    source = fd.read()
+    header, solution_phases, stoichiometric_phases = parse_cs_dat(
+        source.upper(), record_positions=_write_bindings is not None
+    )
+    for name, function in header.heat_capacity_functions.items():
+        dbf.symbols[name] = function.expr()
+        if _write_bindings is not None:
+            _write_bindings[name] = function
     # add elements and their reference states
     for el, mass in zip(header.pure_elements, header.pure_elements_mass):
         if 'E(' not in str(el):
@@ -1206,10 +1437,178 @@ def read_cs_dat(dbf: Database, fd):
             # DAT files allow multiple entries of the same phase to handle
             # miscibility gaps. We discard the duplicate phase definitions.
             continue
-        parsed_phase.insert(dbf, header.pure_elements, header.gibbs_coefficient_idxs, header.excess_coefficient_idxs)
+        kwargs = {}
+        if isinstance(parsed_phase, Phase_SUBQ):
+            kwargs["write_bindings"] = _write_bindings
+        parsed_phase.insert(dbf, header.pure_elements, header.gibbs_coefficient_idxs,
+                            header.excess_coefficient_idxs, **kwargs)
         processed_phases.append(parsed_phase.phase_name)
 
     # process all the parameters that got added with dbf.add_parameter
     dbf.process_parameter_queue()
+    dbf._chemsage_source = source
 
-Database.register_format("dat", read=read_cs_dat, write=None)
+
+def _monomial(term):
+    """Separate a scalar coefficient and powers of the symbolic factors."""
+    coefficient = S.One
+    factors = {}
+    for factor in term.args if term.is_Mul else (term,):
+        if factor.is_Number:
+            coefficient *= factor
+        else:
+            base, exponent = factor.args if factor.is_Pow else (factor, S.One)
+            factors[base] = exponent
+    return coefficient, frozenset((base, float(exponent)) for base, exponent in factors.items())
+
+
+def _coefficient_deltas(expression, terms):
+    basis = {_monomial(term)[1]: index for index, term in enumerate(terms) if term != 0}
+    expression = expression.expand()
+    offsets = [0.0] * len(terms)
+    for term in expression.args if expression.is_Add else (expression,):
+        coefficient, monomial = _monomial(term)
+        if coefficient == 0:
+            continue
+        if monomial not in basis:
+            raise ValueError(f"cannot represent term {term} with the DAT coefficients")
+        offset = float(coefficient)
+        if not math.isfinite(offset):
+            raise ValueError("DAT coefficients must be finite")
+        offsets[basis[monomial]] += offset
+    return offsets
+
+
+def _parameter_offsets(before, after, terms, blocks, piecewise):
+    if piecewise and isinstance(before, Piecewise) and isinstance(after, Piecewise):
+        conditions = before.args[1::2]
+        if conditions != after.args[1::2] or len(conditions) != len(blocks) + 1:
+            raise ValueError("cannot change DAT temperature ranges")
+        if before.args[-2] != after.args[-2]:
+            raise ValueError("cannot change the expression outside the DAT temperature ranges")
+        return [_coefficient_deltas(new - old, terms)
+                for old, new in zip(before.args[0:-2:2], after.args[0:-2:2])]
+    delta = _coefficient_deltas(sympify(after) - sympify(before), terms)
+    return [delta] * len(blocks)
+
+
+def _heat_capacity_offsets(before, after, function):
+    """Convert an edited Gibbs function back to its original H–S–Cp fields."""
+    after = sympify(after)
+    if isinstance(after, Piecewise):
+        if not isinstance(before, Piecewise) or before.args[1::2] != after.args[1::2]:
+            raise ValueError("cannot change H–S–Cp temperature intervals")
+        deltas = [new - old for old, new in zip(before.args[::2], after.args[::2])]
+    else:
+        delta = (after - before).expand()
+        if delta.atoms(Piecewise):
+            raise ValueError("cannot change H–S–Cp temperature intervals")
+        deltas = [delta] * len(function.intervals)
+
+    if len(deltas) != len(function.intervals):
+        raise ValueError("cannot change H–S–Cp temperature intervals")
+    derivatives = [delta.diff(v.T) for delta in deltas]
+    for i, interval in enumerate(function.intervals[:-1]):
+        at_bound = {v.T: interval.T_max}
+        for values in (deltas, derivatives):
+            gap = (values[i] - values[i + 1]).subs(at_bound)
+            if not math.isclose(float(gap), 0, abs_tol=1e-7):
+                raise ValueError(f"discontinuous Gibbs energy or entropy at {interval.T_max:g} K")
+
+    at_reference = {v.T: 298.15}
+    ds = -derivatives[0]
+    dh = deltas[0] + v.T * ds
+    offsets = dict(zip(function.reference_positions,
+                       (float(dh.subs(at_reference)), float(ds.subs(at_reference)))))
+    for derivative, positions in zip(derivatives, function.coefficient_positions):
+        cp = -v.T * derivative.diff(v.T)
+        offsets.update(zip(positions.values(), _coefficient_deltas(cp, [v.T**power for power in positions])))
+    return offsets
+
+
+def write_cs_dat(dbf: Database, fd, *, preserve_source=True):
+    """Write an authored database or preserve the layout of an imported DAT."""
+    from io import StringIO
+
+    source = getattr(dbf, "_chemsage_source", None)
+    if source is None or not preserve_source:
+        from .cs_dat_export import render_authored_dat
+
+        fd.write(render_authored_dat(dbf))
+        return
+    bindings = {}
+    baseline = Database()
+    read_cs_dat(baseline, StringIO(source), _write_bindings=bindings)
+    excluded = {"_chemsage_source", "_parameters", "symbols"}
+    if ({key: value for key, value in vars(dbf).items() if key not in excluded}
+            != {key: value for key, value in vars(baseline).items() if key not in excluded}):
+        raise NotImplementedError("DAT export cannot preserve source layout after structural changes. "
+                                  "Use preserve_source=False to generate a new DAT for supported models.")
+    source_parameters = baseline._parameters.all()
+    current_parameters = dbf._parameters.all()
+    if len(source_parameters) != len(current_parameters):
+        raise NotImplementedError("DAT export cannot add or remove parameters.")
+    edits = {}
+    if dbf.symbols.keys() != baseline.symbols.keys():
+        raise NotImplementedError("DAT export cannot add or remove shared functions.")
+    for name, before in baseline.symbols.items():
+        after = dbf.symbols[name]
+        if before == after:
+            continue
+        function = bindings[name]
+        try:
+            offsets = _heat_capacity_offsets(before, after, function)
+        except (TypeError, ValueError) as exc:
+            line = function.reference_positions[0][0] + 1
+            raise ValueError(f"DAT export at line {line}, H–S–Cp {name}: {exc}") from exc
+        for (line, column), offset in offsets.items():
+            if offset:
+                edits.setdefault(line, {})[column] = offset
+
+    metadata_values = {}
+    for index, (before, after) in enumerate(zip(source_parameters, current_parameters)):
+        label = f"{before['phase_name']} {before['parameter_type']} ({before['constituent_array']})"
+        for key in (before.keys() | after.keys()) - {"parameter"}:
+            positions = bindings.get((index, key))
+            if positions is None:
+                if before.get(key) != after.get(key):
+                    raise NotImplementedError(f"DAT export cannot edit {key} for {label}.")
+                continue
+            old = [before[key]] if key == "zeta" else before[key]
+            new = [after[key]] if key == "zeta" else after[key]
+            if new != old and (len(new) != len(positions) or not all(math.isfinite(x) and x > 0 for x in new)):
+                raise ValueError(f"DAT export {label}: {key} must contain {len(positions)} positive finite values.")
+            for position, old_value, new_value in zip(positions, old, new):
+                if metadata_values.get(position, new_value) != new_value:
+                    raise ValueError(f"DAT export at line {position[0] + 1}: {key} is shared by multiple pairs.")
+                metadata_values[position] = new_value
+                if new_value != old_value:
+                    line, column = position
+                    edits.setdefault(line, {})[column] = new_value - old_value
+        if before["parameter"] == after["parameter"]:
+            continue
+        if index not in bindings:
+            raise NotImplementedError(f"DAT export cannot edit {label}.")
+        terms, blocks, piecewise = bindings[index]
+        try:
+            offsets = _parameter_offsets(before["parameter"], after["parameter"], terms, blocks, piecewise)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"DAT export at line {blocks[0][0][0] + 1}, {label}: {exc}") from exc
+        for block, deltas in zip(blocks, offsets):
+            for (line, column), offset in zip(block, deltas):
+                if offset:
+                    edits.setdefault(line, {})[column] = offset
+
+    lines = source.splitlines(keepends=True)
+    for line, columns in edits.items():
+        tokens = list(re.finditer(r"\S+", lines[line]))
+        for column in sorted(columns, reverse=True):
+            token = tokens[column]
+            value = float(token.group()) + columns[column]
+            if not math.isfinite(value):
+                raise ValueError(f"DAT export at line {line + 1}: coefficient must be finite.")
+            lines[line] = lines[line][:token.start()] + repr(value) + lines[line][token.end():]
+    fd.write("".join(lines))
+
+
+Database.register_format("dat", read=read_cs_dat, write=write_cs_dat)
