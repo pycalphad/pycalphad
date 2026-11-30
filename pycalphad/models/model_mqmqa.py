@@ -442,7 +442,7 @@ class ModelMQMQA(Model):
 
     def moles(self, species, per_formula_unit=False):
         "Number of moles of an element, counting the stoichiometry of each constituent (e.g. two Al per Al2)."
-        element = list(v.Species(species).constituents.keys())[0]
+        element = next(iter(v.Species(species).constituents))
         result = S.Zero
         for i in self.cations + self.anions:
             if element in i.constituents:
