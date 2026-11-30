@@ -728,17 +728,17 @@ class Phase_SUBQ(PhaseBase):
     excess_parameters: List[SUBQExcessQuadruplet]
     chemical_group_overrides: List[str]
 
-    def _warn_inconsistent_pair_records(self, cation_species, anion_species):
-        """Warn when a pair record's formula is not charge-balanced for its column, e.g. records out of pair-index order."""
+    def _check_pair_record_charges(self, cation_species, anion_species):
+        """Raise when a pair record's formula is not charge-balanced for its column, e.g. records out of pair-index order."""
         for (i, j), pair in zip(self.subl_const_idx_pairs, self.endmembers):
             A, X = cation_species[i - 1], anion_species[j - 1]
             nu_A, nu_X = pair.stoichiometry_quadruplet[:2]
             if "VA" in A.constituents or "VA" in X.constituents or not (nu_A and nu_X):
                 continue
             if not np.isclose(nu_A * abs(A.charge), nu_X * abs(X.charge), rtol=1e-4):
-                warnings.warn(f"Pair record {pair.species_name} of phase {self.phase_name} fills pair-index column "
-                              f"({A.name}, {X.name}) with {nu_A:g}:{nu_X:g} ions, which is not charge-balanced. "
-                              f"Records fill the pair-index columns in order, whatever their names.")
+                raise ValueError(f"Pair record {pair.species_name} of phase {self.phase_name} fills pair-index column "
+                                 f"({A.name}, {X.name}) with {nu_A:g}:{nu_X:g} ions, which is not charge-balanced. "
+                                 f"Records fill the pair-index columns in order, whatever their names.")
 
     def _charge_neutral(self, quadruplet):
         """The anion coordination numbers of a pure quadruplet A2/X2 follow from charge neutrality, Z_X = Z_A*q_X/q_A."""
@@ -790,7 +790,7 @@ class Phase_SUBQ(PhaseBase):
         cations = [sp.name for sp in cation_species]
         anions = [sp.name for sp in anion_species]
         dbf.species.update(cation_species + anion_species)
-        self._warn_inconsistent_pair_records(cation_species, anion_species)
+        self._check_pair_record_charges(cation_species, anion_species)
 
         # Second: add the phase and phase constituents
         model_hints = {

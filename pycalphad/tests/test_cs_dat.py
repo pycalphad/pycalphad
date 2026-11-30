@@ -77,11 +77,11 @@ def test_mqmqa_inconsistent_pair_records_raise():
         Database.from_string(text, fmt="dat")
 
 
-def test_mqmqa_pair_records_out_of_pair_index_order_warn():
-    """Pair records out of pair-index order warn."""
+def test_mqmqa_pair_records_out_of_pair_index_order_raise():
+    """Pair records out of pair-index order, which are not charge-balanced for their columns, raise."""
     text = _dat_text("Shishin_Fe-Sb-O-S_slag.dat")
     i, j, k = (text.index(f"\n {name}\n") for name in ("FeO", "Fe2O3", "FeS"))
-    with pytest.warns(UserWarning, match="not charge-balanced"):
+    with pytest.raises(ValueError, match="not charge-balanced"):
         Database.from_string(text[:i] + text[j:k] + text[i:j] + text[k:], fmt="dat")
 
 
