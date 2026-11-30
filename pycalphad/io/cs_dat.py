@@ -668,19 +668,18 @@ def _mqmqa_constituent_compositions(phase_name, labels, pair_idxs, pairs, pure_e
         raise ValueError(f"MQMQA constituent compositions of {flat} are not determined by their pair records")
     hints = [_element_hints(label, pure_elements) for label in flat]
     compositions = [{} for _ in flat]
-    for e, el in enumerate(pure_elements):
-        rhs = np.array([pair.stoichiometry_pure_elements[e] for pair in pairs])
-        if not rhs.any():
-            continue
+    element_amounts = np.array([pair.stoichiometry_pure_elements for pair in pairs])
+    for e in np.flatnonzero(element_amounts.any(axis=0)):
+        el, rhs = pure_elements[e], element_amounts[:, e]
+        named = np.array([el in h for h in hints])
         x = np.linalg.lstsq(M, rhs, rcond=None)[0]
-        candidates = [x] + [x - x[t] / g[t] * g for g in null for t in range(len(g)) if abs(g[t]) > 1e-12]
-        x = max(candidates, key=lambda c: (np.all(c > -1e-9), np.sum(np.abs(c) < 1e-9),
-                                           sum(abs(c[t]) > 1e-9 and el in hints[t] for t in range(len(c)))))
+        candidates = [x] + [x - x[t] / g[t] * g for g in null for t in np.flatnonzero(np.abs(g) > 1e-12)]
+        x = max(candidates, key=lambda c: (np.all(c > -1e-9), np.count_nonzero(np.abs(c) < 1e-9),
+                                           np.count_nonzero((np.abs(c) > 1e-9) & named)))
         if not np.allclose(M @ x, rhs, atol=1e-6) or np.any(x < -1e-9):
             raise ValueError(f"The pair records of phase {phase_name} disagree on the {el} content of its constituents {flat}")
-        for t, amount in enumerate(x):
-            if abs(amount) > 1e-9:
-                compositions[t][el] = round(float(amount), 9)
+        for t in np.flatnonzero(np.abs(x) > 1e-9):
+            compositions[t][el] = round(float(x[t]), 9)
     return compositions[:n_cat], compositions[n_cat:]
 
 
