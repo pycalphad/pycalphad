@@ -10,6 +10,7 @@ import pickle
 from copy import deepcopy
 import numpy as np
 from pyparsing import ParseException
+from tinydb import where
 from symengine import Symbol, Piecewise, And, S
 from pycalphad import Database, Model, calculate, variables as v
 from pycalphad.variables import Species
@@ -1113,6 +1114,21 @@ def test_database_symmetry_options_are_generated(load_database):
     # read/write is a no-op
     read_dbf = Database.from_string(dbf.to_string(fmt="tdb"), fmt="tdb")
     assert len(read_dbf._parameters) == 375
+
+
+@select_database("Al-Fe_sundman2009.tdb")
+def test_database_symmetry_options_generate_parameters_in_sorted_order(load_database):
+    "Symmetry-generated parameters are added in sorted order, not in set order, which depends on PYTHONHASHSEED."
+    query = (where('phase_name') == 'BCC_4SL') & (where('parameter_type') == 'G') & \
+            (where('parameter_order') == 0) & (where('_generated_by_symmetry_option') == True)
+    generated = [':'.join(','.join(s.name for s in subl) for subl in p['constituent_array'])
+                 for p in load_database().search(query)]
+    # Generated from AL:AL:AL:FE, AL:AL:FE:FE, AL:FE:AL:FE and AL:FE:FE:FE
+    assert generated == ['AL:AL:FE:AL:VA', 'AL:FE:AL:AL:VA', 'FE:AL:AL:AL:VA',
+                         'FE:FE:AL:AL:VA',
+                         'AL:FE:FE:AL:VA', 'FE:AL:AL:FE:VA', 'FE:AL:FE:AL:VA',
+                         'FE:AL:FE:FE:VA', 'FE:FE:AL:FE:VA', 'FE:FE:FE:AL:VA']
+
 
 def test_database_ignore_if_then_type_definition():
     """Lines with Type_DEFINITION ... IF ... THEN ... will be ignored"""

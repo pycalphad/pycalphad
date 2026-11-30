@@ -1214,7 +1214,7 @@ class Model(object):
                 (where('parameter_type').matches("LNTHETA[0-9]+")) & \
                 (where('constituent_array').test(self._array_validity))
             )
-        lntheta_parameters = {x["parameter_type"] for x in param_search(lntheta_query)}
+        lntheta_parameters = sorted({x["parameter_type"] for x in param_search(lntheta_query)})
         for lntheta_param in lntheta_parameters:
             lntheta_i = self.redlich_kister_sum(phase, param_search, _query(lntheta_param))
             # add the matching weight
