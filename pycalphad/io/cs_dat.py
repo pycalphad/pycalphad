@@ -8,6 +8,7 @@ import warnings
 import numpy as np
 import itertools
 from dataclasses import dataclass
+from functools import lru_cache
 from collections import deque
 from symengine import S, log, Piecewise, And
 from pycalphad import Database, variables as v
@@ -638,19 +639,15 @@ class SUBQExcessQuadruplet:
             )
 
 
-def _element_hints(label: str, pure_elements: List[str]) -> set:
+@lru_cache
+def _element_symbols(pure_elements):
+    """Regex matching the element symbols, longest first."""
+    return re.compile("|".join(map(re.escape, sorted(pure_elements, key=len, reverse=True))))
+
+
+def _element_hints(label, pure_elements):
     """Element symbols in an MQMQA constituent label, ignoring bracketed text, charges and counts."""
-    s = re.sub(r"\[.*?\]", "", label.upper())
-    found, i = set(), 0
-    while i < len(s):
-        for width in (2, 1):
-            if s[i:i + width] in pure_elements:
-                found.add(s[i:i + width])
-                i += width
-                break
-        else:
-            i += 1
-    return found
+    return set(_element_symbols(tuple(pure_elements)).findall(re.sub(r"\[.*?\]", "", label.upper())))
 
 
 def _mqmqa_constituent_compositions(phase_name, labels, pair_idxs, pairs, pure_elements):
