@@ -792,10 +792,9 @@ class Phase_SUBQ(PhaseBase):
     def insert(self, dbf: Database, pure_elements: List[str], gibbs_coefficient_idxs: List[int], excess_coefficient_idxs: List[int]):
         # First: get the pair and quadruplet species added to the database:
         # Here we rename the species names according to their charges, to avoid creating duplicate pairs/quadruplets
-        cation_el_chg_pairs = list(zip(self.subl_1_const, self.subl_1_charges))
         # anion charges are given as positive values, but should be negative in
         # order to make the species entered in the expected way (`CL-1`).
-        anion_el_chg_pairs = list(zip(self.subl_2_const, [-1*c for c in self.subl_2_charges]))
+        charges = self.subl_1_charges + [-c for c in self.subl_2_charges]
         # pycalphad usually uses Species to differentiate charged species, for
         # example Species('CU', charge=1) vs. Species('CU', charge=2). In the
         # implementation of the model, we will use Speices to refer to a
@@ -809,8 +808,9 @@ class Phase_SUBQ(PhaseBase):
         # The element content of each constituent comes from the pair records, not from its label
         cation_compositions, anion_compositions = _mqmqa_constituent_compositions(
             self.phase_name, [self.subl_1_const, self.subl_2_const], self.subl_const_idx_pairs, self.endmembers, pure_elements)
-        cation_species = [_mqmqa_species(self.phase_name, el, chg, comp, pure_elements) for (el, chg), comp in zip(cation_el_chg_pairs, cation_compositions)]
-        anion_species = [_mqmqa_species(self.phase_name, el, chg, comp, pure_elements) for (el, chg), comp in zip(anion_el_chg_pairs, anion_compositions)]
+        species = [_mqmqa_species(self.phase_name, label, charge, composition, pure_elements) for label, charge, composition
+                   in zip(self.subl_1_const + self.subl_2_const, charges, cation_compositions + anion_compositions)]
+        cation_species, anion_species = species[:len(self.subl_1_const)], species[len(self.subl_1_const):]
         cations = [sp.name for sp in cation_species]
         anions = [sp.name for sp in anion_species]
         dbf.species.update(cation_species + anion_species)
