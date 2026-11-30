@@ -19,7 +19,7 @@ These files are read by PyCalphad by importing and creating an instance of the `
    db = Database("path/to/database.tdb")
 
 ChemSage MQMQA calculation and export
-------------------------------------
+-------------------------------------
 
 SUBG and SUBQ models retain the elemental stoichiometry of the ChemSage pair
 records. Element amounts and reference energies use the same anion-charge and
