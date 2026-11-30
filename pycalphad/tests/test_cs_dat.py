@@ -1,4 +1,5 @@
 from importlib.resources import files
+import re
 
 import pytest
 
@@ -89,3 +90,11 @@ def test_numbers_after_a_species_name_warn():
     text = _dat_text("Shishin_Fe-Sb-O-S_slag.dat").replace("\n FeO\n", "\n FeO                       0.500000    0.418400E+07\n")
     with pytest.warns(UserWarning, match="Ignoring the numbers"):
         Database.from_string(text, fmt="dat")
+
+
+def test_dummy_phases_are_left_out():
+    """A "#" after a stoichiometric phase's name marks a dummy phase, which is left out; attached, it is part of the name."""
+    text = _dat_text("Shishin_Fe-Sb-O-S_slag.dat")
+    assert set(Database.from_string(text, fmt="dat").phases) == {"SLAG-LIQ"}
+    attached = Database.from_string(re.sub(r"[ \t]+#$", "#", text, flags=re.MULTILINE), fmt="dat")
+    assert {"SLAG-LIQ", "FEO#", "S#"} <= set(attached.phases)

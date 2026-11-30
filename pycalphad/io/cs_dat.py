@@ -7,7 +7,7 @@ import re
 import warnings
 import numpy as np
 import itertools
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from collections import deque
 from symengine import S, log, Piecewise, And
@@ -181,6 +181,7 @@ class Endmember():
     gibbs_eq_type: str
     stoichiometry_pure_elements: List[float]
     intervals: List[IntervalBase]
+    dummy: bool = field(default=False, kw_only=True)
 
     def expr(self, indices):
         """Return a Piecewise (in temperature) energy expression for this endmember (i.e. only the data from the energy intervals)"""
@@ -931,9 +932,13 @@ def parse_interval_heat_capacity(toks: TokenParser, num_gibbs_coeffs, H298, S298
 
 def parse_endmember(toks: TokenParser, num_pure_elements, num_gibbs_coeffs, is_stoichiometric=False):
     species_name = toks.parse(str)
-    # The rest of the name record is a status flag such as "#", or two numbers that are usually zero
-    numbers = [float(t) for t in toks._tokens_deque if t != "#"]
+    # The rest of the name record is "#" for a dummy species, or two numbers that are usually zero
+    rest = list(toks._tokens_deque)
     toks._discard_remaining_tokens()
+    dummy = "#" in rest
+    if dummy and not is_stoichiometric:
+        raise NotImplementedError(f"Dummy solution species (marked #) are not supported, got {species_name}.")
+    numbers = [float(t) for t in rest if t != "#"]
     if any(numbers):
         warnings.warn(f"Ignoring the numbers {numbers} after species {species_name}, which pycalphad does not support. "
                       "The energies of this species may differ from those intended by the database.")
@@ -966,8 +971,8 @@ def parse_endmember(toks: TokenParser, num_pure_elements, num_gibbs_coeffs, is_s
     if has_magnetic:
         curie_temperature = toks.parse(float)
         magnetic_moment = toks.parse(float)
-        return EndmemberMagnetic(species_name, gibbs_eq_type, stoichiometry_pure_elements, intervals, curie_temperature, magnetic_moment)
-    return Endmember(species_name, gibbs_eq_type, stoichiometry_pure_elements, intervals)
+        return EndmemberMagnetic(species_name, gibbs_eq_type, stoichiometry_pure_elements, intervals, curie_temperature, magnetic_moment, dummy=dummy)
+    return Endmember(species_name, gibbs_eq_type, stoichiometry_pure_elements, intervals, dummy=dummy)
 
 
 def parse_endmember_qkto(toks: TokenParser, num_pure_elements: int, num_gibbs_coeffs: int):
@@ -1279,7 +1284,8 @@ def read_cs_dat(dbf: Database, fd):
     # Each phase subclass knows how to insert itself into the database.
     # The insert method will appropriately insert all endmembers as well.
     processed_phases = []
-    for parsed_phase in (*solution_phases, *stoichiometric_phases):
+    # Dummy phases only carry data and take no part in equilibria
+    for parsed_phase in (*solution_phases, *(ph for ph in stoichiometric_phases if not ph.endmembers[0].dummy)):
         if parsed_phase.phase_name in processed_phases:
             # DAT files allow multiple entries of the same phase to handle
             # miscibility gaps. We discard the duplicate phase definitions.
