@@ -985,6 +985,14 @@ def test_DAT_magnetic_stoichiometric_phase():
         check_energy(mod, {v.T: T, mod.site_fractions[0]: 1}, GM, rtol=0, atol=1e-2)
 
 
+@select_database("Equilipy_CaO-Al2O3-SiO2.dat")
+def test_DAT_QKTO_species_with_a_colon_in_its_name(load_database):
+    """A QKTO species whose name has a colon, (AL2O3):2, is one constituent with its own Gibbs energy."""
+    mod = Model(load_database(), ["CA", "AL", "O"], "CUBIC")
+    y = {sf.species.name: sf for sf in mod.site_fractions}
+    check_energy(mod, {v.T: 1800, y["CAO"]: 0.8, y["(AL2O3):2"]: 0.2}, -382839.958, rtol=0, atol=1e-2)
+
+
 # "Thermochimica" references below: Thermochimica 0c35c8d at pycalphad's R, with pure-quadruplet anion coordination
 # numbers made charge-neutral as pycalphad reads them (Thermochimica keeps the written values)
 @select_database("Viitala.dat")

@@ -198,18 +198,11 @@ class Endmember():
         return {el: amnt for el, amnt in zip(pure_elements, self.stoichiometry_pure_elements) if amnt != 0.0}
 
     def constituent_array(self) -> List[List[str]]:
-        return [[sp] for sp in self.species_name.split(':')]
+        """Constituent array of this endmember in a phase with one sublattice, where the whole name, e.g. (AL2O3):2, is the species"""
+        return [[self.species_name]]
 
-    def species(self, pure_elements) -> List[v.Species]:
-        """Return an unordered list of Species objects detected in this endmember"""
-        if len(self.species_name.split(':')) > 1:
-            # If given in sublattice notation, assume species are pure elements
-            # i.e. multi-sublattice models cannot have associates
-            all_species = self.species_name.split(':')
-            return np.unique([v.Species(sp_str) for sp_str in all_species]).tolist()
-        else:
-            # We only have one sublattice, this can be a non-pure element species
-            return [v.Species(self.species_name, constituents=self.constituents(pure_elements))]
+    def species(self, pure_elements) -> v.Species:
+        return v.Species(self.species_name, constituents=self.constituents(pure_elements))
 
     def insert(self, dbf: Database, phase_name: str, constituent_array: List[List[str]], gibbs_coefficient_idxs: List[int]):
         dbf.add_parameter('G', phase_name, constituent_array, 0, self.expr(gibbs_coefficient_idxs), force_insert=False)
@@ -474,11 +467,7 @@ class Phase_CEF(PhaseBase):
         chemical_groups = {}
         for endmember in self.endmembers:
             if hasattr(endmember, "chemical_group"):
-                endmember_species = endmember.species(pure_elements)
-                # make the assumption that there's only one species in this endmember
-                # currently, only QKTO model endmembers supply chemical groups
-                # and QKTO models in the DAT can only have one sublattice.
-                species = endmember_species[0]
+                species = endmember.species(pure_elements)
                 if species in chemical_groups:
                     raise ValueError(f"Species {species} is already present in the chemical groups dictionary for phase {self.phase_name}  with endmembers {self.endmembers}.")
                 else:
@@ -497,24 +486,14 @@ class Phase_CEF(PhaseBase):
             # since dbf.add_parameter takes a constituent array of string species
             # names which are mapped to Species objects
             for endmember in self.endmembers:
-                for sp in endmember.species(pure_elements):
-                    invalid_shared_names = [(sp.name == esp.name and sp != esp) for esp in dbf.species]
-                    if any(invalid_shared_names):
-                        # names match some already  but constituents do not
-                        raise ValueError(f"A Species named {sp.name} (defined for phase {self.phase_name}) already exists in the database's species ({dbf.species}), but the constituents do not match.")
-                    dbf.species.add(sp)
-
-            # Construct constituents for this phase, this loop could be merged with
-            # the parameter additions above (it's not dependent like the species
-            # step), but we are keeping it logically separate to make it clear how
-            # it's working. This assumes that all constituents are present in
-            # endmembers (i.e. there are no endmembers that are implicit).
-
-            constituents = [[] for _ in range(len(self.subl_ratios))]
-            for endmember in self.endmembers:
-                for subl, const_subl in zip(endmember.constituent_array(), constituents):
-                    const_subl.extend(subl)
-            self.constituent_array = constituents  # Be careful to preserve ordering here, since the mapping from species indices to species depends on the order of this
+                sp = endmember.species(pure_elements)
+                if any(sp.name == esp.name and sp != esp for esp in dbf.species):
+                    # names match some already  but constituents do not
+                    raise ValueError(f"A Species named {sp.name} (defined for phase {self.phase_name}) already exists in the database's species ({dbf.species}), but the constituents do not match.")
+                dbf.species.add(sp)
+            # These phases have one sublattice with one constituent per endmember. The order matters: excess
+            # parameters refer to the constituents by their index.
+            self.constituent_array = [[endmember.species_name for endmember in self.endmembers]]
         else:
             # add the species to the database
             charged = any('E(' in el for el in pure_elements)
