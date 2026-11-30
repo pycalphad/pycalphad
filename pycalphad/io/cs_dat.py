@@ -610,7 +610,7 @@ class SUBQExcessQuadruplet:
         # The metadata are six (coefficient, exponent) pairs. The first three add (P - 1 bar)*(a + b*T + c*T*ln(T)),
         # ignoring their exponents, and the last three add coefficient-exponent terms.
         a, b, c = self.metadata[0:6:2]
-        if a != 0 or b != 0 or c != 0:
+        if any((a, b, c)):
             energy += (v.P/1e5 - 1)*(a + b*v.T + c*v.T*log(v.T))
         for coefficient, exponent in zip(self.metadata[6::2], self.metadata[7::2]):
             if coefficient != 0:
