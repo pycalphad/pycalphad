@@ -3,6 +3,7 @@ The model module provides support for using a Database to perform
 calculations under specified conditions.
 """
 import copy
+import itertools
 import warnings
 from symengine import exp, log, Abs, Add, And, Float, Mul, Piecewise, Pow, S, sin, StrictGreaterThan, Symbol, zoo, oo
 from tinydb import where
@@ -23,6 +24,20 @@ except ImportError:
 # Maximum number of levels deep we check for symbols that are functions of
 # other symbols
 _MAX_PARAM_NESTING = 32
+
+
+def _innermost_first(expr, cls):
+    "Distinct subexpressions of expr of type cls, each listed after the ones it contains."
+    found, seen = [], set()
+    def visit(node):
+        seen.add(node)
+        for arg in node.args:
+            if arg not in seen:
+                visit(arg)
+        if isinstance(node, cls):
+            found.append(node)
+    visit(expr)
+    return found
 
 
 def _toop_filter(chemical_group_dict, symmetric_species, asymmetric_species):
@@ -330,8 +345,9 @@ class Model(object):
     def unwrap_piecewise(cls, graph):
         from pycalphad.io.tdb import to_interval
         replace_dict = {}
-        for atom in graph.atoms(Piecewise):
-            args = atom.args
+        # Innermost first, so each piecewise is rebuilt from its already unwrapped arguments (gh-772)
+        for atom in _innermost_first(graph, Piecewise):
+            args = atom.xreplace(replace_dict).args
             # Unwrap temperature-dependent piecewise with zero-defaults
             if len(args) == 4 and args[2] == 0 and args[3] == True and args[1].free_symbols == {v.T}:
                 replace_dict[atom] = args[0]
@@ -385,8 +401,8 @@ class Model(object):
             for iteration in range(_MAX_PARAM_NESTING):
                 obj = obj.xreplace(symbols)
                 obj = cls.unwrap_piecewise(obj)
-                undefs = [x for x in obj.free_symbols if not isinstance(x, v.StateVariable)]
-                if len(undefs) == 0:
+                # Symbols without a value, e.g. parameters kept symbolic, cannot be substituted by further passes
+                if obj.free_symbols.isdisjoint(symbols):
                     break
         except AttributeError:
             # Can't use xreplace on a float
@@ -777,19 +793,36 @@ class Model(object):
         """
         Construct parameter in Redlich-Kister polynomial basis, using
         the Muggianu ternary parameter extension.
+
+        We handle two-sublattice ionic liquids here. The rules for ionic liquids are:
+        1. The model will be ordered (C)(A, Va, B) for cations (C), anions (A), vacancies (Va) and neutrals (B)
+        2. A wildcard ("*") in the first sublattice means we treat the parameter as for a single sublattice (of the second sublattice)
+        3. If we have cations and no (charged) anions, the cations and neutrals are merged into a single sublattice without vacancies
+        4. A parameter with no cations or no anions replaces y_C by y_VA*y_C and is multiplied by Q
         """
         rk_terms = []
 
         # search for desired parameters
         params = param_search(param_query)
+        ionic_liquid_2SL = phase.model_hints.get('ionic_liquid_2SL', False)
         for param in params:
             # iterate over every sublattice
             mixing_term = S.One
-            param_subl_dof = [len(subl) for subl in param["constituent_array"]]
+            constituent_array = param['constituent_array']
+            if ionic_liquid_2SL:
+                if constituent_array[0][0] == v.Species('*'):
+                    # A wildcard for the cations removes the cation sublattice
+                    constituent_array = constituent_array[1:]
+                cations_present = any(sp.charge > 0 for subl in constituent_array for sp in subl)
+                anions_present = any(sp.charge < 0 for subl in constituent_array for sp in subl)
+                if cations_present and not anions_present:
+                    # Without anions, the cations and neutral species mix as if on one sublattice
+                    constituent_array = (tuple(sp for subl in constituent_array for sp in subl if sp != v.Species('VA')),)
+            param_subl_dof = [len(subl) for subl in constituent_array]
             mixing_sublattice_indices = [subl_index for subl_index, dof in enumerate(param_subl_dof) if dof > 1]
             if len(mixing_sublattice_indices) > 1 and max(param_subl_dof) > 2:
                 raise ValueError(f"Parameters with mixing on multiple sublattices cannot include interactions beyond binary. Got mixing on {len(mixing_sublattice_indices)} sublattices with one sublattice having mixing between {max(param_subl_dof)} constituents for parameter {param}.")
-            for subl_index, comps in enumerate(param['constituent_array']):
+            for subl_index, comps in enumerate(constituent_array):
                 comp_symbols = None
                 # convert strings to symbols
                 if comps[0] == v.Species('*'):
@@ -797,45 +830,24 @@ class Model(object):
                     comp_symbols = \
                         [
                             v.SiteFraction(phase.name, subl_index, comp)
-                            for comp in sorted(set(phase.constituents[subl_index])\
-                                .intersection(self.components))
+                            for comp in sorted(set(phase.constituents[subl_index]).intersection(self.components))
                         ]
                     mixing_term *= Add(*comp_symbols)
                 else:
-                    if (
-                        phase.model_hints.get('ionic_liquid_2SL', False) and  # This is an ionic 2SL
-                        len(param['constituent_array']) == 1 and  # There's only one sublattice
-                        all(const.charge == 0 for const in param['constituent_array'][0])  # All constituents are neutral
-                    ):
-                        # The constituent array is all neutral anion species in what would be the
-                        # second sublattice. TDB syntax allows for specifying neutral species with
-                        # one sublattice model. Set the sublattice index to 1 for the purpose of
-                        # site fractions.
-                        subl_index = 1
-                    comp_symbols = \
-                        [
-                            v.SiteFraction(phase.name, subl_index, comp)
-                            for comp in comps
-                        ]
-                    if phase.model_hints.get('ionic_liquid_2SL', False):  # This is an ionic 2SL
+                    if ionic_liquid_2SL:
                         # We need to special case sorting for this model, because the constituents
-                        # should not be alphabetically sorted. The model should be (C)(A, Va, B)
-                        # for cations (C), anions (A), vacancies (Va) and neutrals (B). Thus the
-                        # second sublattice should be sorted by species with charge, then by
-                        # vacancies, if present, then by neutrals. Hint: in Thermo-Calc, using
-                        # `set-start-constitution` for a phase will prompt you to enter site
-                        # fractions for species in the order they are sorted internally within
-                        # Thermo-Calc. This can be used to verify sorting behavior.
-
-                        # Assume that the constituent array is already in sorted order
-                        # alphabetically, so we need to rearrange the species first by charged
-                        # species, then VA, then netural species. Since the cation sublattice
-                        # should only have charged species by definition, this is equivalent to
-                        # a no-op for the first sublattice.
+                        # should not be alphabetically sorted. We assume that the constituent array
+                        # starts alphabetically sorted, so we need to rearrange the species first
+                        # by charged species, then VA, then neutral species. Since the cation
+                        # sublattice should only have charged species by definition, this is
+                        # equivalent to a no-op for the first sublattice.
+                        comp_symbols = [v.SiteFraction(phase.name, (0 if comp.charge > 0 else 1), comp) for comp in comps]
                         charged_symbols = [sitefrac for sitefrac in comp_symbols if sitefrac.species.charge != 0 and sitefrac.species.number_of_atoms > 0]
                         va_symbols = [sitefrac for sitefrac in comp_symbols if sitefrac.species == v.Species('VA')]
                         neutral_symbols = [sitefrac for sitefrac in comp_symbols if sitefrac.species.charge == 0 and sitefrac.species.number_of_atoms > 0]
                         comp_symbols = charged_symbols + va_symbols + neutral_symbols
+                    else:
+                        comp_symbols = [v.SiteFraction(phase.name, subl_index, comp) for comp in comps]
 
                     mixing_term *= Mul(*comp_symbols)
                 # is this a higher-order interaction parameter?
@@ -900,28 +912,11 @@ class Model(object):
                     # Perform Muggianu adjustment to site fractions
                     mixing_term *= comp_symbols[param['parameter_order']].subs(
                         self._Muggianu_correction_dict(comp_symbols))
-            if phase.model_hints.get('ionic_liquid_2SL', False):
-                # Special normalization rules for parameters apply under this model
-                # If there are no anions present in the anion sublattice (only VA and neutral
-                # species), then the energy has an additional Q*y(VA) term
-                anions_present = any([m.species.charge < 0 for m in mixing_term.free_symbols])
-                if not anions_present:
-                    pair_rule = {}
-                    # Cation site fractions must always appear with vacancy site fractions
-                    va_subls = [(v.Species('VA') in phase.constituents[idx]) for idx in range(len(phase.constituents))]
-                    # The last index that contains a vacancy
-                    va_subl_idx = (len(phase.constituents) - 1) - va_subls[::-1].index(True)
-                    va_present = any((v.Species('VA') in c) for c in param['constituent_array'])
-                    if va_present and (max(len(c) for c in param['constituent_array']) == 1):
-                        # No need to apply pair rule for VA-containing endmember
-                        pass
-                    elif va_subl_idx > -1:
-                        for sym in mixing_term.free_symbols:
-                            if sym.species.charge > 0:
-                                pair_rule[sym] = sym * v.SiteFraction(sym.phase_name, va_subl_idx, v.Species('VA'))
-                    mixing_term = mixing_term.xreplace(pair_rule)
-                    # This parameter is normalized differently due to the variable charge valence of vacancies
-                    mixing_term *= self.site_ratios[va_subl_idx]
+            if ionic_liquid_2SL and not (cations_present and anions_present):
+                va = v.SiteFraction(phase.name, 1, v.Species('VA'))
+                mixing_term = mixing_term.xreplace({sym: sym * va for sym in mixing_term.free_symbols if sym.species.charge > 0})
+                # This parameter is normalized differently due to the variable charge valence of vacancies
+                mixing_term *= self.site_ratios[1]
             param_val = param['parameter']
             if isinstance(param_val, Piecewise):
                 # Eliminate redundant Piecewise and extrapolate beyond temperature limits
@@ -1141,10 +1136,10 @@ class Model(object):
         p = phase.model_hints['ihj_magnetic_structure_factor']
         D = 0.33471979 + 0.49649686*(1/p - 1)
         sub_tau_curie = 1 - (1/D) * ((0.38438376/p)*(tau_curie**(-1)) + 0.63570895*(1/p - 1) \
-            * ((tau_curie**3)/6 + (tau_curie**9)/135 + (tau_curie**15)/600) + (tau_curie**21)/1617
+            * ((tau_curie**3)/6 + (tau_curie**9)/135 + (tau_curie**15)/600 + (tau_curie**21)/1617)
                               )
         sub_tau_neel = 1 - (1/D) * ((0.38438376/p)*(tau_neel**(-1)) + 0.63570895*(1/p - 1) \
-            * ((tau_neel**3)/6 + (tau_neel**9)/135 + (tau_neel**15)/600) + (tau_neel**21)/1617
+            * ((tau_neel**3)/6 + (tau_neel**9)/135 + (tau_neel**15)/600 + (tau_neel**21)/1617)
                               )
         super_tau_curie = -(1/D) * ((tau_curie**-7)/21 + (tau_curie**-21)/630 + (tau_curie**-35)/2975 + (tau_curie**-49)/8232)
         super_tau_neel = -(1/D) * ((tau_neel**-7)/21 + (tau_neel**-21)/630 + (tau_neel**-35)/2975 + (tau_neel**-49)/8232)
@@ -1159,7 +1154,8 @@ class Model(object):
                                ]
         g_term = Piecewise(*expr_cond_pairs_curie) + Piecewise(*expr_cond_pairs_neel)
 
-        return v.R * v.T * log(beta+1) * g_term
+        # Negative magnetic moment gives no magnetic contribution
+        return v.R * v.T * log(Piecewise((beta, beta > 0), (0, True)) + 1) * g_term
 
     def twostate_energy(self, dbe):
         """
@@ -1361,7 +1357,7 @@ class Model(object):
         ordered_phase = _extend_ordered_if_subset_of_disorder(dbe, self.components, ordered_phase)
         constituents = [sorted(set(c).intersection(self.components)) for c in ordered_phase.constituents]
         disordered_phase = dbe.phases[disordered_phase_name]
-        disordered_model = self.__class__(dbe, sorted(self.components), disordered_phase_name)
+        disordered_model = self.__class__(dbe, sorted(self.components), disordered_phase_name, parameters=self._parameters_arg)
         if never_disorder:
             # Take configurational entropy from the ordered phase only
             disordered_model.models["idmix"] = S.Zero
@@ -1543,7 +1539,7 @@ class Model(object):
             for sublattice in constituent_array:
                 if len(sublattice) != 1:
                     return False
-                all_comps.add(sublattice[0].name)
+                all_comps.update(sublattice[0].constituents.keys())
             pure_els = all_comps.intersection(model_pure_elements)
             return len(pure_els) == 1
 
@@ -1552,13 +1548,27 @@ class Model(object):
         endmember_only_dbe._parameters.remove(~where('constituent_array').test(_pure_element_test))
         reference_dict = {out: [] for out in output}  # output: terms list
         for ref_state in reference_states:
-            if ref_state.species not in self.components:
+            if ref_state.species.name not in model_pure_elements:
                 continue
             mod_pure = self.__class__(endmember_only_dbe, [ref_state.species, v.Species('VA')], ref_state.phase_name, parameters=self._parameters_arg)
             # apply the modifications to the Models
             for contrib, new_val in contrib_mods.items():
                 mod_pure.models[contrib] = new_val
             site_frac_subs = {sf: 1 for sf in mod_pure.ast.free_symbols if isinstance(sf, v.SiteFraction)}
+            # With several endmembers of the pure element (e.g. O and O2 in a gas), use the one most stable per mole of
+            # atoms at the fixed state variables, by default 298.15 K and 101325 Pa
+            endmembers = [em for em in itertools.product(*[sorted(subl) for subl in mod_pure.constituents])
+                          if sum(sp.number_of_atoms for sp in em) > 0]
+            if len(endmembers) > 1:
+                fixed_statevars = {str(sv): val for sv, val in ref_state.fixed_statevars.items()}
+                selection_statevars = {v.T: fixed_statevars.get('T', 298.15), v.P: fixed_statevars.get('P', 101325)}
+                database_symbols = {Symbol(s): val for s, val in dbe.symbols.items()}
+                def endmember_subs(em):
+                    return {sf: float(sf.species == em[sf.sublattice_index]) for sf in mod_pure.site_fractions}
+                def endmember_energy(em):
+                    energy = self.symbol_replace(mod_pure.GM.xreplace(endmember_subs(em)), database_symbols)
+                    return float(energy.xreplace(selection_statevars))
+                site_frac_subs = endmember_subs(min(endmembers, key=endmember_energy))
             moles = self.moles(ref_state.species)
             # Get the property from the pure model set all free site
             # fractions to one, substitute the fixed state variables

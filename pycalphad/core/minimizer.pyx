@@ -5,20 +5,22 @@ from pycalphad.core.composition_set cimport CompositionSet
 from pycalphad.core.constants import MIN_SITE_FRACTION
 cimport scipy.linalg.cython_lapack as cython_lapack
 from libc.stdlib cimport malloc, free
-from libc.math cimport isnan
+from libc.math cimport isnan, INFINITY
+from libc.float cimport DBL_EPSILON
 
 @cython.boundscheck(False)
-cdef void lstsq(double *A, int M, int N, double* x, double rcond) nogil:
+cdef void lstsq(double *A, int M, int N, double* x, double rcond) noexcept nogil:
     # Note: This function will destroy input matrix A
     cdef int i
+    cdef int LDB = max(M, N)
     cdef int NRHS = 1
-    cdef int iwork = 0
     cdef int info = 0
     cdef int SMLSIZ = 50  # this is a guess
     cdef int NLVL = 10  # this is also a guess
     cdef int lwork = 12*N + 2*N*SMLSIZ + 8*N*NLVL + N*NRHS + (SMLSIZ+1)**2
     cdef int rank = 0
     cdef double* work = <double*>malloc(lwork * sizeof(double))
+    cdef int* iwork = <int*>malloc((3*N*NLVL + 11*N + 1) * sizeof(int))
     cdef double* singular_values = <double*>malloc(N * sizeof(double))
     cdef bint isfinite = True
 
@@ -30,8 +32,9 @@ cdef void lstsq(double *A, int M, int N, double* x, double rcond) nogil:
         for i in range(N):
             x[i] = 0
     else:
-        cython_lapack.dgelsd(&M, &N, &NRHS, A, &N, x, &M, singular_values, &rcond, &rank,
-                            work, &lwork, &iwork, &info)
+        cython_lapack.dgelsd(&M, &N, &NRHS, A, &M, x, &LDB, singular_values, &rcond, &rank,
+                            work, &lwork, iwork, &info)
+    free(iwork)
     free(singular_values)
     free(work)
     if info != 0:
@@ -50,7 +53,7 @@ cpdef void lstsq_check_infeasible(double[:,::] A, double[::] b, double[::] out_x
         out_x[:] = np.nan
 
 @cython.boundscheck(False)
-cdef void invert_matrix(double *A, int N, int* ipiv) nogil:
+cdef void invert_matrix(double *A, int N, int* ipiv) noexcept nogil:
     "A will be overwritten."
     cdef int info = 0
     cdef int i
@@ -78,7 +81,7 @@ cdef void compute_phase_matrix(double[:,::1] phase_matrix, double[:,::1] hess,
                                double[:, ::1] cons_jac_tmp, double[:, ::1] phase_local_jac_tmp,
                                double[:, ::1] mass_hess_tmp,
                                CompositionSet compset, int num_statevars, double[::1] chemical_potentials,
-                               double[::1] phase_dof) nogil:
+                               double[::1] phase_dof) noexcept nogil:
     "Compute the LHS of Eq. 41, Sundman 2015."
     cdef int comp_idx, i, j
     cdef int num_components = chemical_potentials.shape[0]
@@ -246,7 +249,7 @@ cdef void fill_equilibrium_system(double[::1,:] equilibrium_matrix, double[::1] 
     cdef int num_stable_phases = state.free_stable_compset_indices.shape[0]
     cdef int num_fixed_phases = spec.fixed_stable_compset_indices.shape[0]
     cdef int num_fixed_mole_fraction_conditions = spec.prescribed_mole_fraction_rhs.shape[0]
-    cdef double prefactor
+    cdef double prefactor, component_residual, system_residual
 
     for stable_idx in range(state.free_stable_compset_indices.shape[0]):
         idx = state.free_stable_compset_indices[stable_idx]
@@ -335,7 +338,10 @@ cdef void fill_equilibrium_system(double[::1,:] equilibrium_matrix, double[::1] 
     component_row_offset = num_stable_phases + num_fixed_phases
     system_amount_index = component_row_offset + num_fixed_mole_fraction_conditions
     for fixed_molefrac_cond_idx in range(num_fixed_mole_fraction_conditions):
-        component_residual = np.dot(spec.prescribed_mole_fraction_coefficients[fixed_molefrac_cond_idx, :], state.mole_fractions) - spec.prescribed_mole_fraction_rhs[fixed_molefrac_cond_idx]
+        component_residual = 0.0
+        for comp_idx in range(spec.prescribed_mole_fraction_coefficients.shape[1]):
+            component_residual += spec.prescribed_mole_fraction_coefficients[fixed_molefrac_cond_idx, comp_idx] * state.mole_fractions[comp_idx]
+        component_residual -= spec.prescribed_mole_fraction_rhs[fixed_molefrac_cond_idx]
         equilibrium_rhs[component_row_offset + fixed_molefrac_cond_idx] -= component_residual
     system_residual = state.system_amount - spec.prescribed_system_amount
     equilibrium_rhs[system_amount_index] -= system_residual
@@ -463,6 +469,8 @@ cdef class SystemSpecification:
     cpdef bint run_loop(self, SystemState state, int max_iterations):
         cdef double step_size = 1.0
         cdef double target_step_size = 1.0
+        cdef double step_size_inital
+        cdef double[::1] eq_soln
         cdef bint converged = False
         cdef bint phases_changed = False
         cdef size_t iteration
@@ -504,8 +512,9 @@ cdef class SystemSpecification:
         return SystemState(self, compsets)
 
 cdef class CompsetState:
-    cdef double[::1] x
+    cdef double[::1] trial_x_tmp
     cdef double energy
+    cdef double[::1] energy_view
     cdef double[::1] grad
     cdef double[:,::1] hess
     cdef double[:,::1] masses
@@ -519,14 +528,16 @@ cdef class CompsetState:
     cdef double moles_normalization
     cdef double[::1] internal_cons
     cdef double[::1] moles_normalization_grad
-    cdef int[::1] fixed_phase_dof_indices
     cdef int[::1] ipiv
     cdef double[:, ::1] cons_jac_tmp
     cdef double[:, ::1] phase_local_jac_tmp
     cdef double[:, ::1] mass_hess_tmp
 
+    def __cinit__(self, *args, **kwargs):
+        self.energy_view = <double[:1]>&self.energy
+
     def __init__(self, SystemSpecification spec, CompositionSet compset):
-        self.x = np.zeros(spec.num_statevars + compset.phase_record.phase_dof)
+        self.trial_x_tmp = np.zeros(spec.num_statevars + compset.phase_record.phase_dof)
         self.energy = 0
         self.grad = np.zeros(spec.num_statevars + compset.phase_record.phase_dof)
         self.hess = np.zeros((spec.num_statevars + compset.phase_record.phase_dof,
@@ -544,7 +555,6 @@ cdef class CompsetState:
         self.moles_normalization = 0.0
         self.internal_cons = np.zeros(compset.phase_record.num_internal_cons)
         self.moles_normalization_grad = np.zeros(spec.num_statevars+compset.phase_record.phase_dof)
-        self.fixed_phase_dof_indices = np.array([], dtype=np.int32)
         self.ipiv = np.empty(self.phase_matrix.shape[0], dtype=np.int32)
         self.delta_y = np.zeros(compset.phase_record.phase_dof)
         self.cons_jac_tmp = np.zeros((compset.phase_record.num_internal_cons, spec.num_statevars + compset.phase_record.phase_dof))
@@ -553,15 +563,15 @@ cdef class CompsetState:
                                        spec.num_statevars + compset.phase_record.phase_dof))
 
     def __getstate__(self):
-        return (np.array(self.x), self.energy, np.array(self.grad), np.array(self.hess),
+        return (np.array(self.trial_x_tmp), self.energy, np.array(self.grad), np.array(self.hess),
                 np.array(self.phase_matrix), np.array(self.full_e_matrix),
                 np.array(self.masses), np.array(self.mass_jac), np.array(self.c_G), np.array(self.c_statevars),
                 np.array(self.c_component), self.moles_normalization, np.array(self.internal_cons), np.array(self.moles_normalization_grad),
-                np.array(self.fixed_phase_dof_indices, dtype=np.int32), np.array(self.ipiv, dtype=np.int32))
+                np.array(self.ipiv, dtype=np.int32))
     def __setstate__(self, state):
-        (self.x, self.energy, self.grad, self.hess, self.phase_matrix, self.full_e_matrix,
+        (self.trial_x_tmp, self.energy, self.grad, self.hess, self.phase_matrix, self.full_e_matrix,
          self.masses, self.mass_jac, self.c_G, self.c_statevars,
-         self.c_component, self.moles_normalization, self.internal_cons, self.moles_normalization_grad, self.fixed_phase_dof_indices,
+         self.c_component, self.moles_normalization, self.internal_cons, self.moles_normalization_grad,
          self.ipiv) = state
 
 
@@ -569,6 +579,8 @@ cdef class SystemState:
     def __init__(self, SystemSpecification spec, list compsets):
         cdef CompositionSet compset
         cdef int idx, comp_idx
+        cdef int max_num_dof = 0
+        cdef double[::1] x
         self.compsets = compsets
         cdef double phase_comp_sum
         for compset in compsets:
@@ -577,17 +589,22 @@ cdef class SystemState:
             compset = compsets[idx]
             compset.fixed = True
         self.cs_states = [CompsetState(spec, compset) for compset in compsets]
-        self.dof = [np.array(compset.dof) for compset in compsets]
+        for compset in compsets:
+            max_num_dof = max(max_num_dof, compset.dof.shape[0])
+        self.dof = np.zeros((len(compsets), max_num_dof))
+        for idx in range(len(compsets)):
+            compset = compsets[idx]
+            self.dof[idx, :compset.dof.shape[0]] = compset.dof
         self.iteration = 0
         self.iterations_since_last_phase_change = 0
         self.metastable_phase_iterations = np.zeros(len(compsets), dtype=np.int32)
         self.times_compset_removed = np.zeros(len(compsets), dtype=np.int32)
+        self._compset_removal_flags = np.zeros(len(compsets), dtype=np.int32)
         # Phase fractions need to be converted to moles of formula
         self.phase_amt = np.array([compset.NP for compset in compsets])
         self.chemical_potentials = np.zeros(spec.num_components)
         self.previous_chemical_potentials = np.zeros(spec.num_components)
         self.largest_chemical_potential_difference = -np.inf
-        self.delta_ms = np.zeros((len(compsets), spec.num_components))
         self.delta_statevars = np.zeros(spec.num_statevars)
         self.phase_compositions = np.zeros((len(compsets), spec.num_components))
         self.free_stable_compset_indices = np.array(np.nonzero([((compset.fixed==False) and (compset.NP>0))
@@ -604,7 +621,7 @@ cdef class SystemState:
         cdef double[:, ::1] masses_tmp = np.zeros((spec.num_components, 1))
         for idx in range(self.phase_amt.shape[0]):
             compset = self.compsets[idx]
-            x = self.dof[idx]
+            x = self.dof[idx, :compset.dof.shape[0]]
             phase_comp_sum = 0.0
             for comp_idx in range(spec.num_components):
                 compset.phase_record.formulamole_obj(masses_tmp[comp_idx, :], x, comp_idx)
@@ -615,18 +632,19 @@ cdef class SystemState:
             self.phase_amt[idx] /= phase_comp_sum
 
     def __getstate__(self):
-        return (self.compsets, self.cs_states, self.dof, self.iteration, self.iterations_since_last_phase_change,
+        return (self.compsets, self.cs_states, np.asarray(self.dof), self.iteration, self.iterations_since_last_phase_change,
                 self.metastable_phase_iterations, self.times_compset_removed,
                 np.array(self.phase_amt), np.array(self.chemical_potentials), np.array(self.previous_chemical_potentials),
-                np.array(self.delta_ms), np.array(self.phase_compositions), self.largest_chemical_potential_difference,
+                np.array(self.phase_compositions), self.largest_chemical_potential_difference,
                 self.largest_statevar_change[0], self.largest_phase_amt_change[0], self.largest_y_change[0],
                 np.array(self.free_stable_compset_indices), self.system_amount, np.array(self.mole_fractions))
     def __setstate__(self, state):
         (self.compsets, self.cs_states, self.dof, self.iteration, self.iterations_since_last_phase_change,
          self.metastable_phase_iterations, self.times_compset_removed,
          self.phase_amt, self.chemical_potentials, self.previous_chemical_potentials,
-         self.delta_ms, self.phase_compositions, self.largest_chemical_potential_difference, self.largest_statevar_change[0],
+         self.phase_compositions, self.largest_chemical_potential_difference, self.largest_statevar_change[0],
          self.largest_phase_amt_change[0], self.largest_y_change[0], self.free_stable_compset_indices, self.system_amount, self.mole_fractions) = state
+        self._compset_removal_flags = np.zeros(len(self.compsets), dtype=np.int32)
 
     @cython.boundscheck(False)
     cpdef void recompute(self, SystemSpecification spec):
@@ -635,15 +653,13 @@ cdef class SystemState:
         cdef CompsetState csst
         cdef double[::1] x
         cdef int idx, comp_idx, cons_idx, i, j, stable_idx, fixed_idx, num_phase_dof
-        cdef double mu_c_sum
         cdef double phase_comp_sum
         self.mole_fractions[:] = 0
-        self.delta_ms[:, :] = 0
         self.system_amount = 0
         # Compute normalized global quantities
         for idx in range(len(self.compsets)):
-            x = self.dof[idx]
             compset = self.compsets[idx]
+            x = self.dof[idx, :compset.dof.shape[0]]
             csst = self.cs_states[idx]
             csst.masses[:,:] = 0
             for comp_idx in range(num_components):
@@ -658,9 +674,8 @@ cdef class SystemState:
         for idx in range(len(self.compsets)):
             compset = self.compsets[idx]
             csst = self.cs_states[idx]
-            # TODO: Use better dof storage
             # Calculate key phase quantities starting here
-            x = self.dof[idx]
+            x = self.dof[idx, :compset.dof.shape[0]]
             phase_comp_sum = 0.0
             for comp_idx in range(num_components):
                 phase_comp_sum += self.phase_compositions[idx, comp_idx]
@@ -673,7 +688,7 @@ cdef class SystemState:
             csst.hess[:,:] = 0
             csst.grad[:] = 0
 
-            compset.phase_record.formulaobj(<double[:1]>&csst.energy, x)
+            compset.phase_record.formulaobj(csst.energy_view, x)
             for comp_idx in range(num_components):
                 compset.phase_record.formulamole_grad(csst.mass_jac[comp_idx, :], x, comp_idx)
             compset.phase_record.formulahess(csst.hess, x)
@@ -705,12 +720,6 @@ cdef class SystemState:
                     for j in range(num_phase_dof):
                         csst.c_component[comp_idx, i] += csst.mass_jac[comp_idx, spec.num_statevars + j] * csst.full_e_matrix[i, j]
             for comp_idx in range(num_components):
-                for i in range(num_phase_dof):
-                    mu_c_sum = 0
-                    for j in range(self.chemical_potentials.shape[0]):
-                        mu_c_sum += csst.c_component[j, i] * self.chemical_potentials[j]
-                    self.delta_ms[idx, comp_idx] += csst.mass_jac[comp_idx, spec.num_statevars + i] * (mu_c_sum + csst.c_G[i])
-            for comp_idx in range(num_components):
                 csst.moles_normalization += csst.masses[comp_idx, 0]
                 for i in range(num_phase_dof+spec.num_statevars):
                     csst.moles_normalization_grad[i] += csst.mass_jac[comp_idx, i]
@@ -724,7 +733,7 @@ cdef class SystemState:
         self._driving_forces[:] = 0
         for idx in range(len(self.compsets)):
             compset = self.compsets[idx]
-            x = self.dof[idx]
+            x = self.dof[idx, :compset.dof.shape[0]]
             for comp_idx in range(num_components):
                 compset.phase_record.mass_obj(self._phase_amounts_per_mole_atoms[idx, comp_idx, :], x, comp_idx)
                 self._driving_forces[idx] += self.chemical_potentials[comp_idx] * self._phase_amounts_per_mole_atoms[idx, comp_idx, 0]
@@ -734,15 +743,20 @@ cdef class SystemState:
 
     cdef void increment_phase_metastability_counters(self):
         cdef int idx
+        cdef int i
+        cdef bint stable
         for idx in range(len(self.compsets)):
-            if idx in self.free_stable_compset_indices or self.compsets[idx].fixed:
+            stable = False
+            for i in range(self.free_stable_compset_indices.shape[0]):
+                if self.free_stable_compset_indices[i] == idx:
+                    stable = True
+                    break
+            if stable or self.compsets[idx].fixed:
                 self.metastable_phase_iterations[idx] = 0
             else:
                 self.metastable_phase_iterations[idx] += 1
 
-cpdef construct_equilibrium_system(SystemSpecification spec, SystemState state, int num_reserved_rows) except *:
-    cdef double[::1,:] equilibrium_matrix  # Fortran ordering required by call into lapack
-    cdef double[::1] equilibrium_soln
+cdef int equilibrium_system_size(SystemSpecification spec, SystemState state, int num_reserved_rows) except -1:
     cdef int num_stable_phases, num_fixed_phases, num_fixed_mole_fraction_conditions, num_free_variables
 
     num_stable_phases = state.free_stable_compset_indices.shape[0]
@@ -750,14 +764,34 @@ cpdef construct_equilibrium_system(SystemSpecification spec, SystemState state, 
     num_fixed_mole_fraction_conditions = spec.prescribed_mole_fraction_rhs.shape[0]
     num_free_variables = spec.free_chemical_potential_indices.shape[0] + num_stable_phases + \
                          spec.free_statevar_indices.shape[0]
-
-    equilibrium_matrix = np.zeros((num_stable_phases + num_fixed_phases + num_fixed_mole_fraction_conditions + num_reserved_rows + 1,
-                                   num_free_variables), order='F')
-    equilibrium_rhs = np.zeros(equilibrium_matrix.shape[0])
-    if (equilibrium_matrix.shape[0] != equilibrium_matrix.shape[1]):
+    if num_stable_phases + num_fixed_phases + num_fixed_mole_fraction_conditions + num_reserved_rows + 1 != num_free_variables:
         raise ValueError('Conditions do not obey Gibbs Phase Rule')
+    return num_free_variables
+
+cpdef construct_equilibrium_system(SystemSpecification spec, SystemState state, int num_reserved_rows) except *:
+    cdef int size = equilibrium_system_size(spec, state, num_reserved_rows)
+    equilibrium_matrix = np.zeros((size, size), order='F')  # Fortran ordering required by call into lapack
+    equilibrium_rhs = np.zeros(size)
     fill_equilibrium_system(equilibrium_matrix, equilibrium_rhs, spec, state)
-    return np.asarray(equilibrium_matrix), np.asarray(equilibrium_rhs)
+    return equilibrium_matrix, equilibrium_rhs
+
+cdef void phase_amount_differentials_to_atoms(SystemSpecification spec, SystemState state,
+                                               double[::1] delta_chemical_potentials,
+                                               double[::1] delta_statevars, double[::1] delta_phase_amounts):
+    # The equilibrium system is solved for changes in SystemState.phase_amt (moles of formula units);
+    # convert them to changes in CompositionSet.NP (moles of atoms). With M the moles of atoms per
+    # formula unit, NP = phase_amt * M, so dNP = d(phase_amt) * M + phase_amt * dM.
+    cdef CompsetState csst
+    cdef double[::1] delta_y
+    cdef double delta_moles
+    cdef int idx, i
+    for idx in range(len(state.compsets)):
+        csst = state.cs_states[idx]
+        delta_y = site_fraction_differential(csst, delta_chemical_potentials, delta_statevars)
+        delta_moles = 0
+        for i in range(delta_y.shape[0]):
+            delta_moles += csst.moles_normalization_grad[spec.num_statevars + i] * delta_y[i]
+        delta_phase_amounts[idx] = delta_phase_amounts[idx] * csst.moles_normalization + state.phase_amt[idx] * delta_moles
 
 cpdef state_variable_differential(SystemSpecification spec, SystemState state, int target_statevar_index):
     # Sundman et al 2015, Eq. 74
@@ -791,6 +825,7 @@ cpdef state_variable_differential(SystemSpecification spec, SystemState state, i
             statevar_idx = spec.free_statevar_indices[i]
             delta_statevars[statevar_idx] = equilibrium_soln[spec.free_chemical_potential_indices.shape[0] +
                                                              state.free_stable_compset_indices.shape[0] + i]
+        phase_amount_differentials_to_atoms(spec, state, delta_chemical_potentials, delta_statevars, delta_phase_amounts)
         return np.asarray(delta_chemical_potentials), np.asarray(delta_statevars), np.asarray(delta_phase_amounts)
     finally:
         spec.fixed_statevar_indices = orig_fixed_statevar_indices
@@ -839,6 +874,7 @@ cpdef fixed_component_differential(SystemSpecification spec, SystemState state, 
         statevar_idx = spec.free_statevar_indices[i]
         delta_statevars[statevar_idx] = equilibrium_soln[spec.free_chemical_potential_indices.shape[0] +
                                                             state.free_stable_compset_indices.shape[0] + i]
+    phase_amount_differentials_to_atoms(spec, state, delta_chemical_potentials, delta_statevars, delta_phase_amounts)
     return np.asarray(delta_chemical_potentials), np.asarray(delta_statevars), np.asarray(delta_phase_amounts)
 
 cpdef chemical_potential_differential(SystemSpecification spec, SystemState state, int target_component_index):
@@ -867,7 +903,7 @@ cpdef chemical_potential_differential(SystemSpecification spec, SystemState stat
     try:
         equilibrium_matrix, equilibrium_soln = construct_equilibrium_system(spec, state, 1)
         equilibrium_soln[:] = 0
-        equilibrium_matrix[-1, target_component_index] = 1
+        equilibrium_matrix[-1, spec.free_chemical_potential_indices.shape[0] - 1] = 1
         equilibrium_soln[-1] = 1
         lstsq_check_infeasible(equilibrium_matrix, equilibrium_soln, equilibrium_soln)
         for i in range(spec.free_chemical_potential_indices.shape[0]):
@@ -880,6 +916,7 @@ cpdef chemical_potential_differential(SystemSpecification spec, SystemState stat
             statevar_idx = spec.free_statevar_indices[i]
             delta_statevars[statevar_idx] = equilibrium_soln[spec.free_chemical_potential_indices.shape[0] +
                                                              state.free_stable_compset_indices.shape[0] + i]
+        phase_amount_differentials_to_atoms(spec, state, delta_chemical_potentials, delta_statevars, delta_phase_amounts)
         return np.asarray(delta_chemical_potentials), np.asarray(delta_statevars), np.asarray(delta_phase_amounts)
     finally:
         spec.fixed_chemical_potential_indices = orig_fixed_chemical_potential_indices
@@ -897,10 +934,10 @@ cpdef site_fraction_differential(CompsetState csst, double[::1] delta_chempots, 
             delta_y[i] += csst.c_component[chempot_idx, i] * delta_chempots[chempot_idx]
     return np.asarray(delta_y)
 
-cpdef solve_state(SystemSpecification spec, SystemState state):
+cpdef double[::1] solve_state(SystemSpecification spec, SystemState state):
     cdef double[::1,:] equilibrium_matrix  # Fortran ordering required by call into lapack
     cdef double[::1] equilibrium_soln
-    cdef int chempot_idx, comp_idx, i, cs_idx
+    cdef int chempot_idx, comp_idx, i, cs_idx, size
     cdef CompsetState csst
 
     state.previous_chemical_potentials[:] = state.chemical_potentials[:]
@@ -915,7 +952,17 @@ cpdef solve_state(SystemSpecification spec, SystemState state):
             print(f"inv phase matrix:\n{np.asarray(csst.full_e_matrix)}")
 
 
-    equilibrium_matrix, equilibrium_soln = construct_equilibrium_system(spec, state, 0)
+    size = equilibrium_system_size(spec, state, 0)
+    if state._equilibrium_size != size:
+        state._equilibrium_matrix = np.zeros((size, size), order='F')
+        state._equilibrium_rhs = np.zeros(size)
+        state._equilibrium_size = size
+    else:
+        state._equilibrium_matrix[:, :] = 0
+        state._equilibrium_rhs[:] = 0
+    equilibrium_matrix = state._equilibrium_matrix
+    equilibrium_soln = state._equilibrium_rhs
+    fill_equilibrium_system(equilibrium_matrix, equilibrium_soln, spec, state)
 
     if spec.debugging_output:
         print(f"equilibrium matrix:\n{np.asarray(equilibrium_matrix)}")
@@ -937,7 +984,7 @@ cpdef solve_state(SystemSpecification spec, SystemState state):
         comp_idx = spec.fixed_chemical_potential_indices[chempot_idx]
         state.chemical_potentials[comp_idx] = spec.initial_chemical_potentials[comp_idx]
 
-    state.largest_chemical_potential_difference = -np.inf
+    state.largest_chemical_potential_difference = -INFINITY
     for comp_idx in range(spec.num_components):
         state.largest_chemical_potential_difference = max(state.largest_chemical_potential_difference, abs(state.chemical_potentials[comp_idx] - state.previous_chemical_potentials[comp_idx]))
 
@@ -952,6 +999,7 @@ cpdef advance_state(SystemSpecification spec, SystemState state, double[::1] equ
     cdef int i, idx, cons_idx, compset_idx, statevar_idx, chempot_idx
     cdef int soln_index_offset = spec.free_chemical_potential_indices.shape[0]  # Chemical potentials handled after solving
     cdef double[::1] new_y, x
+    cdef CompositionSet compset
     cdef CompsetState csst
 
     cdef double MIN_PHASE_AMOUNT = 1e-16
@@ -988,10 +1036,10 @@ cpdef advance_state(SystemSpecification spec, SystemState state, double[::1] equ
     for i in range(spec.free_statevar_indices.shape[0]):
         statevar_idx = spec.free_statevar_indices[i]
         state.delta_statevars[statevar_idx] = equilibrium_soln[soln_index_offset + i]
-        if state.dof[0][statevar_idx] == 0:
-            psc = np.inf
+        if state.dof[0, statevar_idx] == 0:
+            psc = INFINITY
         else:
-            psc = abs(state.delta_statevars[statevar_idx] / state.dof[0][statevar_idx])
+            psc = abs(state.delta_statevars[statevar_idx] / state.dof[0, statevar_idx])
         state.largest_statevar_change[0] = max(state.largest_statevar_change[0], psc)
     # Update state variables in the `x` array
     for idx in range(len(state.compsets)):
@@ -1003,8 +1051,8 @@ cpdef advance_state(SystemSpecification spec, SystemState state, double[::1] equ
     # 3. Step in phase internal degrees of freedom
     state.largest_y_change[0] = 0.0
     for idx in range(len(state.compsets)):
-        # TODO: Use better dof storage
-        x = state.dof[idx]
+        compset = state.compsets[idx]
+        x = state.dof[idx, :compset.dof.shape[0]]
         csst = state.cs_states[idx]
 
         # Construct delta_y from Eq. 43 in Sundman 2015
@@ -1019,7 +1067,8 @@ cpdef advance_state(SystemSpecification spec, SystemState state, double[::1] equ
             for cons_idx in range(csst.internal_cons.shape[0]):
                 csst.delta_y[i] -= csst.full_e_matrix[csst.delta_y.shape[0] + cons_idx, i] * csst.internal_cons[cons_idx]
 
-        new_y = np.array(x)
+        new_y = csst.trial_x_tmp
+        new_y[:] = x
         minimum_step_size = 1e-20 * step_size
         while step_size >= minimum_step_size:
             exceeded_bounds = False
@@ -1041,7 +1090,7 @@ cpdef advance_state(SystemSpecification spec, SystemState state, double[::1] equ
                 continue
             break
         # Only allow stable or fixed phases can contribute to state.largest_y_change
-        if (state.phase_amt[idx] > 0) or (<CompositionSet>state.compsets[idx]).fixed:
+        if (state.phase_amt[idx] > 0) or compset.fixed:
             for i in range(spec.num_statevars, new_y.shape[0]):
                 state.largest_y_change[0] = max(state.largest_y_change[0], abs(x[i] - new_y[i]))
         x[:] = new_y
@@ -1057,18 +1106,22 @@ cdef bint remove_and_consolidate_phases(SystemSpecification spec, SystemState st
     cdef bint phases_changed = False
     cdef double composition_difference
     cdef double COMPSET_CONSOLIDATE_DISTANCE = 1e-4
+    # Flags (by compset index) of the composition sets to remove
+    cdef int[::1] to_remove = state._compset_removal_flags
+    cdef int num_to_remove = 0
 
-    compset_indices_to_remove = set()
+    to_remove[:] = 0
     for i in range(len(state.free_stable_compset_indices)):
         idx = state.free_stable_compset_indices[i]
         compset = state.compsets[idx]
         if compset.fixed:
             continue
-        if idx in compset_indices_to_remove:
+        if to_remove[idx]:
             continue
         # Remove unstable phases
         if state.phase_amt[idx] < 1e-10:
-            compset_indices_to_remove.add(idx)
+            to_remove[idx] = 1
+            num_to_remove += 1
             state.phase_amt[idx] = 0
             continue
         for j in range(len(state.free_stable_compset_indices)):
@@ -1080,7 +1133,7 @@ cdef bint remove_and_consolidate_phases(SystemSpecification spec, SystemState st
                 continue
             if compset.phase_record.phase_name != compset2.phase_record.phase_name:
                 continue
-            if idx2 in compset_indices_to_remove:
+            if to_remove[idx2]:
                 continue
             # Detect if these compsets describe the same internal configuration inside a miscibility gap
             compsets_should_be_consolidated = True
@@ -1092,13 +1145,14 @@ cdef bint remove_and_consolidate_phases(SystemSpecification spec, SystemState st
                     compsets_should_be_consolidated = False
                     break
             if compsets_should_be_consolidated:
-                compset_indices_to_remove.add(idx2)
+                to_remove[idx2] = 1
+                num_to_remove += 1
                 if idx not in spec.fixed_stable_compset_indices:
                     # ensure that the consolidated phase is stable
                     state.phase_amt[idx] = max(state.phase_amt[idx] + state.phase_amt[idx2], 1e-8)
                 state.phase_amt[idx2] = 0
-    if len(compset_indices_to_remove) > 0:
-        if len(compset_indices_to_remove) - len(state.free_stable_compset_indices) == 0:
+    if num_to_remove > 0:
+        if num_to_remove - len(state.free_stable_compset_indices) == 0:
             # Do not allow all phases to leave the system
             for phase_idx in state.free_stable_compset_indices:
                 state.phase_amt[phase_idx] = 1
@@ -1108,14 +1162,35 @@ cdef bint remove_and_consolidate_phases(SystemSpecification spec, SystemState st
                 comp_idx = spec.fixed_chemical_potential_indices[cp_idx]
                 state.chemical_potentials[comp_idx] = spec.initial_chemical_potentials[comp_idx]
         else:
-            state.free_stable_compset_indices = np.array(sorted(set(state.free_stable_compset_indices) - compset_indices_to_remove), dtype=np.int32)
-            for idx in compset_indices_to_remove:
-                state.times_compset_removed[idx] += 1
+            state.free_stable_compset_indices = np.array([idx for idx in state.free_stable_compset_indices if not to_remove[idx]], dtype=np.int32)
+            for idx in range(to_remove.shape[0]):
+                state.times_compset_removed[idx] += to_remove[idx]
             phases_changed = True
     return phases_changed
 
+cdef int ratio_test(SystemSpecification spec, SystemState state, int entering_cs_idx, int[::1] stable_cs_indices):
+    "Return the index of the stable composition set to replace with the entering composition set by the simplex ratio test."
+    cdef int num_free_components = spec.free_chemical_potential_indices.shape[0]
+    cdef int num_stable = stable_cs_indices.shape[0]
+    cdef double[::1, :] stable_compositions = np.empty((num_free_components, num_stable), order='F')
+    cdef double[::1] coefs = np.zeros(max(num_free_components, num_stable))
+    cdef int i, j, comp_idx
+    cdef int leaving_cs_idx = stable_cs_indices[0]
+    cdef double smallest_ratio = INFINITY
+    for i in range(num_free_components):
+        comp_idx = spec.free_chemical_potential_indices[i]
+        coefs[i] = state.phase_compositions[entering_cs_idx, comp_idx]
+        for j in range(num_stable):
+            stable_compositions[i, j] = state.phase_compositions[stable_cs_indices[j], comp_idx]
+    lstsq(&stable_compositions[0, 0], num_free_components, num_stable, &coefs[0], max(num_free_components, num_stable) * DBL_EPSILON)
+    for j in range(num_stable):
+        if coefs[j] > 0 and state.phase_amt[stable_cs_indices[j]] / coefs[j] < smallest_ratio:
+            smallest_ratio = state.phase_amt[stable_cs_indices[j]] / coefs[j]
+            leaving_cs_idx = stable_cs_indices[j]
+    return leaving_cs_idx
+
 cdef bint change_phases(SystemSpecification spec, SystemState state):
-    cdef int idx, i, cs_idx, least_removed_cs_idx, smallest_df_cs_idx
+    cdef int idx, i, cs_idx, leaving_cs_idx, smallest_df_cs_idx
     cdef double[::1] driving_forces = state.driving_forces()
     cdef double MIN_PHASE_AMOUNT = 1e-9
     cdef int MIN_REQUIRED_METASTABLE_PHASE_ITERATIONS_TO_ADD = 5
@@ -1148,18 +1223,6 @@ cdef bint change_phases(SystemSpecification spec, SystemState state):
     max_allowed_to_add = spec.max_num_free_stable_phases + len(compsets_to_remove) - len(current_free_stable_compset_indices)
     # We must obey the Gibbs phase rule
     if len(compsets_to_add) > 0:
-        if max_allowed_to_add < 1:
-            # We are at the maximum number of allowed phases, yet there is still positive driving force
-            # Destabilize one phase and add only one phase
-            possible_phases_to_destabilize = sorted(set(current_free_stable_compset_indices) - compsets_to_add - compsets_to_remove)
-            # Destabilize the one that has been removed the least
-            least_removed_cs_idx = possible_phases_to_destabilize[0]
-            for i in range(1, len(possible_phases_to_destabilize)):
-                cs_idx = possible_phases_to_destabilize[i]
-                if state.times_compset_removed[cs_idx] < state.times_compset_removed[least_removed_cs_idx]:
-                    least_removed_cs_idx = cs_idx
-            compsets_to_remove.add(least_removed_cs_idx)
-            phase_amt[least_removed_cs_idx] = 0
         # Add the compset with least amount (but still positive) driving force
         possible_phases_to_add = sorted(compsets_to_add)
         smallest_df_cs_idx = possible_phases_to_add[0]
@@ -1168,6 +1231,12 @@ cdef bint change_phases(SystemSpecification spec, SystemState state):
             if driving_forces[cs_idx] < driving_forces[smallest_df_cs_idx]:
                 smallest_df_cs_idx = cs_idx
         compsets_to_add = {smallest_df_cs_idx}
+        if max_allowed_to_add < 1:
+            # We are at the maximum number of allowed phases, yet there is still positive driving force
+            possible_phases_to_destabilize = sorted(set(current_free_stable_compset_indices) - compsets_to_add - compsets_to_remove)
+            leaving_cs_idx = ratio_test(spec, state, smallest_df_cs_idx, np.array(possible_phases_to_destabilize, dtype=np.int32))
+            compsets_to_remove.add(leaving_cs_idx)
+            phase_amt[leaving_cs_idx] = 0
     new_free_stable_compset_indices = np.array(sorted((set(current_free_stable_compset_indices) - compsets_to_remove)
                                                       | compsets_to_add
                                                       ),

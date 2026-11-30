@@ -1,14 +1,49 @@
+from pycalphad import Database
 from pycalphad.core.workspace import Workspace
 from pycalphad.core.solver import Solver
 from pycalphad.core.composition_set import CompositionSet
 from pycalphad.property_framework import as_property, JanssonDerivative, \
     ModelComputedProperty, T0, IsolatedPhase, DormantPhase, ReferenceState
+import pycalphad.property_framework.metaproperties as metaproperties
 import pycalphad.variables as v
 from pycalphad.tests.fixtures import select_database, load_database
 import pytest
 import numpy as np
 import numpy.testing
 
+# Closed-form system: ideal LIQUID, A2B line compound, ideal interstitial IS with 1+y(B) atoms per formula unit
+AB_TDB = """
+ELEMENT /-   ELECTRON_GAS 0 0 0 !
+ELEMENT VA   VACUUM 0 0 0 !
+ELEMENT A    FCC_A1 10 0 0 !
+ELEMENT B    FCC_A1 20 0 0 !
+TYPE_DEFINITION % SEQ * !
+PHASE LIQUID % 1 1 !
+CONSTITUENT LIQUID :A,B: !
+PARAMETER G(LIQUID,A;0) 1 0; 6000 N !
+PARAMETER G(LIQUID,B;0) 1 0; 6000 N !
+PHASE A2B % 2 2 1 !
+CONSTITUENT A2B :A:B: !
+PARAMETER G(A2B,A:B;0) 1 -40000+10*T; 6000 N !
+PHASE IS % 2 1 1 !
+CONSTITUENT IS :A:B,VA: !
+PARAMETER G(IS,A:VA;0) 1 1000-2*T; 6000 N !
+PARAMETER G(IS,A:B;0) 1 -20000+4*T; 6000 N !
+"""
+
+# Symmetric regular FCC_A1 with a miscibility gap below L/(2R)
+GAP_TDB = """
+ELEMENT /-   ELECTRON_GAS 0 0 0 !
+ELEMENT VA   VACUUM 0 0 0 !
+ELEMENT AL   FCC_A1 27 0 0 !
+ELEMENT ZN   HCP_A3 65 0 0 !
+TYPE_DEFINITION % SEQ * !
+PHASE FCC_A1 % 1 1 !
+CONSTITUENT FCC_A1 :AL,ZN: !
+PARAMETER G(FCC_A1,AL;0) 1 0; 6000 N !
+PARAMETER G(FCC_A1,ZN;0) 1 0; 6000 N !
+PARAMETER L(FCC_A1,AL,ZN;0) 1 20000; 6000 N !
+"""
 
 def test_as_property_creation():
     assert as_property('T') == v.T
@@ -26,6 +61,9 @@ def test_nonconditionable_derivative_fails():
     # can't set Gibbs energy as condition, so this should raise
     with pytest.raises(TypeError):
         JanssonDerivative(v.T, ModelComputedProperty('GM'))
+    # phase compositions can't replace a system condition
+    with pytest.raises(TypeError):
+        JanssonDerivative('HM', 'X(LIQUID,B)')
 
 def test_property_units():
     model_prop = ModelComputedProperty('test')
@@ -38,6 +76,16 @@ def test_property_units():
 
 def test_property_repr():
     repr(as_property(0.5*v.X('ZN') - 7*v.X('AL'))) == '0.5*X(ZN)-7*X(AL)'
+
+def test_property_repr_roundtrip():
+    "eval(repr(prop)) == prop for model properties and Jansson derivatives (gh-607)."
+    namespace = {'ModelComputedProperty': ModelComputedProperty, 'JanssonDerivative': JanssonDerivative, 'T': v.T}
+    assert repr(as_property('HM(LIQUID).T')['kJ/mol/K']) == \
+        "JanssonDerivative(ModelComputedProperty('HM', 'LIQUID'), T)['kJ/mol/K']"
+    for prop in [as_property('GM'), as_property('GM(FCC_A1#2)'), as_property('HM')['kJ/mol'],
+                 as_property('HM.T'), as_property('HM(LIQUID).T')['kJ/mol/K'],
+                 JanssonDerivative(as_property('HM')['kJ/mol'], v.T)]:
+        assert eval(repr(prop), namespace) == prop
 
 @select_database("alzn_mey.tdb")
 def test_cpf_phase_energy_curves(load_database):
@@ -75,6 +123,20 @@ def test_cpf_driving_force(load_database):
     result = wks3.get(liq_driving_force)
     np.testing.assert_almost_equal(np.nanmax(result), -610.932599, decimal=5)
     np.testing.assert_almost_equal(np.nanmin(result), -3903.295718, decimal=5)
+
+@select_database("alzn_mey.tdb")
+def test_dormant_phase_stops_iterating_when_converged(load_database, monkeypatch):
+    "DormantPhase stops iterating at convergence instead of always running max_iterations."
+    wks = Workspace(load_database(), ['AL', 'ZN'], ['FCC_A1', 'HCP_A3', 'LIQUID'],
+                    {v.X('ZN'): 0.3, v.T: 600, v.P: 101325, v.N: 1})
+    metastable_liq_wks = wks.copy()
+    metastable_liq_wks.phases = ['LIQUID']
+    liq_driving_force = DormantPhase('LIQUID', metastable_liq_wks).driving_force
+    steps = []
+    advance_state = metaproperties.advance_state
+    monkeypatch.setattr(metaproperties, 'advance_state', lambda *args: steps.append(args) or advance_state(*args))
+    wks.get(liq_driving_force)
+    assert 0 < len(steps) < DormantPhase.max_iterations
 
 @select_database("alzn_mey.tdb")
 def test_cpf_tzero(load_database):
@@ -224,3 +286,58 @@ def test_chemical_potentials_for_isolated_phases(load_database):
     isolated_chempots = np.asarray([wks.get(IsolatedPhase("BCT_A5",wks=wks)(x)) for x in ["MU(PB)", "MU(SN)"]])
     np.testing.assert_allclose(isolated_chempots, np.asarray([-2992.70848448, -5280.02439881]))
     np.testing.assert_allclose(isolated_GM, np.dot(isolated_chempots, isolated_X))
+
+def test_jansson_derivative_with_respect_to_chemical_potential():
+    "Derivatives with respect to MU(A), which is not the last component"
+    T, y = 600, 0.2
+    R = float(v.R)
+    # IS: MU(A) = G(IS,A:VA) + RT ln(1-y), X(B) = y/(1+y)
+    mu_a = 1000 - 2 * T + R * T * np.log(1 - y)
+    wks = Workspace(Database(AB_TDB), ['A', 'B', 'VA'], ['IS'], {v.N: 1, v.P: 101325, v.T: T, v.MU('A'): mu_a})
+    # MU(B).MU(A) from Gibbs-Duhem
+    np.testing.assert_allclose(np.squeeze(wks.get('MU(A).MU(A)', 'MU(B).MU(A)', 'X(B).MU(A)')),
+                               [1, -1 / y, -(1 - y) / (R * T * (1 + y)**2)], rtol=1e-8)
+
+def test_jansson_derivative_of_phase_property():
+    "Phase-specific Jansson derivatives follow that phase and are NaN when it is absent"
+    T = 600
+    wks = Workspace(Database(AB_TDB), ['A', 'B', 'VA'], ['LIQUID', 'A2B', 'IS'],
+                    {v.N: 1, v.P: 101325, v.T: T, v.X('B'): 0.25})
+    # IS + A2B: y(1-y) = K from 2 MU(A) + MU(B) = G(A2B)
+    R = float(v.R)
+    K = np.exp((-21000 + 8 * T) / (R * T))
+    y = (1 - np.sqrt(1 - 4 * K)) / 2
+    dy_dT = 21000 * K / (R * T**2 * (1 - 2 * y))
+    # HM(IS) = (1000 (1-y) - 20000 y) / (1+y)
+    np.testing.assert_allclose(wks.get('HM(IS).T'), -22000 / (1 + y)**2 * dy_dT, rtol=1e-8)
+    assert np.isnan(wks.get('HM(LIQUID)'))
+    assert np.isnan(wks.get('HM(LIQUID).T'))
+
+def test_jansson_derivative_of_composition_set_property():
+    "Composition-set-specific Jansson derivatives follow that set and are NaN when it is absent"
+    R, L, x, x0 = float(v.R), 20000, 0.1, 0.3
+    # Gap at x and 1-x: RT ln((1-x)/x) = L(1-2x)
+    T = L * (1 - 2 * x) / (R * np.log((1 - x) / x))
+    dx_dT = R * np.log((1 - x) / x)**2 / (L * ((1 - 2 * x) / (x * (1 - x)) - 2 * np.log((1 - x) / x)))
+    conds = {v.N: 1, v.P: 101325, v.T: T, v.X('ZN'): x0}
+    wks = Workspace(Database(GAP_TDB), ['AL', 'ZN', 'VA'], ['FCC_A1'], conds)
+    # +1 on the ZN-poor set
+    sign = np.sign(0.5 - np.squeeze(wks.get('X(FCC_A1#1,ZN)', 'X(FCC_A1#2,ZN)')))
+    np.testing.assert_allclose(np.squeeze(wks.get('X(FCC_A1#1,ZN).T', 'X(FCC_A1#2,ZN).T')), sign * dx_dT, rtol=1e-8)
+    # Lever rule
+    np.testing.assert_allclose(np.squeeze(wks.get('NP(FCC_A1#1).T', 'NP(FCC_A1#2).T')),
+                               sign * (1 - 2 * x0) / (1 - 2 * x)**2 * dx_dT, rtol=1e-8)
+    # HM = L x(1-x)
+    np.testing.assert_allclose(np.squeeze(wks.get('HM(FCC_A1#1).T', 'HM(FCC_A1#2).T')),
+                               L * (1 - 2 * x) * dx_dT, rtol=1e-8)
+    wks = Workspace(Database(GAP_TDB), ['AL', 'ZN', 'VA'], ['FCC_A1'], {**conds, v.X('ZN'): x / 2})
+    assert np.all(np.isnan(wks.get('X(FCC_A1#2,ZN).T', 'NP(FCC_A1#2).T', 'HM(FCC_A1#2).T')))
+
+
+@select_database("cumg.tdb")
+def test_isolated_phase_of_line_compound_away_from_its_composition(load_database):
+    "IsolatedPhase of a line compound that cannot satisfy composition conditions is NaN"
+    wks = Workspace(load_database(), ["CU", "MG", "VA"], ["CUMG2"], {v.N: 1, v.P: 101325, v.T: 600, v.X("MG"): 0.25})
+    compset = CompositionSet(wks.phase_record_factory["CUMG2"])
+    compset.update(np.array([1.0, 1.0]), 1.0, np.array([1.0, 101325.0, 600.0]))
+    assert np.all(np.isnan(wks.get(*[IsolatedPhase(compset, wks)(p) for p in ["GM(CUMG2)", "MU(MG)", "X(CUMG2,MG)"]])))

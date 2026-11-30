@@ -3,10 +3,8 @@ Tests for code generation from SymPy/SymEngine objects.
 """
 
 import pickle
-import pytest
 import numpy as np
 from symengine.lib.symengine_wrapper import LambdaDouble, LLVMDouble
-from symengine import zoo
 from pycalphad import Database, Model, variables as v
 from pycalphad.codegen.phase_record_factory import PhaseRecordFactory
 from pycalphad.codegen.sympydiff_utils import build_functions, build_constraint_functions
@@ -77,23 +75,17 @@ def test_phase_records_are_picklable(load_database):
     assert np.all(out == out_unpickled)
 
 
-@pytest.mark.xfail
-@select_database("cfe_broshe.tdb")
-def test_complex_infinity_can_build_callables_successfully(load_database):
-    """Test that functions that containing complex infinity can be built with codegen."""
+@select_database("alnipt.tdb")
+def test_phase_record_from_numpy_phase_name(load_database):
+    "PhaseRecordFactory accepts phase names from numpy arrays, as the solver passes them from grids."
     dbf = load_database()
-    mod = Model(dbf, ['C'], 'DIAMOND_A4')
-    mod_vars = [v.N, v.P, v.T] + mod.site_fractions
-
-    # Test builds functions only, since functions takes about 1 second to run.
-    # Both lambda and llvm backends take a few seconds to build the derivatives
-    # and are probably unnecessary to test.
-    # XXX: SymEngine does not produce a zoo for this case
-    assert zoo in list(mod.GM.atoms())
-    build_functions(mod.GM, mod_vars, include_obj=True, include_grad=False, include_hess=False)
-
-    int_cons = mod.get_internal_constraints()
-    build_constraint_functions(mod_vars, int_cons)
+    mod = Model(dbf, ['AL'], 'LIQUID')
+    prxs = PhaseRecordFactory(dbf, [v.Species('AL')], [v.T], {'LIQUID': mod})
+    prx_liquid = prxs[np.array(['LIQUID'])[0]]
+    out = np.array([0.0])
+    prx_liquid.obj(out, np.array([300, 1.0]))
+    assert type(prx_liquid.phase_name) is str
+    assert np.isclose(out[0], -1037.653911)
 
 
 def test_exponents_of_negative_bases_can_be_built():

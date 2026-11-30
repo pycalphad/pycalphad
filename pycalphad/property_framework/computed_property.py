@@ -33,6 +33,13 @@ class ModelComputedProperty(object):
             result += f'({self.phase_name})'
         return result
 
+    def __repr__(self):
+        args = (self.model_attr_name,) if self.phase_name is None else (self.model_attr_name, self.phase_name)
+        result = f"{self.__class__.__name__}({', '.join(map(repr, args))})"
+        if self.display_units != self.__class__(*args).display_units:
+            result += f'[{self.display_units!r}]'
+        return result
+
     def __eq__(self, other):
         if self is other:
             return True
@@ -92,14 +99,14 @@ class ModelComputedProperty(object):
         # Sundman et al, 2015, Eq. 73
         jansson_derivative = np.nan
         for idx, compset in enumerate(compsets):
-            if compset.NP == 0 and not (compset.fixed):
+            grad_value = grad_values[idx]
+            if grad_value is None or (compset.NP == 0 and not (compset.fixed)):
                 continue
             func_value = self._compute_per_phase_property(compset, cur_conds)
             if np.isnan(func_value):
                 continue
             if np.isnan(jansson_derivative):
                 jansson_derivative = 0.0
-            grad_value = grad_values[idx]
             delta_sitefracs = deltas.delta_sitefracs[idx]
 
             if self.phase_name is None:
@@ -117,11 +124,11 @@ class ModelComputedProperty(object):
         return out[0]
 
     def _compute_property_gradient(self, compsets, cur_conds, chemical_potentials):
-        "Compute partial derivatives of property with respect to degrees of freedom of given CompositionSets"
+        "Compute partial derivatives of property with respect to degrees of freedom of given CompositionSets; None where it does not apply"
         if self.phase_name is not None:
             tokens = self.phase_name.split('#')
             phase_name = tokens[0]
-        result = [np.zeros(compset.dof.shape[0]) for compset in compsets]
+        result = [None] * len(compsets)
         multiplicity_seen = 0
         for cs_idx, compset in enumerate(compsets):
             if (self.phase_name is not None) and (compset.phase_record.phase_name != phase_name):
@@ -132,7 +139,7 @@ class ModelComputedProperty(object):
                     continue
             grad = np.zeros((compset.dof.shape[0]))
             compset.phase_record.prop_grad(grad, compset.dof, self.model_attr_name.encode('utf-8'))
-            result[cs_idx][:] = grad
+            result[cs_idx] = grad
         return result
 
 class LinearCombination:
@@ -246,7 +253,8 @@ class JanssonDerivative:
         if not isinstance(self.numerator, DifferentiableComputableProperty):
             raise TypeError(f'{self.numerator} is not a differentiable property')
         self.denominator = as_property(denominator)
-        if not isinstance(self.denominator, ConditionableComputableProperty):
+        if not isinstance(self.denominator, ConditionableComputableProperty) or \
+                getattr(self.denominator, 'phase_name', None) is not None:
             raise TypeError(f'{self.denominator} cannot be used in the denominator of a Jansson derivative')
 
     @property
@@ -300,6 +308,12 @@ class JanssonDerivative:
 
     def __str__(self):
         return str(self.numerator)+'.'+str(self.denominator)
+
+    def __repr__(self):
+        result = f'{self.__class__.__name__}({self.numerator!r}, {self.denominator!r})'
+        if self._display_units is not None:
+            result += f'[{self._display_units!r}]'
+        return result
 
     def __eq__(self, other):
         if self is other:

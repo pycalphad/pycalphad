@@ -1,15 +1,15 @@
 cdef class SystemState:
     cdef public list compsets
     cdef public list cs_states
-    cdef object dof
-    cdef public int iteration
-    cdef int num_statevars, iterations_since_last_phase_change
+    cdef double[:, ::1] dof
+    cdef public int iteration, iterations_since_last_phase_change
+    cdef int num_statevars
     cdef int[::1] metastable_phase_iterations
     cdef int[::1] times_compset_removed
     cdef double largest_chemical_potential_difference
     cdef double[::1] phase_amt, previous_chemical_potentials, delta_statevars
     cdef public double[::1] chemical_potentials
-    cdef double[:, ::1] phase_compositions, delta_ms
+    cdef double[:, ::1] phase_compositions
     cdef double[1] largest_statevar_change, largest_phase_amt_change, largest_y_change
     cdef int[::1] free_stable_compset_indices
     cdef double system_amount
@@ -17,6 +17,10 @@ cdef class SystemState:
     cdef double[::1] _driving_forces
     cdef double[:, ::1] _phase_energies_per_mole_atoms
     cdef double[:, :, ::1] _phase_amounts_per_mole_atoms
+    cdef double[::1, :] _equilibrium_matrix
+    cdef double[::1] _equilibrium_rhs
+    cdef int _equilibrium_size
+    cdef int[::1] _compset_removal_flags
     cpdef void recompute(self, SystemSpecification spec)
     cdef double[::1] driving_forces(self)
     cdef void increment_phase_metastability_counters(self)

@@ -162,6 +162,7 @@ class DormantPhase:
                 converged = False
                 for iteration in range(self.max_iterations):
                     state.iteration = iteration
+                    state.iterations_since_last_phase_change = iteration
                     converged = spec.check_convergence(state)
                     if converged:
                         break
@@ -215,8 +216,9 @@ class IsolatedPhase:
                 if self._compset is None:
                     return prop.compute_property([], cur_conds, chemical_potentials)
                 res = self.solver.solve([self._compset], cur_conds)
-                new_chemical_potentials = res.chemical_potentials
-                return prop.compute_property([self._compset], cur_conds, new_chemical_potentials)
+                if not res.converged:
+                    return prop.compute_property([], cur_conds, np.full_like(res.chemical_potentials, np.nan))
+                return prop.compute_property([self._compset], cur_conds, res.chemical_potentials)
 
             @staticmethod
             def jansson_derivative(compsets, cur_conds, chemical_potentials, deltas):
