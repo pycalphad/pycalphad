@@ -64,9 +64,8 @@ def _hessian(grad_graphs, wrt):
 def _canonical_real_graph(expr):
     """Copy of expr to compile converted to real numbers in a canonical order.
 
-    Compiled functions add terms in the order SymEngine stores them, which for sums (unlike products) depends on
-    how the expression was built, but == and hash (and so the build_functions cache) ignore it. Without a canonical
-    order, results could depend on which of two equal expressions was compiled first.
+    Addition terms that are mathematically identical can vary across expressions
+    depending on build order and should be canonicalized.
     """
     rebuilt = {}
 
@@ -81,8 +80,9 @@ def _canonical_real_graph(expr):
         if out is None:
             args = [rebuild(a) for a in args]
             if isinstance(e, Add):
-                # SymEngine's hash, unlike pycalphad's, is the same in every process. str breaks its frequent ties,
-                # only when needed because printing large terms is slow.
+                # SymEngine's hash is stable across processes (pycalphad's is not),
+                # but it has ties that we break by sorting in str form that we
+                # don't want to do by default because it is slow.
                 if len({Basic.__hash__(a) for a in args}) < len(args):
                     args.sort(key=str)
                 args.sort(key=Basic.__hash__)
