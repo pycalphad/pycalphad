@@ -38,8 +38,11 @@ def _get_species(i, j, k, l) -> v.Species:
 class ModelMQMQA(Model):
     """
     Symbolic implementation of the modified quasichemical model in the
-    quadruplet approximation developed by Pelton _et al._ [1]_. The formulation
-    here largely follows the derivation by Poschmann _et al._ [2]_.
+    quadruplet approximation developed by Pelton _et al._ [1]_. SUBQ phases use
+    the form of Pelton's book [3]_ (entropy exponents, chi and pair zeta), SUBG
+    phases the form of [1]. The formulation here largely follows the derivation
+    by Poschmann _et al._ [2]_. Comments cite the equations of [3] as "Pelton 2018
+    Eq. 17.N" and those of [1] as "Pelton 2001 Eq. N".
 
     Following pycalphad convention, ``ModelMQMQA.G`` defines the energy for one
     "formula unit" of this phase. The MQMQA formulations by Pelton _et al._ and
@@ -61,6 +64,7 @@ class ModelMQMQA(Model):
     ----------
     .. [1] Pelton, Chartrand, and Eriksson, The Modified Quasi-chemical Model: Part IV. Two-Sublattice Quadruplet Approximation, Metallurgical and Materials Transactions A, 32(6) (2001) 1409-1416 doi: `10.1007/s11661-001-0230-7 <https://doi.org/10.1007/s11661-001-0230-7>`_
     .. [2] Poschmann, Bajpai, Fitzpatrick, and Piro, Recent developments for molten salt systems in Thermochimica, CALPHAD 75 (2021) 102341 doi: `10.1016/j.calphad.2021.102341 <https://doi.org/10.1016/j.calphad.2021.102341>`_
+    .. [3] Pelton, Phase Diagrams and Thermodynamic Modeling of Solutions, Elsevier (2018), Chapter 17 doi: `10.1016/B978-0-12-801494-3.00017-8 <https://doi.org/10.1016/B978-0-12-801494-3.00017-8>`_
 
     """
 
@@ -206,11 +210,7 @@ class ModelMQMQA(Model):
 
     def _n_ik(self, i, k):
         """
-        Return the amount of pair, n_i/k, for the pair i/k.
-
-        Follows Poschmann Eq. 5 except that including zeta here (as by
-        Poschmann) seems to break the tests when the coordination numbers
-        vary across quadruplets.
+        Return zeta_i/k n_i/k for the pair i/k, the right-hand side of Pelton 2018 Eq. 17.19.
         """
         n_ik = S.Zero
         for a, b, x, y in self._quadruplets:
@@ -219,7 +219,7 @@ class ModelMQMQA(Model):
 
     def _n_ik_star(self, i, k):
         """
-        Return the amount of pair, n^*_i/k, for the pair i/k following Lambotte JCT 2011 Eq. A.3
+        Return the amount of pair, n_i/k, with the pair's own zeta, Pelton 2018 Eq. 17.19 (Lambotte JCT 2011 Eq. A.3)
 
         This term is only used in the pair part of the entropy.
         """
@@ -231,14 +231,15 @@ class ModelMQMQA(Model):
 
     def _X_ik(self, i: v.Species, k: v.Species):
         """
-        Return the endmember fraction, X_i/k, for a the pair i/k following Poschmann Eq. 6
+        Return the pair fraction, X_i/k, with one zeta for all pairs, Pelton 2001 Eq. 21 (Pelton 2018 Eq. 17.7, 17.19)
         """
         X_ik = self._n_ik(i, k) / sum(self._n_ik(a, x) for a, x in self._pairs)
         return X_ik
 
     def _n_i(self, dbe, species):
         """
-        Return the mass of the species following Poschmann Eq. 7 and 8.
+        Return the amount of the species from the quadruplet amounts and coordination numbers, Pelton 2018 Eq. 17.17
+        and 17.18 (the numerators of Eq. 17.18 are misprinted; Pelton 2001 Eq. 16 has them right).
         """
         Z = partial(self.Z, dbe)  # alias for notation
         n_i = S.Zero
@@ -255,7 +256,7 @@ class ModelMQMQA(Model):
 
     def _X_i(self, dbe, species: v.Species):
         """
-        Return the site fraction of species on it's sublattice. Poschmann Eq. 9 and 10.
+        Return the site fraction of species on its sublattice, Pelton 2018 Eq. 17.6.
         """
         if species in self.cations:
             return self._n_i(dbe, species) / sum(self._n_i(dbe, a) for a in self.cations)
@@ -265,7 +266,7 @@ class ModelMQMQA(Model):
 
     def _Y_i(self, species: v.Species):
         """
-        Return the site equivalent fraction of species following Poschmann Eq. 11 and 12.
+        Return the coordination-equivalent fraction of species, Pelton 2018 Eq. 17.13 and 17.14.
         """
         Y_i = S.Zero
         if species in self.cations:
@@ -301,7 +302,8 @@ class ModelMQMQA(Model):
 
     def _Chi_mix(self, dbe, i, j, k, l):
         """
-        (:math:`\\chi_{ij/k}`) following Poschmann Eq. 21 (SUBG-type model) or Eq. 22 (SUBQ-type models), respectively.
+        (:math:`\\chi_{ij/k}`) following Pelton 2018 Eq. 17.51 (SUBQ) or, counting only the quadruplets with the common
+        ion twice, Pelton 2001 Eq. 45 (SUBG).
 
         Cations i, j mix around the anion k = l, or anions k, l mix around the cation i = j.
         """
@@ -315,8 +317,7 @@ class ModelMQMQA(Model):
         gamma = list(filter(self._chemical_group_filter(dbe, b, a, common_ion, sublattice), constituents))
 
         def quadruplet_sum(group):
-            # Quadruplets mixing two members of group, weighted by their share of the common ion (Eq. 22); SUBG
-            # only counts those with the common ion twice (Eq. 21)
+            # Quadruplets mixing two members of group, weighted by their share of the common ion
             total = S.Zero
             for A, B, X, Y in self._quadruplets:
                 mixing, other = ((A, B), (X, Y)) if cation_mixing else ((X, Y), (A, B))
@@ -328,7 +329,7 @@ class ModelMQMQA(Model):
 
     def _Y_ik(self, i, k):
         """
-        Poschmann Eq. 20
+        Return the pair fraction, X_i/k, Pelton 2001 Eq. 21 (Poschmann Eq. 20)
         """
         term = S.Zero
         for a, b, x, y in self._quadruplets:
@@ -337,7 +338,7 @@ class ModelMQMQA(Model):
 
     def _Xi_mix(self, dbe, i, j, k, l):
         """
-        (:math:`\\xi_{ij/k}`) following Poschmann Eq. 19
+        (:math:`\\xi_{ij/k}`) following Poschmann Eq. 19, Y_k times the xi of Pelton 2018 Eq. 16.63 as used in Eq. 17.52
         """
         # For mixing in cations (i != j, k == l), nu are cations (nu != i, nu != j) where i and nu have the same
         # chemical group and j has a different chemical group.
@@ -362,8 +363,8 @@ class ModelMQMQA(Model):
         if A == B and X == Y:
             raise ValueError(f"Z({species}, {A}{B}/{X}{Y}) is a pure pair and must be defined explictly")
         elif A != B and X != Y:
-            # This is a reciprocal AB/XY quadruplet and needs to be calculated by eq 23 and 24 in Pelton et al. Met Trans B (2001)
-            F = 1/8 * (  # eq. 24
+            # This is a reciprocal AB/XY quadruplet and needs to be calculated by Pelton 2018 Eq. 17.24 and 17.25
+            F = 1/8 * (  # Eq. 17.25
                   abs(A.charge) / Z(A, A,A,X,Y)
                 + abs(B.charge) / Z(B, B,B,X,Y)
                 + abs(X.charge) / Z(X, A,B,X,X)
@@ -476,7 +477,8 @@ class ModelMQMQA(Model):
         Returns energies contributed by pairs.
 
         The reference of quadruplet AB/XY averages its four pair energies weighted by the anion charges and the
-        quadruplet's coordination numbers (Pelton, Phase Diagrams and Thermodynamic Modeling of Solutions, Eq. 17.38).
+        quadruplet's coordination numbers: Pelton 2018 Eq. 17.38 without its excess terms, which reduces to Eq. 17.26,
+        17.32 and 17.36 for the other quadruplets.
         """
         pair_query = (
             (where("phase_name") == self.phase_name) & \
@@ -513,8 +515,9 @@ class ModelMQMQA(Model):
             pow_X_ik = 0.75
             pow_Y_i = 0.5
         X_ik = {(i, k): self._X_ik(i, k) for i, k in self._pairs}
-        # Pair amounts and fractions weighted by zeta (Lambotte JCT 2011 Eq. A.3 and A.5) and the coordination-equivalent
-        # fractions (Poschmann Eq. 13 and 14); SUBG phases have a single zeta, which only matters in reciprocal phases
+        # Configurational entropy, Pelton 2018 Eq. 17.40 (SUBQ) or Pelton 2001 Eq. 39 (SUBG). The pair term uses each
+        # pair's zeta (Pelton 2018 Eq. 17.19, 17.41 and 17.45); SUBG phases have a single zeta, which only matters in
+        # reciprocal phases. The quadruplet term uses one zeta for all pairs, which cancels (text after Eq. 17.44).
         n_star = {(i, k): self._n_ik_star(i, k) for i, k in self._pairs}
         X_star = {ik: n / sum(n_star.values()) for ik, n in n_star.items()}
         F = {s: sum(x for ik, x in X_star.items() if s in ik) for s in self.cations + self.anions}
@@ -537,7 +540,8 @@ class ModelMQMQA(Model):
     def _one_sublattice_mixing(self, dbe, A, B, X, Y, mixing_code, p, q, r, m):
         """
         Mixing term of a G, Q or B parameter on the cations A, B around the anion X = Y, or on the anions X, Y around
-        the cation A = B (Poschmann Eq. 23-26), with the ternary factor of an additional constituent m.
+        the cation A = B (Pelton 2018 Eq. 17.52 and 17.53 for G, Eq. 17.54 for Q, and Eq. 17.61 in
+        17.54 for B), with the ternary factor of an additional constituent m.
         """
         if A != B:
             i, j, common_ion, sublattice, constituents = A, B, X, "cations", self.cations
@@ -592,8 +596,8 @@ class ModelMQMQA(Model):
             if mixing_code == "H":
                 raise NotImplementedError(f"MQMQA excess parameters with code H are not supported: {param}")
             if A != B and X != Y:
-                # Reciprocal: 1/2 L X_AB/XY X_mm/nn^r with additional constituents m, n; L X_AB/XY without them and
-                # with zero exponents; nothing otherwise
+                # Reciprocal: 1/2 L X_AB/XY X_mm/nn^r with additional constituents m, n (Pelton 2018 Eq. 17.39 and
+                # 17.55); L X_AB/XY without them and with zero exponents (the constant of Eq. 17.38); nothing otherwise
                 if mixing_code != "R":
                     raise ValueError(f"Unknown mixing code {mixing_code} for parameter {param}. Expected 'R'.")
                 if not isinstance(m, list):
@@ -621,10 +625,10 @@ class ModelMQMQA(Model):
                 mixing_term = self._one_sublattice_mixing(dbe, A, B, X, Y, mixing_code, exponents[0], exponents[1], r, m)
             g = param["parameter"] * mixing_term
             if mixing_code == "B":
-                energy += g  # per mole of quadruplets, not distributed over quadruplets like G and Q
+                energy += g  # per mole of quadruplets, not distributed over quadruplets like G and Q (Pelton 2018 Eq. 17.60)
                 continue
 
-            # Poschmann Eq. 17
+            # Distributed over the quadruplets that contain the binary, Pelton 2018 Eq. 17.39
             cation_factor = S.Zero
             if A == B:
                 for m in cations:
