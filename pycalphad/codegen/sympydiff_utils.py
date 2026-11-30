@@ -29,15 +29,8 @@ functions or PhaseRecords. The following issues track this behavior:
 """
 from pycalphad.core.cache import cacheit, lru_cache
 from pycalphad.core.utils import wrap_symbol
-import hashlib
-from operator import itemgetter
-from symengine import Add, Basic, ComplexDouble, Mul, Piecewise, RealDouble, sympify, lambdify, I, zoo, oo, have_llvm
+from symengine import Add, Basic, ComplexDouble, Mul, Piecewise, sympify, lambdify, I, zoo, oo, have_llvm
 from collections import namedtuple
-
-_ComplexInfinity = type(zoo)
-# SymEngine's own hash. pycalphad's Symbol subclasses override __hash__ with Python's string hash,
-# which varies between processes (PYTHONHASHSEED); SymEngine's does not.
-_symengine_hash = Basic.__hash__
 
 BuildFunctionsResult = namedtuple('BuildFunctionsResult', ['func', 'grad', 'hess'])
 ConstraintFunctions = namedtuple('ConstraintFunctions', ['cons_func', 'cons_jac', 'cons_hess'])
@@ -69,65 +62,35 @@ def _hessian(grad_graphs, wrt):
 
 
 def _canonical_real_graph(expr):
-    """Prepare ``expr`` for compilation: replace complex infinity with real infinity, drop the imaginary
-    parts of complex numbers, and rebuild every sum and product with its terms in a canonical order.
+    """Copy of expr to compile, with real numbers only and the terms of sums and products in a canonical order.
 
-    SymEngine cannot lambdify complex numbers, and integer exponents expressed as doubles can evaluate
-    to negligible (1e-16*j) complex parts, which raise runtime errors for ``lambdify(..., real=True)``.
-    Dropping them would also drop legitimate complex numbers (e.g. negative bases for non-integer
-    exponents), but we have been doing this all along internally inside ``lambdify``.
-
-    SymEngine stores the terms of ``Add`` and ``Mul`` in an order that depends on how an expression was
-    built. Equality, hashing and printing ignore that order, but compiled functions evaluate the terms in
-    it, and floating point addition and multiplication are not associative. Equal expressions built
-    differently (e.g. from databases that write the same parameters differently) could then compile to
-    functions that round differently, and because compiled functions are cached by equality, results
-    could depend on what was compiled earlier in the process.
-
-    Terms are ordered by their SymEngine hash, which depends only on their content (also between
-    processes); ties, which are rare, are broken by a digest of the content. All of this is done in a single pass over the expression.
+    Compiled functions add and multiply terms in the order SymEngine stores them, which depends on how the
+    expression was built, but == and hash (and so the build_functions cache) ignore it. Without a canonical
+    order, results could depend on which of two equal expressions was compiled first.
     """
     rebuilt = {}
-    digests = {}
-
-    def digest(e):
-        key = digests.get(e)
-        if key is None:
-            if not e.args:
-                text = float(e).hex() if isinstance(e, RealDouble) else str(e)
-                key = hashlib.sha1(f'{type(e).__name__}:{text}'.encode()).hexdigest()
-            else:
-                children = [digest(a) for a in e.args]
-                if isinstance(e, (Add, Mul)):
-                    children.sort()
-                key = hashlib.sha1(f'{type(e).__name__}({",".join(children)})'.encode()).hexdigest()
-            digests[e] = key
-        return key
 
     def rebuild(e):
-        if isinstance(e, _ComplexInfinity):  # zoo has an argument, so check it before treating e as a leaf
+        if isinstance(e, type(zoo)):
             return oo
         args = e.args
         if not args:
-            if isinstance(e, ComplexDouble):
-                return e.xreplace({I: 0.0})
-            return e
+            # Integer exponents written as doubles can leave negligible imaginary parts (1e-16j)
+            return e.xreplace({I: 0.0}) if isinstance(e, ComplexDouble) else e
         out = rebuilt.get(e)
         if out is None:
             args = [rebuild(a) for a in args]
             if isinstance(e, (Add, Mul)):
-                keys = [_symengine_hash(a) for a in args]
-                if len(set(keys)) < len(keys):
-                    keys = [(k, digest(a)) for k, a in zip(keys, args)]
-                out = type(e)(*[a for _, a in sorted(zip(keys, args), key=itemgetter(0))])
+                # SymEngine's hash, unlike pycalphad's, is the same in every process. str breaks its frequent ties.
+                if len({Basic.__hash__(a) for a in args}) < len(args):
+                    args.sort(key=str)
+                args.sort(key=Basic.__hash__)
             elif isinstance(e, Piecewise):
-                out = Piecewise(*zip(args[0::2], args[1::2]))
-            else:
-                out = type(e)(*args)
-            rebuilt[e] = out
+                args = zip(args[::2], args[1::2])
+            out = rebuilt[e] = type(e)(*args)
         return out
 
-    return rebuild(expr)
+    return rebuild(sympify(expr))
 
 
 @lru_cache(maxsize=512)
@@ -191,7 +154,7 @@ def build_functions(symengine_graph, variables, parameters=None, wrt=None,
     # replacement is assumed to be cheap enough that it's safer to replace the
     # complex values and pay the minor time penalty.
     inp = sympify(variables + parameters)
-    graph = _canonical_real_graph(sympify(symengine_graph))
+    graph = _canonical_real_graph(symengine_graph)
     func = lambdify(inp, [graph], **_get_lambidfy_options(func_options))
     if include_grad or include_hess:
         grad_graphs = list(graph.diff(w).xreplace({zoo: oo}) for w in wrt)
@@ -246,7 +209,7 @@ def build_constraint_functions(variables, constraints, parameters=None, func_opt
     # replacement is assumed to be cheap enough that it's safer to replace the
     # complex values and pay the minor time penalty.
     inp = sympify(variables + parameters)
-    graph = sympify([_canonical_real_graph(sympify(f)) for f in constraints])
+    graph = sympify([_canonical_real_graph(f) for f in constraints])
     constraint_func = lambdify(inp, [graph], **_get_lambidfy_options(func_options))
 
     grad_graphs = list(list(c.diff(w).xreplace({zoo: oo}) for w in wrt) for c in graph)

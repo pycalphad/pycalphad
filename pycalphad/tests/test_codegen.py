@@ -3,8 +3,10 @@ Tests for code generation from SymPy/SymEngine objects.
 """
 
 import pickle
+from importlib.resources import files
 import numpy as np
 from symengine.lib.symengine_wrapper import LambdaDouble, LLVMDouble
+import pycalphad.tests.databases
 from pycalphad import Database, Model, variables as v
 from pycalphad.codegen.phase_record_factory import PhaseRecordFactory
 from pycalphad.codegen.sympydiff_utils import build_functions, build_constraint_functions
@@ -124,20 +126,13 @@ def test_complex_numbers_generated_in_complicated_models_can_be_built(load_datab
     build_constraint_functions(mod_vars, int_cons)
 
 
-def test_build_functions_independent_of_term_order():
-    "Equal expressions built with their terms in different orders compile to the same function"
-    from itertools import permutations
-    from symengine import Symbol
-    terms = [Symbol('a'), Symbol('b'), Symbol('c')]
-    # Floating point addition is not associative: (1e16 + 1) - 1e16 = 0, but (1e16 - 1e16) + 1 = 1
-    point = np.array([1e16, 1.0, -1e16])
-    values = set()
-    for order in permutations(terms):
-        expr = 0
-        for term in order:
-            expr = expr + term
+@select_database("crtiv_ghosh.tdb")
+def test_equal_energies_from_different_databases_compile_identically(load_database):
+    "Equal energies written differently by two databases compile to identical functions."
+    points = np.array([[1, 101325, T, 1] for T in np.linspace(300, 3000, 100)])
+    out = []
+    for dbf in (load_database(), Database(files(pycalphad.tests.databases).joinpath("CrFeNb_Jacob2016.tdb"))):
+        mod = Model(dbf, ['CR'], 'LIQUID')
         build_functions.cache_clear()
-        build_constraint_functions.cache_clear()
-        values.add(float(np.ravel(build_functions(expr, terms).func(point))[0]))
-        values.add(float(np.ravel(build_constraint_functions(terms, [expr]).cons_func(point))[0]))
-    assert len(values) == 1
+        out.append(build_functions(mod.GM, [v.N, v.P, v.T] + mod.site_fractions).func(points))
+    np.testing.assert_array_equal(out[0], out[1])
