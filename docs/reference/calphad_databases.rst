@@ -19,6 +19,34 @@ These files are read by PyCalphad by importing and creating an instance of the `
    db = Database("path/to/database.tdb")
 
 
+Two-State Endmember Parameters
+------------------------------
+
+In the liquid-amorphous two-state model for fixed-sublattice phases, an
+endmember without a ``GD`` record does not participate. An explicit
+``GD = 0`` describes two states with equal Gibbs energies and is not
+equivalent to an omitted record.
+
+Let :math:`w_e` be the product of site fractions for endmember :math:`e`,
+and let :math:`w` be the sum of :math:`w_e` over the endmembers with ``GD``
+records. If :math:`w>0`, the two-state Gibbs energy is
+
+.. math::
+
+   G_\mathrm{2st} = -wRT\ln\!\left(1+\exp\!\left[
+       -\frac{\sum_{e\ \mathrm{with}\ GD} w_e GD_e / w + GD_\mathrm{int}}{RT}
+   \right]\right).
+
+Here :math:`T` is absolute temperature, :math:`R` is the gas constant,
+and :math:`GD_e` and :math:`GD_\mathrm{int}` are the endmember gap and
+Redlich–Kister gap interaction sum, respectively, in joules per mole of
+formula units. When :math:`w=0`, the two-state contribution is zero,
+even if gap interactions are defined. On fully covered compositions
+(:math:`w=1`), the model uses the usual phase-wide interpolation of the
+gap before evaluating the partition function. The variable-site-ratio
+ionic liquid model is unchanged.
+
+
 Obtaining Calphad Databases
 ---------------------------
 
