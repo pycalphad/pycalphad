@@ -49,6 +49,9 @@ edits raise an error before overwriting an existing destination.
 models and their supported stoichiometric, CEF, or QKTO companion phases.
 Atomic masses and complete endmember data must be supplied. Imported files
 with named or inline H-S-Cp functions also retain their original format.
+Regeneration rejects active interpolation overrides, companion-phase names
+with a molar-basis suffix, and explicit lower temperature bounds other than
+0.01 K. Use source-preserving export where those records are supported.
 Named functions are exposed in ``Database.symbols``; supported edits preserve
 the existing heat-capacity powers, interval boundaries, and continuity of the
 Gibbs-energy and entropy changes.

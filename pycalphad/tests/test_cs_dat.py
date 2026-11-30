@@ -25,6 +25,45 @@ EXPECTED_DIXON_RECIPROCAL_ENERGY = -4500.0
 EXPECTED_SWITCHED_COORDINATIONS = (3.0, 6.0, 3.0, 3.0)
 
 
+def _authored_cef_database(phase_name, energy):
+    database = Database()
+    database.elements.update(("AL", "NI"))
+    database.species.update((v.Species("AL"), v.Species("NI")))
+    database.refstates.update({"AL": {"mass": 26.98}, "NI": {"mass": 58.69}})
+    database.add_phase(phase_name, {}, [30] if ":" in phase_name else [1])
+    database.add_phase_constituents(phase_name, [["AL", "NI"]])
+    for element in ("AL", "NI"):
+        database.add_parameter("G", phase_name, [[element]], 0, energy)
+    return database
+
+
+def test_chemsage_authored_export_rejects_molar_basis_suffix():
+    database = _authored_cef_database("SIGMA:30", -10000)
+    with pytest.raises(ValueError, match="molar-basis suffix"):
+        database.to_string(fmt="dat", preserve_source=False)
+
+
+def test_chemsage_authored_export_rejects_nonrepresentable_lower_bound():
+    from symengine import And, Piecewise, S
+
+    energy = Piecewise((-10000, And(v.T >= 298.15, v.T < 2000)), (S.Zero, S.true))
+    database = _authored_cef_database("SOLID", energy)
+    with pytest.raises(ValueError, match="lower temperature bound"):
+        database.to_string(fmt="dat", preserve_source=False)
+
+
+@select_database("Shishin_Fe-Sb-O-S_slag.dat")
+def test_chemsage_authored_export_rejects_active_interpolation_overrides(load_database):
+    database = load_database()
+    phase = database.phases["SLAG-LIQ"]
+    cations, anions = phase.constituents
+    phase.model_hints["mqmqa"]["interpolation_overrides"] = {
+        (min(anions), tuple(sorted(cations))): None,
+    }
+    with pytest.raises(ValueError, match="active interpolation overrides"):
+        database.to_string(fmt="dat", preserve_source=False)
+
+
 @pytest.mark.parametrize("separator", [" ", ""])
 def test_chemsage_preserves_stoichiometric_dummy_markers(separator):
     source = files("pycalphad.tests.databases").joinpath("Shishin_Fe-Sb-O-S_slag.dat").read_text()

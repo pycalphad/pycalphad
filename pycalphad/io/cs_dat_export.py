@@ -16,6 +16,7 @@ from symengine import Piecewise, S, Symbol, log, sympify
 
 from pycalphad import variables as v
 from pycalphad.io.cs_dat import (
+    DEFAULT_T_MIN,
     EXCESS_TERMS,
     GIBBS_TERMS,
     _coefficient_deltas,
@@ -49,6 +50,8 @@ def _gibbs_record(name, amounts, expression, symbols, magnetic=None):
         bounds = [to_interval(cond).args[:2] for _, cond in branches]
         if not bounds or any(previous[1] != after[0] for previous, after in zip(bounds, bounds[1:])):
             raise ValueError("Gibbs intervals must be adjacent and ordered")
+        if float(bounds[0][0]) != DEFAULT_T_MIN:
+            raise ValueError("DAT export cannot preserve this lower temperature bound")
         segments = [(float(upper), term) for (term, _), (_, upper) in zip(branches, bounds)]
     else:
         segments = [(10000.0, expression)]
@@ -124,6 +127,8 @@ def _species_label(species, *, mqm, electronic=False):
 
 def _mqm_records(phase, params, elements, symbols):
     hints = phase.model_hints["mqmqa"]
+    if hints.get("interpolation_overrides") or hints.get("chemical_group_overrides"):
+        raise ValueError("active interpolation overrides require source-preserving DAT export")
     kind = hints["type"]
     if kind not in ("SUBG", "SUBQ"):
         raise ValueError(f"unsupported MQM form {kind}")
@@ -231,6 +236,8 @@ def _mqm_records(phase, params, elements, symbols):
 
 
 def _cef_records(phase, params, elements, symbols):
+    if ":" in phase.name:
+        raise ValueError("a CEF molar-basis suffix requires source-preserving DAT export")
     chemical_groups = phase.model_hints.get("chemical_groups")
     if chemical_groups is not None:
         return _qkto_records(phase, params, elements, symbols, chemical_groups)
