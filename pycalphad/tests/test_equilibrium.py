@@ -1165,6 +1165,16 @@ def test_MQMQA_reciprocal_interaction_parameter_Dixon(load_database):
     print('Phase', eq.Phase.values.squeeze())
     assert_allclose(eq.GM.values.squeeze(), -229356.0, atol=1)  # FactSage result
 
+@select_database("FeTiVO.dat")
+def test_DAT_SUBL_constituent_charges_need_an_electron_column(load_database):
+    """Charges in SUBL constituent names (TI[4+]) count only in DAT files with an electron column, as in Viitala.dat."""
+    dbf = load_database()
+    conds = {v.T: 1500, v.P: 101325, v.N: 1, v.X("TI"): 0.25, v.X("V"): 0.1}
+    eq = equilibrium(dbf, ["TI", "V", "O", "VA"], ["RUTILESOLN"], conds)
+    assert_allclose(eq.GM.item(), -356281.318, atol=1e-2)
+    viitala = Database(str(files(pycalphad.tests.databases).joinpath("Viitala.dat")))
+    assert next(s for s in viitala.species if s.name == "FE[3+]").charge == 3
+
 @pytest.mark.solver
 @select_database("TiO-17Yan.tdb")
 def test_charged_stoichiometric_phases_converge(load_database):

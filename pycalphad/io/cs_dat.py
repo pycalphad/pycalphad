@@ -23,14 +23,14 @@ CP_TERMS = (S.Zero, S.One, v.T, v.T**2.0, v.T**(-2.0))
 EXCESS_TERMS = (S.Zero, S.One, v.T, v.T*log(v.T), v.T**2.0, v.T**3.0, v.T**(-1.0), v.P, v.P**2.0)
 DEFAULT_T_MIN = 0.01  # The same as for TDBs when no minimum temperature is given.
 
-def _parse_species_postfix_charge(formula) -> v.Species:
+def _parse_species_postfix_charge(formula, charged) -> v.Species:
     name = formula
-    # handle postfix charge: FE[2+] CU[+] CL[-] O[2-]
+    # handle postfix charge: FE[2+] CU[+] CL[-] O[2-], which counts only in files with an electron column
     match = re.search(r'\[([0-9]+)?([-+])\]', formula)
     if match is not None:
         # remove the charge from the formula
         formula = formula[:match.start()]
-        charge = int(f'{match.groups()[1]}{match.groups()[0] or 1}')
+        charge = int(f'{match.groups()[1]}{match.groups()[0] or 1}') if charged else 0
     else:
         charge = 0
     # assumes that the remaining formula is a pure element
@@ -522,9 +522,10 @@ class Phase_CEF(PhaseBase):
             self.constituent_array = constituents  # Be careful to preserve ordering here, since the mapping from species indices to species depends on the order of this
         else:
             # add the species to the database
+            charged = any('E(' in el for el in pure_elements)
             for subl in self.constituent_array:
                 for const in subl:
-                    dbf.species.add(_parse_species_postfix_charge(const))
+                    dbf.species.add(_parse_species_postfix_charge(const, charged))
         dbf.add_phase_constituents(self.phase_name, self.constituent_array)
 
         # Now that all the species are in the database, we are free to add the parameters
