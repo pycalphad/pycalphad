@@ -1,3 +1,11 @@
+# Purpose: Provide shared model and phase-selection utilities.
+# Created: Pre-existing; header updated 2026-11-30.
+# Authoring agent/model: Original authors retained in Git; curated by OpenAI Codex
+# (exact runtime model identifier unavailable).
+# Rationale: Exclude ChemSage dummy phases from physical phase selection.
+# Inputs: Database phase metadata and component selections.
+# Outputs: Filtered phases and supporting numerical/model utilities.
+
 """
 The utils module handles helper routines for equilibrium calculation.
 """
@@ -267,6 +275,7 @@ def filter_phases(dbf, comps, candidate_phases=None):
     * Are disordered phases in an order-disorder model
     * Are pure vacancies on all sublattices
     * Cannot charge balance with the active species
+    * Are ChemSage dummy species
 
     Parameters
     ----------
@@ -322,6 +331,7 @@ def filter_phases(dbf, comps, candidate_phases=None):
     species = unpack_species(dbf, comps)
     disordered_phases = [dbf.phases[phase].model_hints.get('disordered_phase') for phase in candidate_phases]
     phases = [phase for phase in candidate_phases if
+                not dbf.phases[phase].model_hints.get('chemsage_dummy', False) and
                 all_sublattices_active(species, dbf.phases[phase]) and
                 has_any_nonvacant_constituents(species, dbf.phases[phase]) and
                 can_charge_balance(species, dbf.phases[phase]) and
