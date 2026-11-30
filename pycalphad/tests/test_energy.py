@@ -976,6 +976,15 @@ def test_order_disorder_magnetic_ordering(load_database):
     check_energy(mod, subs_dict, 34659.484, mode='sympy')
 
 
+def test_DAT_magnetic_stoichiometric_phase():
+    """A magnetic stoichiometric phase of a DAT file has its magnetic energy (Viitala.dat's bcc Fe, here not a dummy)."""
+    text = files(pycalphad.tests.databases).joinpath("Viitala.dat").read_text()
+    dbf = Database.from_string(text.replace(" Fe_bcc(s)               #\n", " Fe_bcc(s)\n"), fmt="dat")
+    mod = Model(dbf, ["FE"], "FE_BCC(S)")
+    for T, GM in ((800, -29906.589), (1200, -56619.573)):
+        check_energy(mod, {v.T: T, mod.site_fractions[0]: 1}, GM, rtol=0, atol=1e-2)
+
+
 # "Thermochimica" references below: Thermochimica 0c35c8d at pycalphad's R, with pure-quadruplet anion coordination
 # numbers made charge-neutral as pycalphad reads them (Thermochimica keeps the written values)
 @select_database("Viitala.dat")

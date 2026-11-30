@@ -232,15 +232,10 @@ class EndmemberMagnetic(Endmember):
     curie_temperature: float
     magnetic_moment: float
 
-    def insert(self, dbf: Database, phase_name: str, pure_elements: List[str], gibbs_coefficient_idxs: List[int]):
-        # add Gibbs energy
-        super().insert(dbf, phase_name, pure_elements, gibbs_coefficient_idxs)
-
-        # also add magnetic parameters
-        dbf.add_parameter('BMAGN', phase_name, self.constituent_array(),
-                          0, self.magnetic_moment, force_insert=False)
-        dbf.add_parameter('TC', phase_name, self.constituent_array(),
-                          0, self.curie_temperature, force_insert=False)
+    def insert(self, dbf: Database, phase_name: str, constituent_array: List[List[str]], gibbs_coefficient_idxs: List[int]):
+        super().insert(dbf, phase_name, constituent_array, gibbs_coefficient_idxs)
+        dbf.add_parameter('BMAGN', phase_name, constituent_array, 0, self.magnetic_moment, force_insert=False)
+        dbf.add_parameter('TC', phase_name, constituent_array, 0, self.curie_temperature, force_insert=False)
 
 
 @dataclass
