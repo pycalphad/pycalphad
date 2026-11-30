@@ -29,7 +29,7 @@ functions or PhaseRecords. The following issues track this behavior:
 """
 from pycalphad.core.cache import cacheit, lru_cache
 from pycalphad.core.utils import wrap_symbol
-from symengine import Add, Basic, ComplexDouble, Mul, Piecewise, sympify, lambdify, I, zoo, oo, have_llvm
+from symengine import Add, Basic, ComplexDouble, Piecewise, sympify, lambdify, I, zoo, oo, have_llvm
 from collections import namedtuple
 
 BuildFunctionsResult = namedtuple('BuildFunctionsResult', ['func', 'grad', 'hess'])
@@ -62,10 +62,10 @@ def _hessian(grad_graphs, wrt):
 
 
 def _canonical_real_graph(expr):
-    """Copy of expr to compile, with real numbers only and the terms of sums and products in a canonical order.
+    """Copy of expr to compile converted to real numbers in a canonical order.
 
-    Compiled functions add and multiply terms in the order SymEngine stores them, which depends on how the
-    expression was built, but == and hash (and so the build_functions cache) ignore it. Without a canonical
+    Compiled functions add terms in the order SymEngine stores them, which for sums (unlike products) depends on
+    how the expression was built, but == and hash (and so the build_functions cache) ignore it. Without a canonical
     order, results could depend on which of two equal expressions was compiled first.
     """
     rebuilt = {}
@@ -80,8 +80,9 @@ def _canonical_real_graph(expr):
         out = rebuilt.get(e)
         if out is None:
             args = [rebuild(a) for a in args]
-            if isinstance(e, (Add, Mul)):
-                # SymEngine's hash, unlike pycalphad's, is the same in every process. str breaks its frequent ties.
+            if isinstance(e, Add):
+                # SymEngine's hash, unlike pycalphad's, is the same in every process. str breaks its frequent ties,
+                # only when needed because printing large terms is slow.
                 if len({Basic.__hash__(a) for a in args}) < len(args):
                     args.sort(key=str)
                 args.sort(key=Basic.__hash__)
