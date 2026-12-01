@@ -5,8 +5,20 @@ from pycalphad.core.utils import get_pure_elements, unpack_species, \
 from pycalphad.core.phase_rec import PhaseRecord
 from pycalphad.core.constraints import build_constraints
 from itertools import repeat
-from functools import lru_cache
+from functools import wraps
 import numpy as np
+
+
+def _cached(method):
+    "Cache a method's results on its instance: they are never evicted and are freed with the instance."
+    @wraps(method)
+    def wrapper(self, *args, **kwargs):
+        key = (method.__name__, args, tuple(kwargs.items()))
+        if key not in self._cache:
+            self._cache[key] = method(self, *args, **kwargs)
+        return self._cache[key]
+    return wrapper
+
 
 class PhaseRecordFactory(object):
     def __init__(self, dbf, comps, state_variables, models, parameters=None):
@@ -18,9 +30,14 @@ class PhaseRecordFactory(object):
         self.models = models
         self.state_variables = sorted(get_state_variables(models=models, conds=state_variables), key=str)
         self.param_symbols, self.param_values = extract_parameters(parameters)
+        self._cache = {}
 
         if len(self.param_values.shape) > 1:
             self.param_values = self.param_values[0]
+
+    def __getstate__(self):
+        # Cached phase records refer back to the factory and are rebuilt on demand
+        return {**self.__dict__, '_cache': {}}
 
     def update_parameters(self, parameters):
         new_param_symbols, new_param_values = extract_parameters(parameters)
@@ -30,13 +47,13 @@ class PhaseRecordFactory(object):
             raise ValueError('Parameter symbol mismatch')
         self.param_values[:] = new_param_values
 
-    @lru_cache()
+    @_cached
     def get_phase_constraints(self, phase_name):
         mod = self.models[phase_name]
         cfuncs = build_constraints(mod, self.state_variables + mod.site_fractions, parameters=self.param_symbols)
         return cfuncs
 
-    @lru_cache()
+    @_cached
     def get_phase_formula_moles_element(self, phase_name, element_name, per_formula_unit=True):
         mod = self.models[phase_name]
         # TODO: In principle, we should also check for undefs in mod.moles()
@@ -45,7 +62,7 @@ class PhaseRecordFactory(object):
                                include_obj=True, include_grad=True, include_hess=True,
                                parameters=self.param_symbols)
 
-    @lru_cache()
+    @_cached
     def get_phase_property(self, phase_name, property_name, include_grad=True, include_hess=True):
         mod = self.models[phase_name]
         out = getattr(mod, property_name)
@@ -62,7 +79,7 @@ class PhaseRecordFactory(object):
     def get_phase_formula_energy(self, phase_name):
         return self.get_phase_property(phase_name, 'G', include_grad=True, include_hess=True)
 
-    @lru_cache()
+    @_cached
     def get(self, phase_name):
         return PhaseRecord(self, str(phase_name))
 
