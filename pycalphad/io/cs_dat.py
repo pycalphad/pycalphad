@@ -619,25 +619,26 @@ def _element_hints(label, pure_elements):
     return set(_element_symbols(tuple(pure_elements)).findall(re.sub(r"\[.*?\]", "", label.upper())))
 
 
-def _mqmqa_constituent_compositions(phase_name, labels, pair_idxs, pairs, pure_elements):
-    """Element amounts of each MQMQA sublattice constituent from the pair records (labels are only names).
+def _constituent_compositions(phase_name, labels, idxs, ion_amounts, records, pure_elements):
+    """Element amounts of each constituent of the two sublattices of an ionic phase from its records, such as the
+    pairs of an MQMQA phase, whose labels are only names.
 
-    Pair record k fills pair-index column k, so nu_c c_i + nu_a a_j = s_k for each element. Amounts
-    moved between the sublattices in proportion to the charges satisfy every record and leave the phase's mass
-    balance unchanged; that freedom is fixed by keeping each element in as few constituents as possible, then by
-    the labels.
+    Record k holds nu_c of cation i and nu_a of anion j, (i, j) = idxs[k] and (nu_c, nu_a) = ion_amounts[k], so
+    nu_c c_i + nu_a a_j = s_k for each element. Amounts moved between the sublattices in proportion to the charges
+    satisfy every record and leave the phase's mass balance unchanged; that freedom is fixed by keeping each element
+    in as few constituents as possible, then by the labels.
     """
     n_cat = len(labels[0])
     flat = labels[0] + labels[1]
-    M = np.zeros((len(pairs), len(flat)))
-    for k, ((i, j), pair) in enumerate(zip(pair_idxs, pairs)):
-        M[k, i - 1], M[k, n_cat + j - 1] = pair.stoichiometry_quadruplet[:2]
+    M = np.zeros((len(records), len(flat)))
+    for k, ((i, j), amounts) in enumerate(zip(idxs, ion_amounts)):
+        M[k, i - 1], M[k, n_cat + j - 1] = amounts
     null = np.linalg.svd(M)[2][np.linalg.matrix_rank(M):]
     if len(null) > 1:
-        raise ValueError(f"MQMQA constituent compositions of {flat} are not determined by their pair records")
+        raise ValueError(f"The constituent compositions of {flat} in phase {phase_name} are not determined by its records")
     hints = [_element_hints(label, pure_elements) for label in flat]
     compositions = [{} for _ in flat]
-    element_amounts = np.array([pair.stoichiometry_pure_elements for pair in pairs])
+    element_amounts = np.array([record.stoichiometry_pure_elements for record in records])
     for e in np.flatnonzero(element_amounts.any(axis=0)):
         el, rhs = pure_elements[e], element_amounts[:, e]
         named = np.array([el in h for h in hints])
@@ -646,20 +647,26 @@ def _mqmqa_constituent_compositions(phase_name, labels, pair_idxs, pairs, pure_e
         x = max(candidates, key=lambda c: (np.all(c > -1e-9), np.count_nonzero(np.abs(c) < 1e-9),
                                            np.count_nonzero((np.abs(c) > 1e-9) & named)))
         if not np.allclose(M @ x, rhs, atol=1e-6) or np.any(x < -1e-9):
-            raise ValueError(f"The pair records of phase {phase_name} disagree on the {el} content of its constituents {flat}")
+            raise ValueError(f"The records of phase {phase_name} disagree on the {el} content of its constituents {flat}")
         for t in np.flatnonzero(np.abs(x) > 1e-9):
             compositions[t][el] = round(float(x[t]), 9)
     return compositions[:n_cat], compositions[n_cat:]
+
+
+def _constituent_label(phase_name, label, composition, pure_elements):
+    """The label of a constituent, unless it names other elements than its records give it: then its formula."""
+    if _element_hints(label, pure_elements) == set(composition):
+        return label
+    formula = "".join(el + (f"{n:g}" if n != 1 else "") for el, n in composition.items())
+    warnings.warn(f"Constituent {label} of phase {phase_name} is named {formula}, the composition its records give.")
+    return formula
 
 
 def _mqmqa_species(phase_name, label, charge, composition, pure_elements):
     """Species named after its label, unless the label names other elements than the pair records give it."""
     if not composition:  # no element in any pair record: a vacancy, whatever its label
         return v.Species(rename_element_charge(label, charge), constituents={"VA": 1.0}, charge=charge)
-    if _element_hints(label, pure_elements) != set(composition):
-        formula = "".join(el + (f"{n:g}" if n != 1 else "") for el, n in composition.items())
-        warnings.warn(f"Constituent {label} of phase {phase_name} is named {formula}, the composition its pair records give.")
-        label = formula
+    label = _constituent_label(phase_name, label, composition, pure_elements)
     return v.Species(rename_element_charge(label, charge), constituents=composition, charge=charge)
 
 
@@ -775,8 +782,9 @@ class Phase_SUBQ(PhaseBase):
         # CU_1.0. This mangling frees us from worrying about Species name
         # collisions within the Database.
         # The element content of each constituent comes from the pair records, not from its label
-        cation_compositions, anion_compositions = _mqmqa_constituent_compositions(
-            self.phase_name, [self.subl_1_const, self.subl_2_const], self.subl_const_idx_pairs, self.endmembers, pure_elements)
+        cation_compositions, anion_compositions = _constituent_compositions(
+            self.phase_name, [self.subl_1_const, self.subl_2_const], self.subl_const_idx_pairs,
+            [pair.stoichiometry_quadruplet[:2] for pair in self.endmembers], self.endmembers, pure_elements)
         species = [_mqmqa_species(self.phase_name, label, charge, composition, pure_elements) for label, charge, composition
                    in zip(self.subl_1_const + self.subl_2_const, charges, cation_compositions + anion_compositions)]
         cation_species, anion_species = species[:len(self.subl_1_const)], species[len(self.subl_1_const):]
