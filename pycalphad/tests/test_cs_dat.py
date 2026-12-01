@@ -86,6 +86,13 @@ def test_subl_charges_written_sign_first():
     assert species["ZN[+2]"] == v.Species("ZN[+2]", {"ZN": 1}, charge=2)
 
 
+def test_subi_neutral_species_repeat_one_gibbs_energy():
+    """The species of a SUBI neutral, one per cation, must repeat its Gibbs energy times the cation charge."""
+    text = _dat_text("Al-Fe-O_Lindwall2015.dat").replace("-1607850.80", "-1597850.80")
+    with pytest.raises(NotImplementedError, match="ALO1.5"):
+        Database.from_string(text, fmt="dat")
+
+
 def test_text_after_the_status_column_of_a_species_name_is_ignored():
     """Numbers or text after the status column of a species name record are ignored."""
     text = _dat_text("Shishin_Fe-Sb-O-S_slag.dat")

@@ -511,6 +511,59 @@ class Phase_CEF(PhaseBase):
             excess_param.insert(dbf, self.phase_name, constituent_array, excess_coefficient_idxs)
 
 
+def _subi_species(phase_name, label, charge, composition, pure_elements):
+    """Species of a SUBI constituent with the elements of its records, named like those of TDB files: AL+3, O-2, VA."""
+    if label == "VA":
+        return v.Species("VA")
+    name = _constituent_label(phase_name, re.sub(r"\[.*\]$|[-+][0-9.]*$", "", label), composition, pure_elements)
+    return v.Species(name + (f"{charge:+g}" if charge else ""), constituents=composition, charge=charge)
+
+
+@dataclass
+class Phase_SUBI(PhaseBase):
+    """Ionic two-sublattice liquid (cations)_P(anions, VA, neutrals)_Q"""
+    constituents: list[list[str]]
+    charges: list[list[float]]
+    endmember_constituent_idxs: list[tuple[int, int]]
+    excess_parameters: list[ExcessRKM]
+
+    def insert(self, dbf: Database, pure_elements: list[str], gibbs_coefficient_idxs: list[int], excess_coefficient_idxs: list[int]):
+        # Anion charges are written with either sign
+        charges = [[abs(q) for q in self.charges[0]], [-abs(q) for q in self.charges[1]]]
+        # A species record holds a cation with a vacancy, a neutral times the cation charge, or ions in charge balance
+        ion_amounts = [(1, 0) if self.constituents[1][j - 1] == "VA" else (-charges[1][j - 1], charges[0][i - 1])
+                       for i, j in self.endmember_constituent_idxs]
+        compositions = _constituent_compositions(self.phase_name, self.constituents, self.endmember_constituent_idxs,
+                                                 ion_amounts, self.endmembers, pure_elements)
+        cations, anions = ([_add_species(dbf, _subi_species(self.phase_name, label, q, composition, pure_elements))
+                            for label, q, composition in zip(labels, qs, comps)]
+                           for labels, qs, comps in zip(self.constituents, charges, compositions))
+        constituent_array = [[sp.name for sp in cations], [sp.name for sp in anions]]
+        dbf.add_phase(self.phase_name, {"ionic_liquid_2SL": True}, sublattices=[1.0, 1.0])
+        dbf.add_structure_entry(self.phase_name, self.phase_name)
+        dbf.add_phase_constituents(self.phase_name, constituent_array)
+
+        neutral_copies = {}
+        for (i, j), endmember in zip(self.endmember_constituent_idxs, self.endmembers):
+            cation, anion = cations[i - 1], anions[j - 1]
+            if anion.charge == 0 and anion != v.Species("VA"):
+                neutral_copies.setdefault(anion.name, []).append(endmember.expr(gibbs_coefficient_idxs) / cation.charge)
+            else:
+                endmember.insert(dbf, self.phase_name, [[cation.name], [anion.name]], gibbs_coefficient_idxs)
+        # The model has one Gibbs energy per neutral, which its species with each cation repeat, up to rounding
+        bounds = sorted({DEFAULT_T_MIN, *(iv.T_max for em in self.endmembers for iv in em.intervals)})
+        temperatures = [(lo + hi) / 2 for lo, hi in itertools.pairwise(bounds)]
+        for neutral, copies in neutral_copies.items():
+            energies = [[float(copy.subs({v.T: T})) for T in temperatures] for copy in copies]
+            if not np.allclose(energies, energies[0], rtol=1e-5):
+                raise NotImplementedError(f"The species of neutral {neutral} in phase {self.phase_name} have Gibbs "
+                                          f"energies that are not proportional to the charges of their cations.")
+            dbf.add_parameter("G", self.phase_name, [[neutral]], 0, copies[0], force_insert=False)
+
+        for excess_param in self.excess_parameters:
+            excess_param.insert(dbf, self.phase_name, constituent_array, excess_coefficient_idxs)
+
+
 def rename_element_charge(element, charge):
     """We use the _ to separate so we have something to split on."""
     if charge == 0:
@@ -1210,6 +1263,18 @@ def parse_phase_cef(toks, phase_name, phase_type, num_pure_elements, num_gibbs_c
     return Phase_CEF(phase_name, phase_type, endmembers, subl_ratios, constituent_array, endmember_constituent_idxs, excess_parameters, magnetic_afm_factor=magnetic_afm_factor, magnetic_structure_factor=magnetic_structure_factor)
 
 
+def parse_phase_subi(toks, phase_name, phase_type, num_pure_elements, num_gibbs_coeffs, num_excess_coeffs, num_const):
+    endmembers = [parse_endmember(toks, num_pure_elements, num_gibbs_coeffs) for _ in range(num_const)]
+    num_cations, num_anions = toks.parseN(2, int)
+    constituents = [toks.parseN(num_cations, str), toks.parseN(num_anions, str)]
+    toks.parse(int)  # the number of sublattices, always 2
+    charges = [toks.parseN(num_cations, float), toks.parseN(num_anions, float)]
+    cation_idxs = toks.parseN(num_const, int)
+    anion_idxs = toks.parseN(num_const, int)
+    excess_parameters = parse_excess_parameters(toks, num_excess_coeffs)
+    return Phase_SUBI(phase_name, phase_type, endmembers, constituents, charges, list(zip(cation_idxs, anion_idxs)), excess_parameters)
+
+
 def parse_phase_real_gas(toks, phase_name, phase_type, num_pure_elements, num_gibbs_coeffs, num_const):
     endmembers = []
     for _ in range(num_const):
@@ -1234,6 +1299,8 @@ def parse_phase(toks, num_pure_elements, num_gibbs_coeffs, num_excess_coeffs, nu
     phase_type = toks.parse(str)
     if phase_type in ('SUBQ', 'SUBG'):
         phase = parse_phase_subq(toks, phase_name, phase_type, num_pure_elements, num_gibbs_coeffs, num_excess_coeffs)
+    elif phase_type == 'SUBI':
+        phase = parse_phase_subi(toks, phase_name, phase_type, num_pure_elements, num_gibbs_coeffs, num_excess_coeffs, num_const)
     elif phase_type == 'IDVD':
         phase = parse_phase_real_gas(toks, phase_name, phase_type, num_pure_elements, num_gibbs_coeffs, num_const)
     elif phase_type == 'IDWZ':

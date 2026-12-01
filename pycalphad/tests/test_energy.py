@@ -1022,6 +1022,20 @@ def test_DAT_QKTO_species_with_a_colon_in_its_name(load_database):
     check_energy(mod, {v.T: 1800, y["CAO"]: 0.8, y["(AL2O3):2"]: 0.2}, -382839.958, rtol=0, atol=1e-2)
 
 
+@select_database("Al-Fe-O_Lindwall2015.dat")
+def test_DAT_SUBI_ionic_liquid(load_database):
+    """Al-Fe-O_Lindwall2015 ionic liquid from the DAT gives the Thermo-Calc energies of the TDB (gh-418)."""
+    dbf = load_database()
+    mod = Model(dbf, ["AL", "FE", "O", "VA"], "IONIC_LIQ")
+    y = {sf.species.name: sf for sf in mod.site_fractions}
+    check_energy(mod, {v.T: 2000, v.P: 101325, y["AL+3"]: 0.25, y["FE+2"]: 0.75, y["O-2"]: 0.5, y["VA"]: 0.5,
+                       y["ALO1.5"]: 1e-12, y["FEO1.5"]: 1e-12}, -229223.95, rtol=0, atol=0.1)
+    mod = Model(dbf, ["AL", "O", "VA"], "IONIC_LIQ")
+    y = {sf.species.name: sf for sf in mod.site_fractions}
+    check_energy(mod, {v.T: 2000, v.P: 101325, y["AL+3"]: 1.0, y["O-2"]: 1e-12, y["VA"]: 0.5, y["ALO1.5"]: 0.5},
+                 -299252.28, rtol=0, atol=0.1)
+
+
 # "Thermochimica" references below: Thermochimica 0c35c8d at pycalphad's R, with pure-quadruplet anion coordination
 # numbers made charge-neutral as pycalphad reads them (Thermochimica keeps the written values)
 @select_database("Viitala.dat")
