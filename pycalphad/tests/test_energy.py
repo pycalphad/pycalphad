@@ -1581,6 +1581,19 @@ def test_MQMQA_chemical_group_overrides():
     check_energy(mod, {**_quadruplet_fractions(mod, y), v.T: 1000.0}, -215859.56362542952, mode="sympy", rtol=0, atol=1e-2)
 
 
+def test_MQMQA_ternary_terms_with_an_additional_constituent_on_the_other_sublattice():
+    """Ternary terms whose additional constituent is on the other sublattice: Va in an Al, Al2 term, Al2 in a Cl, Va term."""
+    text = _clalna(_excess_record("Q", (2, 3, 4, 4), (1, 0, 2, 0), (5, 0), L=-40000.0),
+                   _excess_record("G", (2, 2, 4, 5), (1, 0, 2, 0), (3, 0), L=-30000.0))
+    mod = ModelMQMQA(Database.from_string(text, fmt="dat"), ["AL", "CL", "VA"], "MSSOLN")
+    y = {("AL2+6.0", "AL2+6.0", "CL-1.0", "CL-1.0"): 0.08556852145025388, ("AL2+6.0", "AL2+6.0", "CL-1.0", "VA-1.0"): 0.17863203559860746,
+         ("AL2+6.0", "AL2+6.0", "VA-1.0", "VA-1.0"): 0.0932276367561591, ("AL2+6.0", "AL+3.0", "CL-1.0", "CL-1.0"): 0.12008130343633015,
+         ("AL2+6.0", "AL+3.0", "CL-1.0", "VA-1.0"): 0.2523880636623434, ("AL2+6.0", "AL+3.0", "VA-1.0", "VA-1.0"): 0.13091137912719106,
+         ("AL+3.0", "AL+3.0", "CL-1.0", "CL-1.0"): 0.025730710332084225, ("AL+3.0", "AL+3.0", "CL-1.0", "VA-1.0"): 0.06750351274485514,
+         ("AL+3.0", "AL+3.0", "VA-1.0", "VA-1.0"): 0.04595683689217556}
+    check_energy(mod, {**_quadruplet_fractions(mod, y), v.T: 1000.0}, -198378.02435444124, mode="sympy", rtol=0, atol=1e-2)
+
+
 @pytest.mark.parametrize("phase, y, GM", [
     # inactive additional constituent Si
     ("SLAG-LIQ", {("CU1++1.0", "CU1++1.0", "O-2.0", "O-2.0"): 0.15890139291510746, ("CU1++1.0", "SN2++2.0", "O-2.0", "O-2.0"): 0.3220566497275436,
@@ -1612,7 +1625,6 @@ def test_MQMQA_Piao_2013_slag_Al_Si_O():
 @pytest.mark.parametrize("code, exponents, additional", [
     ("H", (0, 0, 0, 0), (0, 0)),
     ("Q", (1, 0, 1, 0), (1, 5)),  # two additional constituents
-    ("Q", (1, 0, 1, 0), (5, 0)),  # an anion as the additional constituent of a cation term
     ("Q", (1, 0, 0, 1), (0, 0)),  # a nonzero fourth exponent
 ])
 def test_MQMQA_unsupported_excess_parameters_raise_when_building_the_phase(code, exponents, additional):

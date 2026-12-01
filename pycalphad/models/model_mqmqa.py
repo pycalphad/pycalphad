@@ -562,6 +562,8 @@ class ModelMQMQA(Model):
             raise ValueError(f"Unknown mixing code {mixing_code}")
         if m is None:
             return term
+        if m not in constituents:  # on the other sublattice, Pelton 2018 Eq. 17.52 and 17.53
+            return term * self._Y_i(m) * (1 - self._Y_i(common_ion))**(r - 1)
         nu = list(filter(self._chemical_group_filter(dbe, i, j, common_ion, sublattice), constituents))
         gamma = list(filter(self._chemical_group_filter(dbe, j, i, common_ion, sublattice), constituents))
         if m in gamma:
@@ -580,7 +582,6 @@ class ModelMQMQA(Model):
 
         cations = self.cations
         anions = self.anions
-        phase_cations, phase_anions = dbe.phases[self.phase_name].constituents
 
         X_ijkl = self._X_ijkl
         Z = partial(self.Z, dbe)
@@ -617,11 +618,8 @@ class ModelMQMQA(Model):
                     m = None  # without a third exponent the term is binary
                 if isinstance(m, list):
                     raise NotImplementedError(f"MQMQA excess parameter with two additional constituents: {param}")
-                if m is not None:
-                    if m not in (phase_cations if A != B else phase_anions):
-                        raise NotImplementedError(f"Additional constituent {m} of {param} is on the other sublattice")
-                    if m not in cations + anions:
-                        continue  # the term vanishes with its inactive additional constituent
+                if m is not None and m not in cations + anions:
+                    continue  # the term vanishes with its inactive additional constituent
                 mixing_term = self._one_sublattice_mixing(dbe, A, B, X, Y, mixing_code, exponents[0], exponents[1], r, m)
             g = param["parameter"] * mixing_term
             if mixing_code == "B":
