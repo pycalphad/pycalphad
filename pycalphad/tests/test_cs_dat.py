@@ -77,14 +77,6 @@ def test_mqmqa_inconsistent_pair_records_raise():
         Database.from_string(text, fmt="dat")
 
 
-def test_mqmqa_pair_records_out_of_pair_index_order_raise():
-    """Pair records out of pair-index order, which are not charge-balanced for their columns, raise."""
-    text = _dat_text("Shishin_Fe-Sb-O-S_slag.dat")
-    i, j, k = (text.index(f"\n {name}\n") for name in ("FeO", "Fe2O3", "FeS"))
-    with pytest.raises(ValueError, match="not charge-balanced"):
-        Database.from_string(text[:i] + text[j:k] + text[i:j] + text[k:], fmt="dat")
-
-
 def test_text_after_the_status_column_of_a_species_name_is_ignored():
     """Numbers or text after the status column of a species name record are ignored."""
     text = _dat_text("Shishin_Fe-Sb-O-S_slag.dat")

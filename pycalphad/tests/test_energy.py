@@ -1542,6 +1542,21 @@ def test_MQMQA_records_with_decreasing_indices_or_non_neutral_pure_quadruplet_co
     check_energy(mod, {**_quadruplet_fractions(mod, CLALNA_AL_CL_VA), v.T: 1000.0}, -197986.28720757554, mode="sympy", rtol=0, atol=1e-2)
 
 
+def test_MQMQA_pair_records_out_of_pair_index_order():
+    """Pair records fill the pair-index columns in order, whatever their names: with KF and NiF2 swapped (the original
+    KF-NIF2_switched.dat), KF fills the column of the 2+ cation. The atoms are counted through the pair records."""
+    text = _dat_text("KF-NIF2_switched.dat")
+    i, j, k = (text.index(s) for s in ("\n NiF2\n", "\n KF\n", "\n   2   1\n Ni "))
+    with pytest.warns(UserWarning, match="not charge-balanced|is named"):
+        dbf = Database.from_string(text[:i] + text[j:k] + text[i:j] + text[k:], fmt="dat")
+    mod = ModelMQMQA(dbf, ["F", "K", "NI"], "LIQUID2")
+    y = {("K+2.0", "K+2.0", "F-1.0", "F-1.0"): 0.9208982009144802, ("K+2.0", "NI+1.0", "F-1.0", "F-1.0"): 0.07821999502864961,
+         ("NI+1.0", "NI+1.0", "F-1.0", "F-1.0"): 0.0008818040568703783}
+    subs = {**_quadruplet_fractions(mod, y), v.T: 1600.0}
+    check_energy(mod, subs, -374074.21498763724, mode="sympy", rtol=0, atol=1e-2)
+    assert np.isclose(float(mod.moles("K").subs(subs)), 0.445, rtol=0, atol=1e-8)
+
+
 def test_MQMQA_SUBG_pair_entropy_uses_zeta():
     """The zeta of a SUBG phase weights the pair entropy of a reciprocal liquid."""
     text = _dat_text("ClAlNa.dat").replace("\n  2.40000\n", "\n").replace("\n SUBQ\n", "\n SUBG\n  2.40000\n", 1)

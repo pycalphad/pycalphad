@@ -192,7 +192,7 @@ class ModelMQMQA(Model):
                     return False
         return True
 
-    def _zeta_ik(self, i, k):
+    def _pair_record(self, i, k):
         pair_query = (
             (where("phase_name") == self.phase_name) & \
             (where("parameter_type") == "MQMG") & \
@@ -200,8 +200,14 @@ class ModelMQMQA(Model):
         )
         params = list(self._dbe._parameters.search(pair_query))
         assert len(params) == 1, f"Expected exactly one pair parameter for ({i, k}), got {len(params)}: {params}"
-        param = params[0]
-        return param["zeta"]
+        return params[0]
+
+    def _zeta_ik(self, i, k):
+        return self._pair_record(i, k)["zeta"]
+
+    def _anions_per_cation(self, i, k):
+        nu_i, nu_k = self._pair_record(i, k)["stoichiometry"][:2]
+        return nu_k / nu_i
 
     def _X_ijkl(self, i, j, k, l) -> v.SiteFraction:
         """
@@ -239,8 +245,12 @@ class ModelMQMQA(Model):
 
     def _n_i(self, dbe, species):
         """
-        Return the amount of the species from the quadruplet amounts and coordination numbers, Pelton 2018 Eq. 17.17
-        and 17.18 (the numerators of Eq. 17.18 are misprinted; Pelton 2001 Eq. 16 has them right).
+        Return the amount of the species from the quadruplet amounts and coordination numbers, Pelton 2018 Eq. 17.17.
+
+        Anions are counted through the cations of each quadruplet: each cation brings the anions per cation of its
+        pair record, shared between two anions by their charge over coordination number. In charge-neutral
+        quadruplets with charge-balanced pair records this is Pelton 2001 Eq. 16 (Pelton 2018 Eq. 17.18, whose
+        numerators are misprinted), and it also counts the atoms of pair records that are not charge-balanced.
         """
         Z = partial(self.Z, dbe)  # alias for notation
         n_i = S.Zero
@@ -251,8 +261,14 @@ class ModelMQMQA(Model):
         else:
             assert species in self.anions
             k = species
+            anions_per_cation = {c: self._anions_per_cation(c, k) for c in self.cations}
             for a, b, x, y in self._quadruplets:
-                n_i += self._X_ijkl(a, b, x, y) * ((x == k) / Z(x, a, b, x, y) + (y == k) / Z(y, a, b, x, y))
+                if k not in (x, y):
+                    continue
+                q_Z = {x: abs(x.charge) / Z(x, a, b, x, y), y: abs(y.charge) / Z(y, a, b, x, y)}
+                share = q_Z[k] * ((x == k) + (y == k)) / (q_Z[x] + q_Z[y])
+                anions = sum(anions_per_cation[c] / Z(c, a, b, x, y) for c in (a, b))
+                n_i += self._X_ijkl(a, b, x, y) * share * anions
         return n_i
 
     def _X_i(self, dbe, species: v.Species):
