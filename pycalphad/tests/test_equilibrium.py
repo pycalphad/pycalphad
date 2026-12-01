@@ -6,6 +6,7 @@ correct solution for thermodynamic equilibrium.
 import warnings
 import os
 import pytest
+from importlib.resources import files
 from symengine import Symbol
 from numpy.testing import assert_allclose
 import numpy as np
@@ -16,6 +17,7 @@ from pycalphad.core.solver import SolverBase, Solver
 from pycalphad.core.utils import get_state_variables, instantiate_models
 import pycalphad.variables as v
 from pycalphad.tests.fixtures import load_database, select_database
+import pycalphad.tests.databases
 
 warnings.simplefilter("always", UserWarning) # so we can test warnings
 
@@ -831,6 +833,35 @@ def test_MQMQA_equilibrium_binary_G_mixing(load_database):
     assert np.allclose(eq.Y.values.squeeze()[0, :], [0.25, 0.5, 0.25])  # Thermochimica result
 
 
+@select_database("Be-F-Li.dat")
+def test_MQMQA_equilibrium_species_of_different_moles(load_database):
+    """Liquid with Be2 dimer cations (gh-496)."""
+    from pycalphad.models.model_mqmqa import ModelMQMQA
+    dbf = load_database()
+    comps = ['F', 'LI', 'BE', 'VA']
+    eq = equilibrium(dbf, comps, ['MSFL'], {v.N: 1, v.P: 101325, v.T: 1200, v.X('LI'): 0.2, v.X('BE'): 0.2})
+    assert np.all(eq.Phase.squeeze() == ['MSFL', '', '', ''])
+    assert np.isclose(eq.GM.values.squeeze(), -3.7574285295477702E+05, rtol=0, atol=1e-2)
+    mod = ModelMQMQA(dbf, comps, 'MSFL')
+    sp = {s.name: s for s in mod.cations + mod.anions}
+    LI, BE, BE2, F = sp['LI+1'], sp['BE+2'], sp['BE2+4'], sp['F-1']
+    expected = {mod._X_ijkl(LI, LI, F, F): 9.8365626895813602E-02, mod._X_ijkl(BE, BE, F, F): 5.4836494340423978E-05,
+                mod._X_ijkl(BE2, BE2, F, F): 2.1381368735661857E-01, mod._X_ijkl(BE, LI, F, F): 2.6582723167128827E-02,
+                mod._X_ijkl(BE2, LI, F, F): 6.5433482905491736E-01, mod._X_ijkl(BE, BE2, F, F): 6.8482970311813636E-03}
+    assert_allclose(eq.Y.values.squeeze()[0, :len(mod.site_fractions)], [expected[y] for y in mod.site_fractions], atol=1e-5)
+
+
+def test_MQMQA_equilibrium_binary_B_mixing():
+    """Binary mixing with mixing code `B`, in L_SUBG_1 of MQMQA-tern-tests.dat with its G parameter changed to B."""
+    text = files(pycalphad.tests.databases).joinpath("MQMQA-tern-tests.dat").read_text()
+    head, tail = text.split("L_SUBG_1", 1)
+    dbf = Database.from_string(head + "L_SUBG_1" + tail.replace(" G   1   2   3   3   1   0   0   0",
+                                                                " B   1   2   3   3   1   0   0   0", 1), fmt="dat")
+    eq = equilibrium(dbf, ['CU', 'NI', 'VA'], ['L_SUBG_1'], {v.P: 101325, v.T: 1000, v.N: 1, v.X('NI'): 0.5})
+    assert np.all(eq.Phase.squeeze() == ['L_SUBG_1', '', ''])
+    assert np.isclose(eq.GM.values.squeeze(), -2.45131E+04)
+
+
 @select_database("MQMQA-tern-tests.dat")
 def test_MQMQA_equilibrium_binary_Q_mixing(load_database):
     """Binary mixing with mixing code `Q`"""
@@ -1133,7 +1164,27 @@ def test_MQMQA_reciprocal_interaction_parameter_Dixon(load_database):
     print('GM', eq.GM.values.squeeze())
     print('Y', eq.Y.values.squeeze())
     print('Phase', eq.Phase.values.squeeze())
-    assert_allclose(eq.GM.values.squeeze(), -229356.0, atol=5)  # FactSage result
+    assert_allclose(eq.GM.values.squeeze(), -229356.0, atol=1)
+
+@select_database("FeTiVO.dat")
+def test_DAT_SUBL_constituents_without_electrons_are_not_charged(load_database):
+    """SUBL constituents without electrons in their endmember records, such as TI[4+] of FeTiVO.dat, are not charged."""
+    dbf = load_database()
+    conds = {v.T: 1500, v.P: 101325, v.N: 1, v.X("TI"): 0.25, v.X("V"): 0.1}
+    eq = equilibrium(dbf, ["TI", "V", "O", "VA"], ["RUTILESOLN"], conds)
+    assert_allclose(eq.GM.item(), -356281.318, atol=1e-2)
+
+@select_database("Equilipy_CaO-Al2O3-SiO2_functions.dat")
+def test_DAT_functions_format_with_QKTOM_and_SUBQ_phases(load_database):
+    """A CaO-Al2O3-SiO2 database in the functions format, with a QKTOM monoxide and a SUBQ slag."""
+    dbf = load_database()
+    mod = Model(dbf, ["CA", "AL", "O"], "MONOXIDE")
+    y = {sf.species.name: sf for sf in mod.site_fractions}
+    assert_allclose(float(mod.GM.subs({v.T: 1800, y["CAO"]: 0.9, y["(AL2O3):2"]: 0.1})), -394501.0833981856, rtol=1e-12)
+    conds = {v.T: 1873.15, v.P: 101325, v.N: 1, v.X("AL"): 0.25, v.X("SI"): 0.125}
+    eq = equilibrium(dbf, ["AL", "SI", "O", "VA"], ["SLAG-LIQ"], conds)
+    assert_allclose(eq.GM.item() * 4, -1539360.4, atol=0.2)  # per mole of AlSi0.5O2.5
+
 
 @pytest.mark.solver
 @select_database("TiO-17Yan.tdb")

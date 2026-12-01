@@ -755,7 +755,9 @@ def add_phase_symmetry_ordering_parameters(dbf):
                 if phase_obj.model_hints.get(symmetry_hint, False):
                     for param in dbf.search(where("phase_name") == phase_name):
                         const_array = param["constituent_array"]
-                        for symm_unique_const_array in set(generate_symmetric_group(const_array, symmetry)) - {const_array}:
+                        for symm_unique_const_array in generate_symmetric_group(const_array, symmetry):
+                            if symm_unique_const_array == const_array:
+                                continue
                             new_param = {key: val for key, val in param.items()}
                             new_param["constituent_array"] = symm_unique_const_array
                             new_param["_generated_by_symmetry_option"] = True  # flag to be able to remove it later and preserve the phase option
@@ -878,15 +880,11 @@ def write_tdb(dbf, fd, groupby='subsystem', if_incompatible='warn', maxlen=78):
         output += "\n"
     for species in sorted(dbf.species, key=lambda s: s.name):
         if species.name not in dbf.elements:
-            # construct the charge part of the specie
-            if species.charge != 0:
-                if species.charge >0:
-                    charge_sign = '+'
-                else:
-                    charge_sign = ''
-                charge = '/{}{}'.format(charge_sign, species.charge)
-            else:
-                charge = ''
+            # TDB charges are integers, but species from other formats can have charges such as 3.0
+            if species.charge != int(species.charge):
+                raise ValueError(f"Species {species.name} has the charge {species.charge}, but TDB charges are "
+                                 "integers")
+            charge = f"/{int(species.charge):+d}" if species.charge else ""
             species_constituents = ''.join(['{}{}'.format(el, val) for el, val in sorted(species.constituents.items(), key=lambda t: t[0])])
             output += "SPECIES {0} {1}{2} !\n".format(species.name.upper(), species_constituents, charge)
     if len(dbf.species) > 0:

@@ -10,6 +10,7 @@ import pickle
 from copy import deepcopy
 import numpy as np
 from pyparsing import ParseException
+from tinydb import where
 from symengine import Symbol, Piecewise, And, S
 from pycalphad import Database, Model, calculate, variables as v
 from pycalphad.variables import Species
@@ -389,6 +390,21 @@ SPECIES AL2                         AL2!
     assert species_dict['AL'].charge == 0
     assert species_dict['AL+3'].charge == 3
     assert species_dict['O-2'].charge == -2
+
+
+def test_writing_tdb_with_charges_of_a_dat_file():
+    """Species charges from a DAT file, such as 3.0, are written to TDB as integers, as in FE1/+3."""
+    text = files(pycalphad.tests.databases).joinpath("Viitala.dat").read_text()
+    # The SUBL phases of Viitala.dat without its MQMQA liquid, which a TDB file cannot describe
+    liquid, cucl = text.index("\n Liquidsoln\n"), text.index("\n CuCl\n SUBL\n")
+    header = "    8    5    0   21    3    4    3   11"
+    text = (text[:liquid] + text[cucl:]).replace(header, "    8    4    0    3    4    3   11")
+    dbf = Database.from_string(text, fmt="dat")
+    tdb = Database.from_string(dbf.to_string(fmt="tdb", if_incompatible="ignore"), fmt="tdb")
+    assert {sp.name: sp.charge for sp in tdb.species if sp.charge} == {"CL-1": -1, "CU+1": 1, "FE+3": 3, "ZN+2": 2}
+    mod_dat, mod_tdb = (Model(db, ["FE", "ZN", "CL", "VA"], "FEZNSOLN") for db in (dbf, tdb))
+    point = {**{y: 0.5 for y in mod_dat.site_fractions}, v.T: 600.0}
+    assert float(mod_tdb.GM.subs(point)) == pytest.approx(float(mod_dat.GM.subs(point)))
 
 
 def test_writing_tdb_with_species_gives_same_result():
@@ -1113,6 +1129,21 @@ def test_database_symmetry_options_are_generated(load_database):
     # read/write is a no-op
     read_dbf = Database.from_string(dbf.to_string(fmt="tdb"), fmt="tdb")
     assert len(read_dbf._parameters) == 375
+
+
+@select_database("Al-Fe_sundman2009.tdb")
+def test_database_symmetry_options_generate_parameters_in_sorted_order(load_database):
+    "Symmetry-generated parameters are added in sorted order, not in set order, which depends on PYTHONHASHSEED."
+    query = (where('phase_name') == 'BCC_4SL') & (where('parameter_type') == 'G') & \
+            (where('parameter_order') == 0) & (where('_generated_by_symmetry_option') == True)
+    generated = [':'.join(','.join(s.name for s in subl) for subl in p['constituent_array'])
+                 for p in load_database().search(query)]
+    # Generated from AL:AL:AL:FE, AL:AL:FE:FE, AL:FE:AL:FE and AL:FE:FE:FE
+    assert generated == ['AL:AL:FE:AL:VA', 'AL:FE:AL:AL:VA', 'FE:AL:AL:AL:VA',
+                         'FE:FE:AL:AL:VA',
+                         'AL:FE:FE:AL:VA', 'FE:AL:AL:FE:VA', 'FE:AL:FE:AL:VA',
+                         'FE:AL:FE:FE:VA', 'FE:FE:AL:FE:VA', 'FE:FE:FE:AL:VA']
+
 
 def test_database_ignore_if_then_type_definition():
     """Lines with Type_DEFINITION ... IF ... THEN ... will be ignored"""
