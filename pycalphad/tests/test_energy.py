@@ -1005,6 +1005,15 @@ def test_DAT_heat_capacity_description():
         check_energy(mod, {v.T: T, mod.site_fractions[0]: 1}, GM, rtol=1e-12)
 
 
+@select_database("Equilipy_AlFeSi_99Liu_v84.dat")
+def test_DAT_functions_format(load_database):
+    """A DAT file of the functions format (L and F in the title), whose species are sums of functions defined first."""
+    mod = Model(load_database(), ["AL", "FE", "SI"], "LIQUID")
+    y = {sf.species.name: sf for sf in mod.site_fractions}
+    for T, x, GM in ((1800, (0.4, 0.3, 0.3), -130261.66838397465), (1200, (0.85, 0.05, 0.1), -64169.54416161416)):
+        check_energy(mod, {v.T: T, y["AL"]: x[0], y["FE"]: x[1], y["SI"]: x[2]}, GM, rtol=1e-12)
+
+
 @select_database("Equilipy_CaO-Al2O3-SiO2.dat")
 def test_DAT_QKTO_species_with_a_colon_in_its_name(load_database):
     """A QKTO species whose name has a colon, (AL2O3):2, is one constituent with its own Gibbs energy."""

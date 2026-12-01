@@ -43,6 +43,7 @@ class TokenParserError(Exception):
 class TokenParser():
     def __init__(self, string):
         self.name_width = 25  # 28 in files whose title has L in column 78
+        self.functions = None  # the functions of files whose title has F in column 80, by name
         self._line_number = 1  # user facing, so make it one-indexed
         self._lines_deque = deque(string.split("\n"))
         self._current_line = self._lines_deque.popleft()
@@ -88,11 +89,20 @@ class TokenParser():
     def _discard_remaining_tokens(self):
         self._tokens_deque.clear()
 
-    def parse_name(self):
-        """Name and status flag of a species record, which are fixed columns; the rest of the line is ignored."""
+    def parse_line(self):
+        """The whole line of the next record, for records read by column"""
         self.parse(str)  # moves to the record's line
         self._discard_remaining_tokens()
-        return self._current_line[:self.name_width].strip(), self._current_line[self.name_width:self.name_width + 1]
+        return self._current_line
+
+    def parse_name(self):
+        """Name and status flag of a species record, which are fixed columns; the rest of the line is ignored."""
+        line = self.parse_line()
+        return line[:self.name_width].strip(), line[self.name_width:self.name_width + 1]
+
+    def parse_function_name(self):
+        """Function names start in column 2"""
+        return self.parse_line()[1:].strip()
 
 
 @dataclass
@@ -897,15 +907,16 @@ def _cp_integrals(coefficient, exponent):
     return coefficient * enthalpy, coefficient * entropy
 
 
-def parse_intervals_heat_capacity(toks: TokenParser, num_intervals, has_additional_terms) -> List[IntervalCP]:
+def parse_intervals_heat_capacity(toks: TokenParser, num_intervals, has_additional_terms,
+                                  has_transitions=True) -> List[IntervalCP]:
     """H298 and S298, then for each interval T_max, Cp = a + b*T + c*T**2 + d/T**2, the transformation enthalpy at
-    T_max (except in the last interval) and the additional Cp terms"""
+    T_max (except in the last interval, and never in functions) and the additional Cp terms"""
     H_low, S_low = toks.parseN(2, float)
     T_low, intervals = 298.15, []
     for i in range(num_intervals):
         T_max = toks.parse(float)
         terms = list(zip(toks.parseN(4, float), (0, 1, 2, -2)))
-        H_trans = toks.parse(float) if i < num_intervals - 1 else 0.0
+        H_trans = toks.parse(float) if has_transitions and i < num_intervals - 1 else 0.0
         if has_additional_terms:
             terms += [toks.parseN(2, float) for _ in range(toks.parse(int))]
         integrals = [_cp_integrals(c, e) for c, e in terms if c != 0]
@@ -917,6 +928,30 @@ def parse_intervals_heat_capacity(toks: TokenParser, num_intervals, has_addition
         S_low = float(entropy.subs({v.T: T_max})) + H_trans / T_max
         T_low = T_max
     return intervals
+
+
+def parse_functions(toks: TokenParser) -> Dict[str, List[IntervalCP]]:
+    """Functions of the functions format: their number, then for each its name and a heat capacity description"""
+    num_functions = toks.parse(int)
+    toks._discard_remaining_tokens()
+    return {toks.parse_function_name(): parse_intervals_heat_capacity(toks, toks.parse(int), True, has_transitions=False)
+            for _ in range(num_functions)}
+
+
+def parse_function_terms(toks: TokenParser, num_terms) -> List[IntervalCP]:
+    """Intervals of a Gibbs energy given as a sum of functions. Each term is three integer labels c0, c1 and c2, a
+    coefficient and a function name; it uses the first c2 - c1 + 1 intervals of its function."""
+    terms = []
+    for _ in range(num_terms):
+        _, first, last = toks.parseN(3, int)
+        coefficient = toks.parse(float)
+        toks._discard_remaining_tokens()
+        terms.append((coefficient, toks.functions[toks.parse_function_name()][:last - first + 1]))
+    # Between two bounds, each term contributes the interval of its function that ends at or after the upper bound
+    bounds = sorted({interval.T_max for _, intervals in terms for interval in intervals})
+    return [IntervalCP(T_max, sum(c * next((iv.gibbs for iv in intervals if iv.T_max >= T_max), S.Zero)
+                                  for c, intervals in terms))
+            for T_max in bounds]
 
 
 def parse_endmember(toks: TokenParser, num_pure_elements, num_gibbs_coeffs, is_stoichiometric=False):
@@ -937,10 +972,16 @@ def parse_endmember(toks: TokenParser, num_pure_elements, num_gibbs_coeffs, is_s
     has_PTVm_terms = gibbs_eq_type_reduced in (3, 6, 9, 12)
     num_intervals = toks.parse(int)
     stoichiometry_pure_elements = toks.parseN(num_pure_elements, float)
+    # Species of the functions format have function terms, unless their numbers of terms are zero
+    num_function_terms, num_volume_terms = toks.parseN(2, int) if toks.functions is not None else (0, 0)
+    if num_function_terms and num_volume_terms:
+        raise NotImplementedError(f"Molar volume terms are not supported, got {num_volume_terms} for {species_name}")
     if has_constant_Vm_terms:
         raise ValueError("Constant molar volume equations (thermodynamic data options (2, 5, 8, 11)) are not supported yet.")
     # Piecewise endmember energy intervals
-    if is_gibbs_energy_interval:
+    if num_function_terms:
+        intervals = parse_function_terms(toks, num_function_terms)
+    elif is_gibbs_energy_interval:
         intervals = [parse_interval_Gibbs(toks, num_gibbs_coeffs, has_additional_terms, has_PTVm_terms) for _ in range(num_intervals)]
     elif is_heat_capacity_interval:
         if has_PTVm_terms:
@@ -1223,8 +1264,11 @@ def parse_stoich_phase(toks, num_pure_elements, num_gibbs_coeffs):
 
 def parse_cs_dat(instring):
     toks = tokenize(instring, startline=1)
-    if instring.partition("\n")[0][77:78] in ("L", "l"):
+    title = instring.partition("\n")[0]
+    if title[77:78] in ("L", "l"):
         toks.name_width = 28
+    if title[79:80] in ("F", "f"):
+        toks.functions = parse_functions(toks)
     header = parse_header(toks)
     num_pure_elements = len(header.pure_elements)
     num_gibbs_coeffs = len(header.gibbs_coefficient_idxs)
