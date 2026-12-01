@@ -755,7 +755,9 @@ def add_phase_symmetry_ordering_parameters(dbf):
                 if phase_obj.model_hints.get(symmetry_hint, False):
                     for param in dbf.search(where("phase_name") == phase_name):
                         const_array = param["constituent_array"]
-                        for symm_unique_const_array in set(generate_symmetric_group(const_array, symmetry)) - {const_array}:
+                        for symm_unique_const_array in generate_symmetric_group(const_array, symmetry):
+                            if symm_unique_const_array == const_array:
+                                continue
                             new_param = {key: val for key, val in param.items()}
                             new_param["constituent_array"] = symm_unique_const_array
                             new_param["_generated_by_symmetry_option"] = True  # flag to be able to remove it later and preserve the phase option

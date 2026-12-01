@@ -64,7 +64,7 @@ class PhaseRecordFactory(object):
 
     @lru_cache()
     def get(self, phase_name):
-        return PhaseRecord(self, phase_name)
+        return PhaseRecord(self, str(phase_name))
 
     def keys(self):
         return self.models.keys()

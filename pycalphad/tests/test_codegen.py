@@ -3,8 +3,10 @@ Tests for code generation from SymPy/SymEngine objects.
 """
 
 import pickle
+from importlib.resources import files
 import numpy as np
 from symengine.lib.symengine_wrapper import LambdaDouble, LLVMDouble
+import pycalphad.tests.databases
 from pycalphad import Database, Model, variables as v
 from pycalphad.codegen.phase_record_factory import PhaseRecordFactory
 from pycalphad.codegen.sympydiff_utils import build_functions, build_constraint_functions
@@ -75,6 +77,19 @@ def test_phase_records_are_picklable(load_database):
     assert np.all(out == out_unpickled)
 
 
+@select_database("alnipt.tdb")
+def test_phase_record_from_numpy_phase_name(load_database):
+    "PhaseRecordFactory accepts phase names from numpy arrays, as the solver passes them from grids."
+    dbf = load_database()
+    mod = Model(dbf, ['AL'], 'LIQUID')
+    prxs = PhaseRecordFactory(dbf, [v.Species('AL')], [v.T], {'LIQUID': mod})
+    prx_liquid = prxs[np.array(['LIQUID'])[0]]
+    out = np.array([0.0])
+    prx_liquid.obj(out, np.array([300, 1.0]))
+    assert type(prx_liquid.phase_name) is str
+    assert np.isclose(out[0], -1037.653911)
+
+
 def test_exponents_of_negative_bases_can_be_built():
     """A simple expression that substitues to an exponent of a negative base does not raise an exception."""
     # This is a canary test for the simplest case
@@ -109,3 +124,15 @@ def test_complex_numbers_generated_in_complicated_models_can_be_built(load_datab
 
     build_functions(mod.GM, mod_vars, include_obj=True, include_grad=True, include_hess=True)
     build_constraint_functions(mod_vars, int_cons)
+
+
+@select_database("crtiv_ghosh.tdb")
+def test_equal_energies_from_different_databases_compile_identically(load_database):
+    "Equal energies written differently by two databases compile to identical functions."
+    points = np.array([[1, 101325, T, 1] for T in np.linspace(300, 3000, 100)])
+    out = []
+    for dbf in (load_database(), Database(files(pycalphad.tests.databases).joinpath("CrFeNb_Jacob2016.tdb"))):
+        mod = Model(dbf, ['CR'], 'LIQUID')
+        build_functions.cache_clear()
+        out.append(build_functions(mod.GM, [v.N, v.P, v.T] + mod.site_fractions).func(points))
+    np.testing.assert_array_equal(out[0], out[1])

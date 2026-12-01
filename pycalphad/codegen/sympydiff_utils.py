@@ -29,7 +29,7 @@ functions or PhaseRecords. The following issues track this behavior:
 """
 from pycalphad.core.cache import cacheit, lru_cache
 from pycalphad.core.utils import wrap_symbol
-from symengine import ComplexDouble, sympify, lambdify, I, zoo, oo, have_llvm
+from symengine import Add, Basic, ComplexDouble, Piecewise, sympify, lambdify, I, zoo, oo, have_llvm
 from collections import namedtuple
 
 BuildFunctionsResult = namedtuple('BuildFunctionsResult', ['func', 'grad', 'hess'])
@@ -59,6 +59,39 @@ def _hessian(grad_graphs, wrt):
         for j in range(i, len(wrt)):
             hess[i][j] = hess[j][i] = g.diff(wrt[j]).xreplace({zoo: oo})
     return hess
+
+
+def _canonical_real_graph(expr):
+    """Copy of expr to compile converted to real numbers in a canonical order.
+
+    Addition terms that are mathematically identical can vary across expressions
+    depending on build order and should be canonicalized.
+    """
+    rebuilt = {}
+
+    def rebuild(e):
+        if isinstance(e, type(zoo)):
+            return oo
+        args = e.args
+        if not args:
+            # Integer exponents written as doubles can leave negligible imaginary parts (1e-16j)
+            return e.xreplace({I: 0.0}) if isinstance(e, ComplexDouble) else e
+        out = rebuilt.get(e)
+        if out is None:
+            args = [rebuild(a) for a in args]
+            if isinstance(e, Add):
+                # SymEngine's hash is stable across processes (pycalphad's is not),
+                # but it has ties that we break by sorting in str form that we
+                # don't want to do by default because it is slow.
+                if len({Basic.__hash__(a) for a in args}) < len(args):
+                    args.sort(key=str)
+                args.sort(key=Basic.__hash__)
+            elif isinstance(e, Piecewise):
+                args = zip(args[::2], args[1::2])
+            out = rebuilt[e] = type(e)(*args)
+        return out
+
+    return rebuild(sympify(expr))
 
 
 @lru_cache(maxsize=512)
@@ -122,20 +155,7 @@ def build_functions(symengine_graph, variables, parameters=None, wrt=None,
     # replacement is assumed to be cheap enough that it's safer to replace the
     # complex values and pay the minor time penalty.
     inp = sympify(variables + parameters)
-    graph = sympify(symengine_graph).xreplace({zoo: oo})
-    # We also replace all complex parts of complex numbers with (real) zero,
-    # to address a bug where integer exponents expressed as doubles can evaluate
-    # to have negligible (1e-16*j) complex parts, which raises runtime errors
-    # for the default lambdify(..., real=True).
-    # In practice, this is probably a reasonable workaround, but would drop
-    # cases where we have legitimate, non-negligble complex numbers (e.g. negative
-    # bases for non-integer exponents). Although we have been doing this all
-    # along internally inside `lambdify`.
-    # We have to do this graph.atoms() method to get complex numbers because
-    # just calling xreplace(I, 0.0) doesn't work in SymEngine for some deeply
-    # nested `I`.
-    # We assume that differentiating does create new complex numbers.
-    graph = graph.xreplace({x: x.xreplace({I: 0.0}) for x in graph.atoms(ComplexDouble)})
+    graph = _canonical_real_graph(symengine_graph)
     func = lambdify(inp, [graph], **_get_lambidfy_options(func_options))
     if include_grad or include_hess:
         grad_graphs = list(graph.diff(w).xreplace({zoo: oo}) for w in wrt)
@@ -190,7 +210,7 @@ def build_constraint_functions(variables, constraints, parameters=None, func_opt
     # replacement is assumed to be cheap enough that it's safer to replace the
     # complex values and pay the minor time penalty.
     inp = sympify(variables + parameters)
-    graph = sympify([sympify(f).xreplace({zoo: oo}) for f in constraints])
+    graph = sympify([_canonical_real_graph(f) for f in constraints])
     constraint_func = lambdify(inp, [graph], **_get_lambidfy_options(func_options))
 
     grad_graphs = list(list(c.diff(w).xreplace({zoo: oo}) for w in wrt) for c in graph)
