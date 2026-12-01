@@ -78,6 +78,14 @@ def test_mqmqa_inconsistent_pair_records_raise():
         Database.from_string(text, fmt="dat")
 
 
+def test_subl_charges_written_sign_first():
+    """SUBL constituent charges may be written sign first, as in FE[+3] and ZN[+2]."""
+    text = _dat_text("Viitala.dat").replace("[3+]", "[+3]").replace("[2+]", "[+2]")
+    species = {sp.name: sp for sp in Database.from_string(text, fmt="dat").species}
+    assert species["FE[+3]"] == v.Species("FE[+3]", {"FE": 1}, charge=3)
+    assert species["ZN[+2]"] == v.Species("ZN[+2]", {"ZN": 1}, charge=2)
+
+
 def test_text_after_the_status_column_of_a_species_name_is_ignored():
     """Numbers or text after the status column of a species name record are ignored."""
     text = _dat_text("Shishin_Fe-Sb-O-S_slag.dat")
