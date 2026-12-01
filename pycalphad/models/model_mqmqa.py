@@ -478,7 +478,9 @@ class ModelMQMQA(Model):
 
         The reference of quadruplet AB/XY averages its four pair energies weighted by the anion charges and the
         quadruplet's coordination numbers: Pelton 2018 Eq. 17.38 without its excess terms, which reduces to Eq. 17.26,
-        17.32 and 17.36 for the other quadruplets.
+        17.32 and 17.36 for the other quadruplets. In reciprocal phases, a pair's coefficients 3-5 give an energy
+        E = A + B*T + C*T*ln(T) per mole of pairs, times the amount of these pairs by which the random distribution
+        exceeds the actual one: 4/zeta (Y_A Y_X - X_A/X) per mole of quadruplets, like Eq. 17.28 converts pair energies.
         """
         pair_query = (
             (where("phase_name") == self.phase_name) & \
@@ -487,12 +489,14 @@ class ModelMQMQA(Model):
         )
         # pair energies per pair of ions: twice the record's energy per cation
         g = {}
+        terms = S.Zero
         for param in dbe._parameters.search(pair_query):
             (a,), (x,) = param["constituent_array"]
-            if any(param["stoichiometry"][2:5]) and len(self.cations) > 1 and len(self.anions) > 1:
-                raise NotImplementedError(f"MQMQA pair coefficients 3-5 in a reciprocal phase are not supported: {param}")
             g[a, x] = 2 * param["parameter"] / param["stoichiometry"][0]
-        terms = S.Zero
+            A, B, C = param["stoichiometry"][2:5]
+            if any((A, B, C)) and len(self.cations) > 1 and len(self.anions) > 1:
+                E = A + B * v.T + C * v.T * log(v.T)
+                terms += 4 / param["zeta"] * E * (self._Y_i(a) * self._Y_i(x) - self._Y_ik(a, x))
         for A, B, X, Y in self._quadruplets:
             Z_A, Z_B, Z_X, Z_Y = (self.Z(dbe, s, A, B, X, Y) for s in (A, B, X, Y))
             q_X, q_Y = abs(X.charge), abs(Y.charge)

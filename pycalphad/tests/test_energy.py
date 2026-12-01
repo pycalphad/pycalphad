@@ -1663,13 +1663,19 @@ def test_MQMQA_unsupported_excess_parameters_raise_when_building_the_phase(code,
         ModelMQMQA(dbf, ["AL", "CL", "VA"], "MSSOLN")
 
 
-def test_MQMQA_pair_coefficients_3_to_5_raise_in_reciprocal_phases():
-    """Pair coefficients 3-5 raise in reciprocal phases and are ignored otherwise."""
-    record = "  1.0      3.00000         0.00     0.00     0.00\n  2.40000\n Al2Cl6"
-    dbf = Database.from_string(_dat_text("ClAlNa.dat").replace(record, record.replace("0.00     0.00     0.00", "1.0      0.00     0.00")), fmt="dat")
-    with pytest.raises(NotImplementedError, match="pair coefficients"):
-        ModelMQMQA(dbf, ["AL", "CL", "VA"], "MSSOLN")
-    ModelMQMQA(dbf, ["AL", "CL"], "MSSOLN")
+def test_MQMQA_pair_coefficients_3_to_5_in_a_reciprocal_phase():
+    """Pair coefficients 3-5 are a pair energy A + B*T + C*T*ln(T), here on AlCl3 and on Al2Cl6 with its own zeta."""
+    alcl3 = "  1.0      3.00000         0.00     0.00     0.00\n  2.40000\n Al "
+    al2cl6 = "  1.0      6.00000         0.00     0.00     0.00\n  2.40000\n Al2 "
+    text = (_dat_text("ClAlNa.dat").replace(alcl3, "  1.0      3.00000         -3000.0     1.0     0.00\n  2.40000\n Al ")
+            .replace(al2cl6, "  1.0      6.00000         0.00     0.00     0.5\n  2.00000\n Al2 "))
+    mod = ModelMQMQA(Database.from_string(text, fmt="dat"), ["AL", "CL", "VA"], "MSSOLN")
+    y = {("AL2+6.0", "AL2+6.0", "CL-1.0", "CL-1.0"): 0.1638354096312302, ("AL2+6.0", "AL2+6.0", "CL-1.0", "VA-1.0"): 0.2454455230579172,
+         ("AL2+6.0", "AL2+6.0", "VA-1.0", "VA-1.0"): 0.09192686874708074, ("AL2+6.0", "AL+3.0", "CL-1.0", "CL-1.0"): 0.062299380489212096,
+         ("AL2+6.0", "AL+3.0", "CL-1.0", "VA-1.0"): 0.1924187953440931, ("AL2+6.0", "AL+3.0", "VA-1.0", "VA-1.0"): 0.1445928535410627,
+         ("AL+3.0", "AL+3.0", "CL-1.0", "CL-1.0"): 0.005922426655930919, ("AL+3.0", "AL+3.0", "CL-1.0", "VA-1.0"): 0.036700792349536306,
+         ("AL+3.0", "AL+3.0", "VA-1.0", "VA-1.0"): 0.05685795018393677}
+    check_energy(mod, {**_quadruplet_fractions(mod, y), v.T: 1000.0}, -198116.6795339552, mode="sympy", rtol=0, atol=1e-2)
 
 
 def test_DAT_single_species_SUBL_phase():
