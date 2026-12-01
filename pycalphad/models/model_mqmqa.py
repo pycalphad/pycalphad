@@ -41,8 +41,7 @@ class ModelMQMQA(Model):
     quadruplet approximation developed by Pelton _et al._ [1]_. SUBQ phases use
     the form of Pelton's book [3]_ (entropy exponents, chi and pair zeta), SUBG
     phases the form of [1]. The formulation here largely follows the derivation
-    by Poschmann _et al._ [2]_. Comments cite the equations of [3] as "Pelton 2018
-    Eq. 17.N" and those of [1] as "Pelton 2001 Eq. N".
+    by Poschmann _et al._ [2]_.
 
     Following pycalphad convention, ``ModelMQMQA.G`` defines the energy for one
     "formula unit" of this phase. The MQMQA formulations by Pelton _et al._ and
