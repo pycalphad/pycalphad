@@ -998,8 +998,9 @@ def parse_endmember(toks: TokenParser, num_pure_elements, num_gibbs_coeffs, is_s
 
 
 def parse_endmember_qkto(toks: TokenParser, num_pure_elements: int, num_gibbs_coeffs: int):
-    # add an extra "pure element" to parse the charge
     em = parse_endmember(toks, num_pure_elements, num_gibbs_coeffs)
+    if isinstance(em, EndmemberMagnetic) and (em.curie_temperature or em.magnetic_moment):
+        raise NotImplementedError(f"Magnetic QKTO species are not supported, got {em.species_name}")
     stoichiometric_factor = toks.parse(float)
     chemical_group = toks.parse(int)
     return EndmemberQKTO(em.species_name, em.gibbs_eq_type, em.stoichiometry_pure_elements, em.intervals, stoichiometric_factor, chemical_group)
@@ -1210,6 +1211,9 @@ def parse_phase_cef(toks, phase_name, phase_type, num_pure_elements, num_gibbs_c
                 excess_parameters.extend(parse_excess_magnetic_parameters(toks))
             excess_parameters.extend(parse_excess_parameters(toks, num_excess_coeffs))
     elif sanitized_phase_type in ('QKTO',):
+        if is_magnetic_phase_type and parse_excess_magnetic_parameters(toks):
+            raise NotImplementedError(f"Magnetic excess parameters of QKTO phases are not supported, got some for "
+                                      f"{phase_name}")
         excess_parameters = parse_excess_qkto(toks, num_excess_coeffs)
     return Phase_CEF(phase_name, phase_type, endmembers, subl_ratios, constituent_array, endmember_constituent_idxs, excess_parameters, magnetic_afm_factor=magnetic_afm_factor, magnetic_structure_factor=magnetic_structure_factor)
 
@@ -1242,7 +1246,7 @@ def parse_phase(toks, num_pure_elements, num_gibbs_coeffs, num_excess_coeffs, nu
         phase = parse_phase_real_gas(toks, phase_name, phase_type, num_pure_elements, num_gibbs_coeffs, num_const)
     elif phase_type == 'IDWZ':
         phase = parse_phase_aqueous(toks, phase_name, phase_type, num_pure_elements, num_gibbs_coeffs, num_const)
-    elif phase_type in ('IDMX', 'RKMP', 'RKMPM', 'QKTO', 'SUBL', 'SUBLM', 'PITZ'):
+    elif phase_type in ('IDMX', 'RKMP', 'RKMPM', 'QKTO', 'QKTOM', 'SUBL', 'SUBLM', 'PITZ'):
         # all these phases parse the same
         phase = parse_phase_cef(toks, phase_name, phase_type, num_pure_elements, num_gibbs_coeffs, num_excess_coeffs, num_const)
     else:

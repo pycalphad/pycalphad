@@ -1175,6 +1175,18 @@ def test_DAT_SUBL_constituent_charges_need_an_electron_column(load_database):
     viitala = Database(str(files(pycalphad.tests.databases).joinpath("Viitala.dat")))
     assert next(s for s in viitala.species if s.name == "FE[3+]").charge == 3
 
+@select_database("Equilipy_CaO-Al2O3-SiO2_functions.dat")
+def test_DAT_functions_format_with_QKTOM_and_SUBQ_phases(load_database):
+    """A CaO-Al2O3-SiO2 database in the functions format, with a QKTOM monoxide and a SUBQ slag."""
+    dbf = load_database()
+    mod = Model(dbf, ["CA", "AL", "O"], "MONOXIDE")
+    y = {sf.species.name: sf for sf in mod.site_fractions}
+    assert_allclose(float(mod.GM.subs({v.T: 1800, y["CAO"]: 0.9, y["(AL2O3):2"]: 0.1})), -394501.0833981856, rtol=1e-12)
+    conds = {v.T: 1873.15, v.P: 101325, v.N: 1, v.X("AL"): 0.25, v.X("SI"): 0.125}
+    eq = equilibrium(dbf, ["AL", "SI", "O", "VA"], ["SLAG-LIQ"], conds)
+    assert_allclose(eq.GM.item() * 4, -1539360.4, atol=0.2)  # per mole of AlSi0.5O2.5
+
+
 @pytest.mark.solver
 @select_database("TiO-17Yan.tdb")
 def test_charged_stoichiometric_phases_converge(load_database):
