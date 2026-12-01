@@ -19,7 +19,6 @@ from .grammar import parse_chemical_formula
 # this prevents us from needing to shift the indicies.
 # Exponents are in floating point so that round-trip write/read passes equality checks
 GIBBS_TERMS = (S.Zero, S.One, v.T, v.T*log(v.T), v.T**2.0, v.T**3.0, v.T**(-1.0))
-CP_TERMS = (S.Zero, S.One, v.T, v.T**2.0, v.T**(-2.0))
 EXCESS_TERMS = (S.Zero, S.One, v.T, v.T*log(v.T), v.T**2.0, v.T**3.0, v.T**(-1.0), v.P, v.P**2.0)
 DEFAULT_T_MIN = 0.01  # The same as for TDBs when no minimum temperature is given.
 
@@ -166,20 +165,13 @@ class IntervalG(IntervalBase):
         return energy
 
 
-# TODO: not yet supported
 @dataclass
 class IntervalCP(IntervalBase):
-    # Fixed term heat capacity interval with extended terms
-    H298: float
-    S298: float
-    CP_coefficients: float
-    H_trans: float
-    additional_coeff_pairs: List[AdditionalCoefficientPair]
-    PTVm_terms: List[PTVmTerms]
+    """Interval of a heat capacity description, with its Gibbs energy integrated from 298.15 K"""
+    gibbs: object
 
-    def expr(self, indices, T_min=DEFAULT_T_MIN):
-        """Return an expression for the energy in this temperature interval"""
-        raise NotImplementedError("Heat capacity descriptions of the Gibbs energy are not implemented.")
+    def expr(self, indices):
+        return self.gibbs
 
 
 @dataclass
@@ -898,18 +890,33 @@ def parse_interval_Gibbs(toks: TokenParser, num_gibbs_coeffs, has_additional_ter
     return IntervalG(temperature_max, coefficients, additional_coeff_pairs, PTVm_terms)
 
 
-def parse_interval_heat_capacity(toks: TokenParser, num_gibbs_coeffs, H298, S298, has_H_trans, has_additional_terms, has_PTVm_terms) -> IntervalCP:
-    # 6 coefficients are required
-    assert num_gibbs_coeffs == 6
-    if has_H_trans:
-        H_trans = toks.parse(float)
-    else:
-        H_trans = 0.0  # 0.0 will be added to the first (or only) interval
-    temperature_max = toks.parse(float)
-    CP_coefficients = toks.parseN(4, float)
-    additional_coeff_pairs = parse_additional_terms(toks) if has_additional_terms else []
-    PTVm_terms = parse_PTVm_terms(toks) if has_PTVm_terms else []
-    return IntervalCP(temperature_max, H298, S298, CP_coefficients, H_trans, additional_coeff_pairs, PTVm_terms)
+def _cp_integrals(coefficient, exponent):
+    """Antiderivatives of a heat capacity term c*T**e for the enthalpy and the entropy (e = 99 is a power here too)"""
+    enthalpy = log(v.T) if exponent == -1 else v.T**(exponent + 1) / (exponent + 1)
+    entropy = log(v.T) if exponent == 0 else v.T**exponent / exponent
+    return coefficient * enthalpy, coefficient * entropy
+
+
+def parse_intervals_heat_capacity(toks: TokenParser, num_intervals, has_additional_terms) -> List[IntervalCP]:
+    """H298 and S298, then for each interval T_max, Cp = a + b*T + c*T**2 + d/T**2, the transformation enthalpy at
+    T_max (except in the last interval) and the additional Cp terms"""
+    H_low, S_low = toks.parseN(2, float)
+    T_low, intervals = 298.15, []
+    for i in range(num_intervals):
+        T_max = toks.parse(float)
+        terms = list(zip(toks.parseN(4, float), (0, 1, 2, -2)))
+        H_trans = toks.parse(float) if i < num_intervals - 1 else 0.0
+        if has_additional_terms:
+            terms += [toks.parseN(2, float) for _ in range(toks.parse(int))]
+        integrals = [_cp_integrals(c, e) for c, e in terms if c != 0]
+        H_int, S_int = sum((h for h, _ in integrals), S.Zero), sum((s for _, s in integrals), S.Zero)
+        H = H_low - float(H_int.subs({v.T: T_low})) + H_int
+        entropy = S_low - float(S_int.subs({v.T: T_low})) + S_int
+        intervals.append(IntervalCP(T_max, H - v.T * entropy))
+        H_low = float(H.subs({v.T: T_max})) + H_trans
+        S_low = float(entropy.subs({v.T: T_max})) + H_trans / T_max
+        T_low = T_max
+    return intervals
 
 
 def parse_endmember(toks: TokenParser, num_pure_elements, num_gibbs_coeffs, is_stoichiometric=False):
@@ -936,12 +943,9 @@ def parse_endmember(toks: TokenParser, num_pure_elements, num_gibbs_coeffs, is_s
     if is_gibbs_energy_interval:
         intervals = [parse_interval_Gibbs(toks, num_gibbs_coeffs, has_additional_terms, has_PTVm_terms) for _ in range(num_intervals)]
     elif is_heat_capacity_interval:
-        H298 = toks.parse(float)
-        S298 = toks.parse(float)
-        # parse the first without H_trans, then parse the rest
-        intervals = [parse_interval_heat_capacity(toks, num_gibbs_coeffs, H298, S298, False, has_additional_terms, has_PTVm_terms)]
-        for _ in range(num_intervals - 1):
-            intervals.append(parse_interval_heat_capacity(toks, num_gibbs_coeffs, H298, S298, True, has_additional_terms, has_PTVm_terms))
+        if has_PTVm_terms:
+            raise NotImplementedError("P-T molar volume terms are not supported")
+        intervals = parse_intervals_heat_capacity(toks, num_intervals, has_additional_terms)
     else:
         raise ValueError(f"Unknown thermodynamic data option type {gibbs_eq_type}. A number in [1, 24].")
     # magnetic terms

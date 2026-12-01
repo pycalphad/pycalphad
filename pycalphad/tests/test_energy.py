@@ -985,6 +985,26 @@ def test_DAT_magnetic_stoichiometric_phase():
         check_energy(mod, {v.T: T, mod.site_fractions[0]: 1}, GM, rtol=0, atol=1e-2)
 
 
+def test_DAT_heat_capacity_description():
+    """A heat capacity (H298, S298, Cp) record with a transformation, here the melting of Si at 1685 K."""
+    text = """ Si
+    1    1    0    1
+ Si
+    28.0860
+   6   1   2   3   4   5   6
+   1   1
+ Si
+  7 2   1.0
+ 0.00000000      18.819600
+  1685.0000      22.823720     0.38576480E-02 0.00000000     -353966.40
+  50208.000
+  3492.0000      27.196000     0.00000000     0.00000000     0.00000000
+"""
+    mod = Model(Database.from_string(text, fmt="dat"), ["SI"], "SI")
+    for T, GM in ((1000, -30390.48480857969), (2000, -97700.08469347254)):
+        check_energy(mod, {v.T: T, mod.site_fractions[0]: 1}, GM, rtol=1e-12)
+
+
 @select_database("Equilipy_CaO-Al2O3-SiO2.dat")
 def test_DAT_QKTO_species_with_a_colon_in_its_name(load_database):
     """A QKTO species whose name has a colon, (AL2O3):2, is one constituent with its own Gibbs energy."""
