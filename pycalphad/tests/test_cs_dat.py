@@ -1,10 +1,11 @@
 from importlib.resources import files
 import re
 
+import numpy as np
 import pytest
 
 import pycalphad.tests.databases
-from pycalphad import Database
+from pycalphad import Database, Model, variables as v
 from pycalphad.io.cs_dat import TokenParser, TokenParserError, parse_header
 
 
@@ -82,6 +83,50 @@ def test_text_after_the_status_column_of_a_species_name_is_ignored():
     text = _dat_text("Shishin_Fe-Sb-O-S_slag.dat")
     edited = text.replace("\n FeO\n", "\n FeO                       0.500000    0.418400E+07\n")
     assert Database.from_string(edited, fmt="dat") == Database.from_string(text, fmt="dat")
+
+
+def test_species_labelled_like_an_element_is_named_after_its_formula():
+    """Carbon monoxide labelled CO is not cobalt (gh-425)."""
+    dat = """\
+ System Co-O-C
+    3    1  2  0
+ Co                       O                        C
+    58.93319500              15.99940000              12.01070000
+   6   1   2   3   4   5   6
+   6   1   2   3   4   5   6
+ gas_ideal
+ IDMX
+ CO
+   4  3    0.0    1.0    1.0
+  1700.0000     -203680.54      609.35468     -90.753584     0.31175713E-02
+ 0.00000000      770627.67
+ 2  32063.316      99.00 -10357.020       0.50
+  6000.0000     -224220.54      142.21490     -44.086320     0.00000000
+ 0.00000000      5816543.2
+ 2  20893.908      99.00 -2749.1074       0.50
+  6001.0000     -133600.03      72.371771     -38.372791     0.00000000
+ 0.00000000     0.00000000
+ 1 0.00000000       0.00
+ Co
+   4  1    1.0    0.0    0.0
+  6000.0000      421421.87     -3.5737662     -26.233680     0.00000000
+ 0.00000000     0.00000000
+ 1 0.00000000       0.00
+"""
+    dbf = Database.from_string(dat, fmt="dat")
+    constituents = {s.name: s.constituents for s in dbf.phases["GAS_IDEAL"].constituents[0]}
+    assert constituents == {"C1O1": {"C": 1.0, "O": 1.0}, "CO": {"CO": 1.0}}
+
+
+def test_species_labels_are_only_names():
+    """Swapping the labels of the Pd and Ru species, so that each names the other element, keeps the energies (gh-425)."""
+    swap = {"Pd": "Ru", "Ru": "Pd"}
+    text = re.sub(r"^ (Pd|Ru)$", lambda m: " " + swap[m[1]], _dat_text("Kaye_Pd-Ru-Tc-Mo.dat"), flags=re.MULTILINE)
+    dbf = Database.from_string(text, fmt="dat")
+    mod = Model(dbf, ["PD", "RU", "TC", "MO"], "LIQN")
+    fractions = {"MO": 0.025, "TC": 0.5, "RU": 0.4, "PD": 0.075}
+    point = {v.Y("LIQN", 0, s): fractions[next(iter(s.constituents))] for s in dbf.phases["LIQN"].constituents[0]}
+    assert np.isclose(float(mod.GM.subs({**point, v.T: 2500.0})), -1.85308E+05, rtol=1e-5)  # Thermochimica energy
 
 
 def test_dummy_and_dormant_phases_are_left_out():

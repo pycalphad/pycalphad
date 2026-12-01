@@ -36,6 +36,17 @@ def _parse_species_postfix_charge(formula, charged) -> v.Species:
     constituents = dict(parse_chemical_formula(formula)[0])
     return v.Species(name, constituents=constituents, charge=charge)
 
+def _add_species(dbf: Database, species: v.Species) -> v.Species:
+    """Add a species to the Database and return it. Names in DAT files are only labels, so a species whose name is
+    taken by another species, e.g. carbon monoxide CO by cobalt Co (gh-425), is named after its formula, C1O1."""
+    formula = "".join(f"{el}{n:g}" for el, n in sorted(species.constituents.items()))
+    for name in (species.name, formula):
+        candidate = v.Species(name, constituents=species.constituents, charge=species.charge)
+        if not any(sp.name == name and sp != candidate for sp in dbf.species):
+            dbf.species.add(candidate)
+            return candidate
+    raise ValueError(f"Species {species.name} and {formula} already exist in the database with other constituents than {species.constituents}")
+
 class TokenParserError(Exception):
     """Exception raised when the TokenParser hits a parsing error."""
     pass
@@ -205,10 +216,6 @@ class Endmember():
 
     def constituents(self, pure_elements: List[str]) -> Dict[str, float]:
         return {el: amnt for el, amnt in zip(pure_elements, self.stoichiometry_pure_elements) if amnt != 0.0}
-
-    def constituent_array(self) -> List[List[str]]:
-        """Constituent array of this endmember in a phase with one sublattice, where the whole name, e.g. (AL2O3):2, is the species"""
-        return [[self.species_name]]
 
     def species(self, pure_elements) -> v.Species:
         return v.Species(self.species_name, constituents=self.constituents(pure_elements))
@@ -472,59 +479,36 @@ class Phase_CEF(PhaseBase):
         if any(isinstance(xs, (ExcessQKTO)) for xs in self.excess_parameters) and any(isinstance(xs, (ExcessRKM)) for xs in self.excess_parameters):
             raise ValueError("ExcessQKTO and ExcessRKM parameters found, but they cannot co-exist.")
 
-        # Try adding model hints for chemical groups from endmembers
-        chemical_groups = {}
-        for endmember in self.endmembers:
-            if hasattr(endmember, "chemical_group"):
-                species = endmember.species(pure_elements)
-                if species in chemical_groups:
-                    raise ValueError(f"Species {species} is already present in the chemical groups dictionary for phase {self.phase_name}  with endmembers {self.endmembers}.")
-                else:
-                    chemical_groups[species] = endmember.chemical_group
-        if len(chemical_groups.keys()) > 0:
-            model_hints["chemical_groups"] = chemical_groups
-
-        dbf.add_phase(self.phase_name, model_hints=model_hints, sublattices=self.subl_ratios)
-        dbf.add_structure_entry(self.phase_name, self.phase_name)
-
-        # This does two things:
-        # 1. set the self.constituent_array
-        # 2. add species to the database
+        # Species come first: dbf.add_parameter maps the names in constituent arrays to the Species of dbf
         if self.constituent_array is None:
-            # Before we add parameters, we need to first add all the species to dbf,
-            # since dbf.add_parameter takes a constituent array of string species
-            # names which are mapped to Species objects
-            for endmember in self.endmembers:
-                sp = endmember.species(pure_elements)
-                if any(sp.name == esp.name and sp != esp for esp in dbf.species):
-                    # names match some already  but constituents do not
-                    raise ValueError(f"A Species named {sp.name} (defined for phase {self.phase_name}) already exists in the database's species ({dbf.species}), but the constituents do not match.")
-                dbf.species.add(sp)
-            # These phases have one sublattice with one constituent per endmember. The order matters: excess
-            # parameters refer to the constituents by their index.
-            self.constituent_array = [[endmember.species_name for endmember in self.endmembers]]
+            # One sublattice with one constituent per endmember, in order: excess parameters refer to them by index
+            species = [_add_species(dbf, endmember.species(pure_elements)) for endmember in self.endmembers]
+            constituent_array = [[sp.name for sp in species]]
+            endmember_constituent_idxs = [[i] for i in range(1, len(species) + 1)]
+            # Model hints for the chemical groups of QKTO endmembers
+            chemical_groups = {}
+            for endmember, sp in zip(self.endmembers, species):
+                if hasattr(endmember, "chemical_group"):
+                    if sp in chemical_groups:
+                        raise ValueError(f"Species {sp} is already present in the chemical groups dictionary for phase {self.phase_name}  with endmembers {self.endmembers}.")
+                    chemical_groups[sp] = endmember.chemical_group
+            if chemical_groups:
+                model_hints["chemical_groups"] = chemical_groups
         else:
-            # add the species to the database
             charged = any('E(' in el for el in pure_elements)
             for subl in self.constituent_array:
                 for const in subl:
                     dbf.species.add(_parse_species_postfix_charge(const, charged))
-        dbf.add_phase_constituents(self.phase_name, self.constituent_array)
+            constituent_array, endmember_constituent_idxs = self.constituent_array, self.endmember_constituent_idxs
 
-        # Now that all the species are in the database, we are free to add the parameters
-        if self.endmember_constituent_idxs is None:
-            # we have to guess at the constituent array
-            for endmember in self.endmembers:
-                endmember.insert(dbf, self.phase_name, endmember.constituent_array(), gibbs_coefficient_idxs)
-        else:
-            # we know the constituent array from the indices and we don't have
-            # to guess
-            for endmember, const_idxs in zip(self.endmembers, self.endmember_constituent_idxs):
-                em_const_array = [[self.constituent_array[i][sp_idx - 1]] for i, sp_idx in enumerate(const_idxs)]
-                endmember.insert(dbf, self.phase_name, em_const_array, gibbs_coefficient_idxs)
-
+        dbf.add_phase(self.phase_name, model_hints=model_hints, sublattices=self.subl_ratios)
+        dbf.add_structure_entry(self.phase_name, self.phase_name)
+        dbf.add_phase_constituents(self.phase_name, constituent_array)
+        for endmember, const_idxs in zip(self.endmembers, endmember_constituent_idxs):
+            em_const_array = [[constituent_array[i][sp_idx - 1]] for i, sp_idx in enumerate(const_idxs)]
+            endmember.insert(dbf, self.phase_name, em_const_array, gibbs_coefficient_idxs)
         for excess_param in self.excess_parameters:
-            excess_param.insert(dbf, self.phase_name, self.constituent_array, excess_coefficient_idxs)
+            excess_param.insert(dbf, self.phase_name, constituent_array, excess_coefficient_idxs)
 
 
 def rename_element_charge(element, charge):
