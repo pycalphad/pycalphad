@@ -76,6 +76,7 @@ class ModelMQMQA(Model):
 
     def __init__(self, dbe, comps, phase_name, parameters=None):
         self._dbe = dbe
+        self._coordinations = {}  # Z of the four ions of each quadruplet, looked up or computed once
         self._reference_model = None
         self.components = set()
         self.constituents = []
@@ -410,18 +411,17 @@ class ModelMQMQA(Model):
         # the values) _must_ obey this canonical sorted order.
         A, B = sorted((A, B))
         X, Y = sorted((X, Y))
-        Zs = dbe._parameters.search(
-            (where("phase_name") == self.phase_name) & \
-            (where("parameter_type") == "MQMZ") & \
-            (where("constituent_array").test(lambda x: x == ((A, B), (X, Y))))
-        )
-        if len(Zs) == 0:
-            return self._calc_Z(dbe, species, A, B, X, Y)
-        elif len(Zs) == 1:
-            sp_idx = [A, B, X, Y].index(species)
-            return Zs[0]["coordinations"][sp_idx]
-        else:
-            raise ValueError(f"Expected exactly one Z for {species} of {((A, B), (X, Y))}, got {len(Zs)}")
+        if (A, B, X, Y) not in self._coordinations:
+            Zs = dbe._parameters.search(
+                (where("phase_name") == self.phase_name) & \
+                (where("parameter_type") == "MQMZ") & \
+                (where("constituent_array").test(lambda x: x == ((A, B), (X, Y))))
+            )
+            if len(Zs) > 1:
+                raise ValueError(f"Expected exactly one Z for {((A, B), (X, Y))}, got {len(Zs)}")
+            self._coordinations[A, B, X, Y] = (Zs[0]["coordinations"] if Zs else
+                                                [self._calc_Z(dbe, s, A, B, X, Y) for s in (A, B, X, Y)])
+        return self._coordinations[A, B, X, Y][[A, B, X, Y].index(species)]
 
     def get_internal_constraints(self):
         constraints = []
