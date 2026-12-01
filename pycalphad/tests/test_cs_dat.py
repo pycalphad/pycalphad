@@ -1,5 +1,11 @@
+from importlib.resources import files
+import re
+
+import numpy as np
 import pytest
 
+import pycalphad.tests.databases
+from pycalphad import Database, Model, variables as v
 from pycalphad.io.cs_dat import TokenParser, TokenParserError, parse_header
 
 
@@ -34,3 +40,114 @@ def test_parse_header_extras_do_not_hide_later_malformed_line():
     assert toks.parse(str) == "title"
     with pytest.raises(TokenParserError, match="not-a-mass"):
         parse_header(toks)
+
+
+def _dat_text(name):
+    return files(pycalphad.tests.databases).joinpath(name).read_text()
+
+
+def _mqmqa_constituents(dbf, phase):
+    return {s.name: dict(s.constituents) for sublattice in dbf.phases[phase].constituents for s in sublattice}
+
+
+@pytest.mark.parametrize("database, phase, expected", [
+    ("Shishin_Fe-Sb-O-S_slag.dat", "SLAG-LIQ", {"FE2++2.0": {"FE": 1.0}, "FE3++3.0": {"FE": 1.0}, "SB3++3.0": {"SB": 1.0}}),
+    ("ClAlNa.dat", "MSSOLN", {"AL+3.0": {"AL": 1.0}, "AL2+6.0": {"AL": 2.0}, "VA-1.0": {"VA": 1.0}}),
+    ("FeTiVO.dat", "SLAGBSOLN", {"FE[2+]+2.0": {"FE": 1.0}, "TI[4+]+4.0": {"TI": 1.0}, "V2O3+4.0": {"V": 2.0, "O": 3.0}}),
+])
+def test_mqmqa_constituent_compositions_come_from_pair_records(database, phase, expected):
+    """MQMQA constituents take their elements from the pair records, not their labels."""
+    constituents = _mqmqa_constituents(Database.from_string(_dat_text(database), fmt="dat"), phase)
+    for name, composition in expected.items():
+        assert constituents[name] == composition
+
+
+def test_mqmqa_constituent_labelled_with_other_elements_than_its_pair_records():
+    """A constituent labelled K whose pair record is LiF is the Li constituent."""
+    text = _dat_text("Ocadiz-Flores.dat").replace(" Li                       Ni\n", " K                        Ni\n")
+    with pytest.warns(UserWarning, match="Constituent K of phase LIQUID is named LI"):
+        dbf = Database.from_string(text, fmt="dat")
+    assert _mqmqa_constituents(dbf, "LIQUID")["LI+1.0"] == {"LI": 1.0}
+
+
+def test_mqmqa_inconsistent_pair_records_raise():
+    """Pair records that disagree on the constituents raise."""
+    record = " NaCl                         0.00    0.00\n   4  2           1.0    0.0    1.0\n"
+    text = _dat_text("ClAlNa.dat").replace(record, record.replace("1.0    0.0    1.0", "2.0    0.0    1.0"))
+    with pytest.raises(ValueError, match="disagree on the CL content"):
+        Database.from_string(text, fmt="dat")
+
+
+def test_subl_charges_written_sign_first():
+    """SUBL constituent charges may be written sign first, as in FE[+3] and ZN[+2]."""
+    text = _dat_text("Viitala.dat").replace("[3+]", "[+3]").replace("[2+]", "[+2]")
+    species = {sp.name: sp for sp in Database.from_string(text, fmt="dat").species}
+    assert species["FE[+3]"] == v.Species("FE[+3]", {"FE": 1}, charge=3)
+    assert species["ZN[+2]"] == v.Species("ZN[+2]", {"ZN": 1}, charge=2)
+
+
+def test_subi_neutral_species_repeat_one_gibbs_energy():
+    """The species of a SUBI neutral, one per cation, must repeat its Gibbs energy times the cation charge."""
+    text = _dat_text("Al-Fe-O_Lindwall2015.dat").replace("-1607850.80", "-1597850.80")
+    with pytest.raises(NotImplementedError, match="ALO1.5"):
+        Database.from_string(text, fmt="dat")
+
+
+def test_text_after_the_status_column_of_a_species_name_is_ignored():
+    """Numbers or text after the status column of a species name record are ignored."""
+    text = _dat_text("Shishin_Fe-Sb-O-S_slag.dat")
+    edited = text.replace("\n FeO\n", "\n FeO                       0.500000    0.418400E+07\n")
+    assert Database.from_string(edited, fmt="dat") == Database.from_string(text, fmt="dat")
+
+
+def test_species_labelled_like_an_element_is_named_after_its_formula():
+    """Carbon monoxide labelled CO is not cobalt (gh-425)."""
+    dat = """\
+ System Co-O-C
+    3    1  2  0
+ Co                       O                        C
+    58.93319500              15.99940000              12.01070000
+   6   1   2   3   4   5   6
+   6   1   2   3   4   5   6
+ gas_ideal
+ IDMX
+ CO
+   4  3    0.0    1.0    1.0
+  1700.0000     -203680.54      609.35468     -90.753584     0.31175713E-02
+ 0.00000000      770627.67
+ 2  32063.316      99.00 -10357.020       0.50
+  6000.0000     -224220.54      142.21490     -44.086320     0.00000000
+ 0.00000000      5816543.2
+ 2  20893.908      99.00 -2749.1074       0.50
+  6001.0000     -133600.03      72.371771     -38.372791     0.00000000
+ 0.00000000     0.00000000
+ 1 0.00000000       0.00
+ Co
+   4  1    1.0    0.0    0.0
+  6000.0000      421421.87     -3.5737662     -26.233680     0.00000000
+ 0.00000000     0.00000000
+ 1 0.00000000       0.00
+"""
+    dbf = Database.from_string(dat, fmt="dat")
+    constituents = {s.name: s.constituents for s in dbf.phases["GAS_IDEAL"].constituents[0]}
+    assert constituents == {"C1O1": {"C": 1.0, "O": 1.0}, "CO": {"CO": 1.0}}
+
+
+def test_species_labels_are_only_names():
+    """Swapping the labels of the Pd and Ru species, so that each names the other element, keeps the energies (gh-425)."""
+    swap = {"Pd": "Ru", "Ru": "Pd"}
+    text = re.sub(r"^ (Pd|Ru)$", lambda m: " " + swap[m[1]], _dat_text("Kaye_Pd-Ru-Tc-Mo.dat"), flags=re.MULTILINE)
+    dbf = Database.from_string(text, fmt="dat")
+    mod = Model(dbf, ["PD", "RU", "TC", "MO"], "LIQN")
+    fractions = {"MO": 0.025, "TC": 0.5, "RU": 0.4, "PD": 0.075}
+    point = {v.Y("LIQN", 0, s): fractions[next(iter(s.constituents))] for s in dbf.phases["LIQN"].constituents[0]}
+    assert np.isclose(float(mod.GM.subs({**point, v.T: 2500.0})), -1.85308E+05, rtol=1e-5)  # Thermochimica energy
+
+
+def test_dummy_and_dormant_phases_are_left_out():
+    """A "#" (dummy) or "!" (dormant) in the status column after a stoichiometric phase's name leaves the phase out."""
+    text = _dat_text("Shishin_Fe-Sb-O-S_slag.dat")
+    assert set(Database.from_string(text, fmt="dat").phases) == {"SLAG-LIQ"}
+    assert set(Database.from_string(text.replace("#\n", "!\n"), fmt="dat").phases) == {"SLAG-LIQ"}
+    attached = Database.from_string(re.sub(r"[ \t]+#$", "#", text, flags=re.MULTILINE), fmt="dat")
+    assert {"SLAG-LIQ", "FEO#", "S#"} <= set(attached.phases)
