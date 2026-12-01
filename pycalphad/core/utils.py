@@ -320,13 +320,14 @@ def filter_phases(dbf, comps, candidate_phases=None):
     else:
         candidate_phases = set(candidate_phases).intersection(dbf.phases.keys())
     species = unpack_species(dbf, comps)
-    disordered_phases = [dbf.phases[phase].model_hints.get('disordered_phase') for phase in candidate_phases]
     phases = [phase for phase in candidate_phases if
                 all_sublattices_active(species, dbf.phases[phase]) and
                 has_any_nonvacant_constituents(species, dbf.phases[phase]) and
-                can_charge_balance(species, dbf.phases[phase]) and
-                (phase not in disordered_phases or (phase in disordered_phases and
-                dbf.phases[phase].model_hints.get('ordered_phase') not in candidate_phases))]
+                can_charge_balance(species, dbf.phases[phase])]
+    # An ordered phase that can form also describes its disordered phase
+    disordered_phases = [dbf.phases[phase].model_hints.get('disordered_phase') for phase in phases]
+    phases = [phase for phase in phases if phase not in disordered_phases or
+              dbf.phases[phase].model_hints.get('ordered_phase') not in phases]
     # for all ordered phases, get components of ordered and disordered phase
     ordered_disordered_phases = [(dbf.phases[phase].model_hints.get('ordered_phase'), dbf.phases[phase].model_hints.get('disordered_phase'))
                                  for phase in candidate_phases if 'ordered_phase' in dbf.phases[phase].model_hints]
