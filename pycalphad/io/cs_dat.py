@@ -43,6 +43,7 @@ class TokenParserError(Exception):
 
 class TokenParser():
     def __init__(self, string):
+        self.name_width = 25  # 28 in files whose title has L in column 78
         self._line_number = 1  # user facing, so make it one-indexed
         self._lines_deque = deque(string.split("\n"))
         self._current_line = self._lines_deque.popleft()
@@ -87,6 +88,12 @@ class TokenParser():
 
     def _discard_remaining_tokens(self):
         self._tokens_deque.clear()
+
+    def parse_name(self):
+        """Name and status flag of a species record, which are fixed columns; the rest of the line is ignored."""
+        self.parse(str)  # moves to the record's line
+        self._discard_remaining_tokens()
+        return self._current_line[:self.name_width].strip(), self._current_line[self.name_width:self.name_width + 1]
 
 
 @dataclass
@@ -906,17 +913,12 @@ def parse_interval_heat_capacity(toks: TokenParser, num_gibbs_coeffs, H298, S298
 
 
 def parse_endmember(toks: TokenParser, num_pure_elements, num_gibbs_coeffs, is_stoichiometric=False):
-    species_name = toks.parse(str)
-    # The rest of the name record is "#" for a dummy species, or two numbers that are usually zero
-    rest = list(toks._tokens_deque)
-    toks._discard_remaining_tokens()
-    dummy = "#" in rest
+    species_name, flag = toks.parse_name()
+    # "#" marks a dummy (eliminated) species and "!" a dormant one, neither of which takes part in equilibria
+    dummy = flag in ("#", "!")
     if dummy and not is_stoichiometric:
-        raise NotImplementedError(f"Dummy solution species (marked #) are not supported, got {species_name}.")
-    numbers = [float(t) for t in rest if t != "#"]
-    if any(numbers):
-        warnings.warn(f"Ignoring the numbers {numbers} after species {species_name}, which pycalphad does not support. "
-                      "The energies of this species may differ from those intended by the database.")
+        raise NotImplementedError(f"Eliminated or dormant solution species (marked {flag}) are not supported, "
+                                  f"got {species_name}.")
     gibbs_eq_type = toks.parse(int)
     # Determine how to parse the type of thermodynamic option
     has_magnetic = gibbs_eq_type > 12
@@ -1217,6 +1219,8 @@ def parse_stoich_phase(toks, num_pure_elements, num_gibbs_coeffs):
 
 def parse_cs_dat(instring):
     toks = tokenize(instring, startline=1)
+    if instring.partition("\n")[0][77:78] in ("L", "l"):
+        toks.name_width = 28
     header = parse_header(toks)
     num_pure_elements = len(header.pure_elements)
     num_gibbs_coeffs = len(header.gibbs_coefficient_idxs)
