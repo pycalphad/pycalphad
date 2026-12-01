@@ -24,7 +24,7 @@ DEFAULT_T_MIN = 0.01  # The same as for TDBs when no minimum temperature is give
 
 def _parse_species_postfix_charge(formula, charged) -> v.Species:
     name = formula
-    # handle postfix charge: FE[2+] CU[+] CL[-] O[2-] AL[+3], which counts only in files with an electron column
+    # handle postfix charge: FE[2+] CU[+] CL[-] O[2-] AL[+3]
     match = re.search(r'\[([0-9]*[-+]|[-+][0-9]*)\]', formula)
     if match is not None:
         # remove the charge from the formula
