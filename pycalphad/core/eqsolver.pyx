@@ -4,6 +4,8 @@ import numpy as np
 cimport numpy as np
 cimport cython
 from pycalphad.core.solver import Solver
+from pycalphad.core.hyperplane import hyperplane
+from pycalphad.core.lower_convex_hull import condition_rows
 from pycalphad.core.composition_set cimport CompositionSet
 from pycalphad.core.minimizer import CompsetState, refine
 from pycalphad.core.phase_rec cimport PhaseRecord
@@ -15,24 +17,26 @@ cdef double MIN_COMPOSITION = Conditions.minimum_composition
 
 @cython.boundscheck(False)
 cdef int best_distinct_point(double[::1] driving_forces, double[:, ::1] site_fractions, int start, int stop, int num_dof,
-                             list chosen) noexcept:
+                             list taken) noexcept:
     """
-    Index of the grid point in [start, stop) with the largest driving force that differs from every chosen grid point
-    by at least half in some site fraction, or -1. Points that close mostly lead to the same minimum.
+    Index of the grid point in [start, stop) with the largest driving force that differs from each of the site
+    fraction arrays in `taken` by at least half in some site fraction, or -1. Points that close mostly lead to the
+    same minimum.
     """
     cdef double MIN_SITE_FRACTION_DISTANCE = 0.5
-    cdef int idx, other, k
+    cdef int idx, k
     cdef int best = -1
     cdef double distance
+    cdef double[::1] other
     cdef bint distinct
     for idx in range(start, stop):
         if best >= 0 and not (driving_forces[idx] > driving_forces[best]):
             continue
         distinct = True
-        for other in chosen:
+        for other in taken:
             distance = 0
             for k in range(num_dof):
-                distance = max(distance, abs(site_fractions[idx, k] - site_fractions[other, k]))
+                distance = max(distance, abs(site_fractions[idx, k] - other[k]))
             if distance < MIN_SITE_FRACTION_DISTANCE:
                 distinct = False
                 break
@@ -67,37 +71,67 @@ def add_candidates(list composition_sets, object phase_records, object grid, obj
     Add to composition_sets, with zero amount, the configurations found below the hyperplane of the chemical potentials.
 
     A grid point only shows a phase near its minimum where the grid happens to be dense, so the grid points of every
-    phase with the largest driving forces are minimized at the chemical potentials (refine). Any composition set with a
-    driving force left after that proves that composition_sets is not the equilibrium. Returns whether one was found.
+    phase with the largest driving forces are minimized at the chemical potentials (refine), until two of them have
+    led to minima that composition_sets does not have. Any composition set with a driving force left after that proves
+    that composition_sets is not the equilibrium. Returns whether one was found.
     """
-    cdef int NUM_STARTS = 2
+    cdef int NUM_MINIMA = 2
+    cdef int MAX_STARTS = 4
     cdef double[:, ::1] current_grid_Y = grid.Y[*current_idx, ...]
     cdef double[::1] driving_forces = np.dot(grid.X[*current_idx, ...], chemical_potentials) - grid.GM[*current_idx, ...]
     cdef CompositionSet compset
     cdef PhaseRecord phase_record
     cdef int idx, num_dof
     cdef double driving_force
-    cdef list chosen, found
+    cdef list starts, minima
     cdef bint added = False
     for phase_name in sorted(phase_records.keys()):
         phase_indices = grid.attrs['phase_indices'].get(phase_name, slice(0, 0))
         phase_record = phase_records[phase_name]
         num_dof = phase_record.phase_dof
-        chosen, found = [], []
-        while len(chosen) < NUM_STARTS:
-            idx = best_distinct_point(driving_forces, current_grid_Y, phase_indices.start, phase_indices.stop, num_dof, chosen)
+        starts, minima = [], []
+        while len(starts) < MAX_STARTS and len(minima) < NUM_MINIMA:
+            idx = best_distinct_point(driving_forces, current_grid_Y, phase_indices.start, phase_indices.stop, num_dof, starts)
             if idx < 0:
                 break
-            chosen.append(idx)
+            starts.append(current_grid_Y[idx, :num_dof])
             compset = new_composition_set(phase_record, current_grid_Y[idx, :num_dof], 0.0, state_variables, conditions, work)
             driving_force = refine(compset, chemical_potentials, work[phase_name])
-            if driving_force > MIN_DRIVING_FORCE and not any(same_configuration(compset, other) for other in composition_sets + found):
-                found.append(compset)
+            if any(same_configuration(compset, other) for other in composition_sets + minima):
+                continue
+            minima.append(compset)
+            if driving_force > MIN_DRIVING_FORCE:
+                composition_sets.append(compset)
+                added = True
                 if verbose:
                     print('Adding metastable ' + repr(compset) + ' Driving force: ' + str(driving_force))
-        composition_sets.extend(found)
-        added = added or len(found) > 0
     return added
+
+
+def lower_hull(list composition_sets, object conditions, object phase_record_factory):
+    """
+    Give the composition sets the amounts they have on their lower convex hull under the conditions and keep those on
+    it, like the starting point from the grid whose refined points they are. The solver then only has to take them
+    to equilibrium with each other. Returns False, with nothing changed, if no hull of theirs meets the conditions.
+    """
+    cdef int num_comps = len(phase_record_factory.nonvacant_elements)
+    cdef double FICTITIOUS_ENERGY = 1e10
+    chemical_potentials = np.zeros(num_comps)
+    coefficients, rhs, fixed_chempot_indices = condition_rows(conditions, phase_record_factory.nonvacant_elements,
+                                                              phase_record_factory.molar_masses, chemical_potentials)
+    # Like the grid, the points start with a fictitious one of each pure component, which are the first simplex
+    compositions = np.concatenate([np.eye(num_comps), [np.asarray(compset.X) for compset in composition_sets]])
+    energies = np.concatenate([np.full(num_comps, FICTITIOUS_ENERGY), [compset.energy for compset in composition_sets]])
+    fractions = np.zeros(num_comps + 1)
+    simplex = np.zeros(num_comps + 1, dtype=np.int32)
+    hyperplane(compositions, energies, chemical_potentials, fixed_chempot_indices, coefficients, rhs, fractions, simplex)
+    simplex = simplex[:num_comps - len(fixed_chempot_indices)] - num_comps
+    if np.any(simplex < 0) or not np.all(np.isfinite(fractions)):
+        return False
+    for idx, compset in enumerate(composition_sets):
+        compset.NP = max(fractions[:len(simplex)][simplex == idx].sum(), 0.0)
+    composition_sets[:] = [composition_sets[idx] for idx in sorted(set(simplex.tolist()))]
+    return True
 
 
 def _solve_eq_at_conditions(properties, phase_records, grid, conds_keys, state_variables, verbose, solver=None):
@@ -205,11 +239,15 @@ def _solve_eq_at_conditions(properties, phase_records, grid, conds_keys, state_v
         iterations = 0
         changed_phases = len(composition_sets) > 0
         while changed_phases and (iterations < 20) and (not iter_solver.ignore_convergence):
+            if len(str_state_variables) == len(state_variables):
+                lower_hull(composition_sets, cur_conds, phase_records)
             result = iter_solver.solve(composition_sets, cur_conds)
             chemical_potentials[:] = result.chemical_potentials
-            changed_phases = result.converged and add_candidates(composition_sets, phase_records, grid, curr_idx,
-                                                                 chemical_potentials, state_variable_values, cur_conds,
-                                                                 work, verbose)
+            # Composition sets that cannot reach an equilibrium are missing one as well: any configuration below
+            # their hyperplane, such as it is, gives the next solve more to work with
+            changed_phases = np.all(np.isfinite(chemical_potentials)) and add_candidates(
+                composition_sets, phase_records, grid, curr_idx, chemical_potentials, state_variable_values, cur_conds,
+                work, verbose)
             iterations += 1
         # A composition set with a driving force left means the last solve is not the equilibrium
         converged = iter_solver.ignore_convergence or (len(composition_sets) > 0 and result.converged and not changed_phases)

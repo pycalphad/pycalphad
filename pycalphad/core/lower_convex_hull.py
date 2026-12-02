@@ -9,6 +9,64 @@ from pycalphad.variables import ChemicalPotential, MassFraction, MoleFraction, I
 import numpy as np
 
 
+def condition_rows(conds, components, molar_masses, chemical_potentials):
+    """
+    The conditions on the composition at one point (property: value) as hyperplane() takes them: coefficients and
+    right-hand sides of the prescribed linear combinations of mole fractions, and the indices of the components with
+    a prescribed chemical potential, which is written to chemical_potentials.
+    """
+    num_comps = len(components)
+    coefs, rhs_values, fixed_chempot_indices = [], [], []
+    for cond_key, rhs in Conditions.without_absent_components(conds, components).items():
+        if isinstance(cond_key, (IndependentPotential, SiteFraction)) or getattr(cond_key, 'phase_name', None) is not None:
+            # State variables and phase-local conditions are in the construction of the grid
+            continue
+        elif isinstance(cond_key, ChemicalPotential):
+            component_idx = components.index(str(cond_key.species))
+            fixed_chempot_indices.append(component_idx)
+            chemical_potentials[component_idx] = rhs
+        elif isinstance(cond_key, MassFraction):
+            # wA = k -> (1-k)*MWA*xA - k*MWB*xB - k*MWC*xC = 0
+            coef_vector = np.full(num_comps, -float(rhs))
+            coef_vector[components.index(str(cond_key.species))] += 1
+            coefs.append(coef_vector * np.asarray(molar_masses))
+            rhs_values.append(0.)
+        elif isinstance(cond_key, MoleFraction):
+            coef_vector = np.zeros(num_comps)
+            coef_vector[components.index(str(cond_key.species))] = 1
+            coefs.append(coef_vector)
+            rhs_values.append(rhs)
+        elif isinstance(cond_key, SystemMolesType):
+            coefs.append(np.ones(num_comps))
+            rhs_values.append(rhs)
+        elif isinstance(cond_key, LinearCombination):
+            coef_vector = np.zeros(num_comps)
+            if cond_key.denominator == 1:
+                for symbol_idx, symbol in enumerate(cond_key.symbols):
+                    if symbol != 1:
+                        coef_vector[components.index(str(symbol.species))] = cond_key.coefs[symbol_idx]
+                    else:
+                        rhs_values.append(rhs-cond_key.coefs[symbol_idx])
+            else:
+                # This is a molar ratio
+                denominator_idx = cond_key.symbols.index(cond_key.denominator)
+                for symbol_idx, symbol in enumerate(cond_key.symbols):
+                    if symbol_idx == denominator_idx:
+                        coef_vector[components.index(str(symbol.species))] = cond_key.coefs[symbol_idx] - rhs
+                    elif symbol != 1:
+                        coef_vector[components.index(str(symbol.species))] = cond_key.coefs[symbol_idx]
+                    else:
+                        if cond_key.coefs[symbol_idx] != 0:
+                            # Constant term for molar ratio should be zero
+                            raise ValueError(f'Unsupported condition {cond_key}')
+                        rhs_values.append(-cond_key.coefs[symbol_idx])
+            coefs.append(coef_vector)
+        else:
+            raise ValueError(f'Unsupported condition {cond_key}')
+    return (np.array(coefs, dtype=np.float64).reshape(-1, num_comps), np.array(rhs_values, dtype=np.float64),
+            np.array(fixed_chempot_indices, dtype=np.uintp))
+
+
 def lower_convex_hull(global_grid, state_variables, conds_keys, phase_record_factory, result_array):
     """
     Find the simplices on the lower convex hull satisfying the specified
@@ -81,78 +139,10 @@ def lower_convex_hull(global_grid, state_variables, conds_keys, phase_record_fac
         idx_global_grid_GM_values = global_grid_GM_values[grid_index]
         idx_result_array_MU_values = result_array_MU_values[it.multi_index]
         idx_result_array_MU_values[:] = 0
-        idx_fixed_lincomb_molefrac_coefs = []
-        idx_fixed_lincomb_molefrac_rhs = []
-        idx_fixed_chempot_indices = []
         point_conds = {conds_keys[str_conds_keys.index(str_cond_key)]: result_array.coords[str_cond_key][primary_index[coord_idx]]
                        for coord_idx, str_cond_key in enumerate(sorted(result_array.coords.keys())) if str_cond_key in str_conds_keys}
-        point_conds = Conditions.without_absent_components(point_conds, result_array.coords['component'])
-
-        for cond_key, rhs in point_conds.items():
-            if isinstance(cond_key, IndependentPotential):
-                # Already handled above in construction of grid_index
-                continue
-            if isinstance(cond_key, SiteFraction):
-                # Already handled above in construction of grid_index
-                continue
-            elif isinstance(cond_key, ChemicalPotential):
-                component_idx = result_array.coords['component'].index(str(cond_key.species))
-                idx_fixed_chempot_indices.append(component_idx)
-                idx_result_array_MU_values[component_idx] = rhs
-            elif isinstance(cond_key, MassFraction):
-                # wA = k -> (1-k)*MWA*xA - k*MWB*xB - k*MWC*xC = 0
-                component_idx = result_array.coords['component'].index(str(cond_key.species))
-                coef_vector = np.zeros(num_comps)
-                coef_vector -= rhs
-                coef_vector[component_idx] += 1
-                # multiply coef_vector times a vector of molecular weights
-                coef_vector = np.multiply(coef_vector, phase_record_factory.molar_masses)
-                idx_fixed_lincomb_molefrac_coefs.append(coef_vector)
-                idx_fixed_lincomb_molefrac_rhs.append(0.)
-            elif isinstance(cond_key, MoleFraction):
-                if cond_key.phase_name is not None:
-                    # Phase-local condition already handled in construction of grid
-                    continue
-                component_idx = result_array.coords['component'].index(str(cond_key.species))
-                coef_vector = np.zeros(num_comps)
-                coef_vector[component_idx] = 1
-                idx_fixed_lincomb_molefrac_coefs.append(coef_vector)
-                idx_fixed_lincomb_molefrac_rhs.append(rhs)
-            elif isinstance(cond_key, SystemMolesType):
-                coef_vector = np.ones(num_comps)
-                idx_fixed_lincomb_molefrac_coefs.append(coef_vector)
-                idx_fixed_lincomb_molefrac_rhs.append(rhs)
-            elif isinstance(cond_key, LinearCombination):
-                coef_vector = np.zeros(num_comps)
-                if cond_key.denominator == 1:
-                    for symbol_idx, symbol in enumerate(cond_key.symbols):
-                        if symbol != 1:
-                            coef_idx = result_array.coords['component'].index(str(symbol.species))
-                            coef_vector[coef_idx] = cond_key.coefs[symbol_idx]
-                        else:
-                            idx_fixed_lincomb_molefrac_rhs.append(rhs-cond_key.coefs[symbol_idx])
-                else:
-                    # This is a molar ratio
-                    denominator_idx = cond_key.symbols.index(cond_key.denominator)
-                    for symbol_idx, symbol in enumerate(cond_key.symbols):
-                        if symbol_idx == denominator_idx:
-                            coef_idx = result_array.coords['component'].index(str(symbol.species))
-                            coef_vector[coef_idx] = cond_key.coefs[symbol_idx] - rhs
-                        elif symbol != 1:
-                            coef_idx = result_array.coords['component'].index(str(symbol.species))
-                            coef_vector[coef_idx] = cond_key.coefs[symbol_idx]
-                        else:
-                            if cond_key.coefs[symbol_idx] != 0:
-                                # Constant term for molar ratio should be zero
-                                raise ValueError(f'Unsupported condition {cond_key}')
-                            idx_fixed_lincomb_molefrac_rhs.append(-cond_key.coefs[symbol_idx])
-                idx_fixed_lincomb_molefrac_coefs.append(coef_vector)
-            else:
-                raise ValueError(f'Unsupported condition {cond_key}')
-
-        idx_fixed_lincomb_molefrac_coefs = np.atleast_2d(idx_fixed_lincomb_molefrac_coefs)
-        idx_fixed_lincomb_molefrac_rhs = np.atleast_1d(idx_fixed_lincomb_molefrac_rhs)
-        idx_fixed_chempot_indices = np.array(idx_fixed_chempot_indices, dtype=np.uintp)
+        idx_fixed_lincomb_molefrac_coefs, idx_fixed_lincomb_molefrac_rhs, idx_fixed_chempot_indices = condition_rows(
+            point_conds, result_array.coords['component'], phase_record_factory.molar_masses, idx_result_array_MU_values)
 
         idx_result_array_NP_values = result_array_NP_values[it.multi_index]
         idx_result_array_points_values = result_array_points_values[it.multi_index]
