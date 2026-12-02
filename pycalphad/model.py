@@ -807,16 +807,23 @@ class Model(object):
         part = getattr(self, '_partition', None)
         if part is None or phase.name != self.phase_name:
             return ordered
-        def as_ordered(array):
-            return tuple(array[i] for i in part['ordered_to_disordered'] if i < len(array))
-        disordered_params = [p for p in self._dbe.search(where('phase_name') == part['disordered_phase'].name)
-                             if param_query({**p, 'phase_name': phase.name, 'constituent_array': as_ordered(p['constituent_array'])})]
+        disordered_params = self._disordered_part_parameters(param_query)
         disordered = self._redlich_kister_terms(part['disordered_phase'], param_search, disordered_params)
         disordered = part['formula_units_ratio'] * disordered.xreplace(part['disordered_to_quasi'])
         if part['never_disorder']:
             # Lukas, Fries, Sundman Eq. 5.162
             return disordered + ordered
         return disordered + ordered - ordered.xreplace(part['ordered_to_quasi'])
+
+    def _disordered_part_parameters(self, param_query):
+        "Parameters of the disordered part that match a query for the ordered phase of a partitioned model."
+        part = getattr(self, '_partition', None)
+        if part is None:
+            return []
+        def as_ordered(array):
+            return tuple(array[i] for i in part['ordered_to_disordered'] if i < len(array))
+        return [p for p in self._dbe.search(where('phase_name') == part['disordered_phase'].name)
+                if param_query({**p, 'phase_name': self.phase_name, 'constituent_array': as_ordered(p['constituent_array'])})]
 
     def _redlich_kister_terms(self, phase, param_search, params):
         """
@@ -1240,7 +1247,7 @@ class Model(object):
                 (where('parameter_type').matches("LNTHETA[0-9]+")) & \
                 (where('constituent_array').test(self._array_validity))
             )
-        lntheta_parameters = sorted({x["parameter_type"] for x in param_search(lntheta_query)})
+        lntheta_parameters = sorted({x["parameter_type"] for x in param_search(lntheta_query) + self._disordered_part_parameters(lntheta_query)})
         for lntheta_param in lntheta_parameters:
             lntheta_i = self.redlich_kister_sum(phase, param_search, _query(lntheta_param))
             # add the matching weight
