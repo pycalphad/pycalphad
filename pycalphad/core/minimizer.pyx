@@ -1713,33 +1713,94 @@ cdef bint amounts_met(SystemSpecification spec, SystemState state) noexcept:
     return met
 
 
+@cython.boundscheck(False)
 cdef void release_unneeded_amounts(SystemSpecification spec, SystemState state):
     """
-    Take the amount of the composition sets that the conditions do not need: while the others meet the prescribed
-    amounts without the one that has the least, the conditions do not tell its amount from none. It stays in the
-    equilibrium with no amount, where it holds the chemical potentials. A composition given to ten digits is that of
-    a stoichiometric phase alone, not with 1e-10 of a neighbour.
+    Composition sets that the conditions do not need have no amount. While the others can meet the prescribed amounts
+    without the one that has the least, the conditions do not tell its amount from none (1e-10 of a neighbour of a
+    stoichiometric phase whose composition is given to ten digits) or do not determine it (two composition sets of
+    one composition, as the two ways to order a phase with equivalent sublattices). It stays in the equilibrium with
+    no amount, where it holds the chemical potentials.
+
+    The prescribed amounts are linear in the amounts N of the composition sets, with their moles M per formula unit:
+    sum(N sum(M)) is the amount of the system, and sum(N (c.M - rhs sum(M))) = 0 where c.x = rhs is prescribed.
     """
-    cdef int i, idx, least
-    cdef double amount
+    cdef int num_rows = 1 + spec.prescribed_mole_fraction_rhs.shape[0]
+    cdef int i, j, idx, row, comp_idx, least
+    cdef double moles, term, scale
+    cdef bint needed
     cdef CompositionSet compset
+    cdef CompsetState csst
+    cdef list others
+    cdef double[::1] previous = np.array(state.phase_amt)
+    cdef double* matrix = <double*>malloc(num_rows * state.stable_compset_indices.shape[0] * sizeof(double))
+    cdef double* amounts = <double*>malloc((num_rows + state.stable_compset_indices.shape[0]) * sizeof(double))
     while True:
-        least = -1
-        for i in range(state.free_stable_compset_indices.shape[0]):
-            idx = state.free_stable_compset_indices[i]
-            if state.phase_amt[idx] > 0 and (least < 0 or state.phase_amt[idx] < state.phase_amt[least]):
-                least = idx
-        if least < 0:
+        others = [idx for idx in state.free_stable_compset_indices if state.phase_amt[idx] > 0]
+        if len(others) < 2:
             break
-        amount = state.phase_amt[least]
+        least = others[0]
+        for idx in others:
+            if state.phase_amt[idx] < state.phase_amt[least]:
+                least = idx
+        others.remove(least)
+        amounts[0] = spec.prescribed_system_amount
+        for row in range(1, num_rows):
+            amounts[row] = 0
+        # Columns of the others, and what the composition sets with fixed amounts take of the prescribed amounts
+        for j, idx in enumerate(others + list(spec.fixed_stable_compset_indices)):
+            csst = state.cs_states[idx]
+            moles = 0
+            for comp_idx in range(spec.num_components):
+                moles += csst.masses[comp_idx]
+            for row in range(num_rows):
+                term = moles
+                if row > 0:
+                    term *= -spec.prescribed_mole_fraction_rhs[row - 1]
+                    scale = fabs(term)
+                    for comp_idx in range(spec.num_components):
+                        term += spec.prescribed_mole_fraction_coefficients[row - 1, comp_idx] * csst.masses[comp_idx]
+                        scale += fabs(spec.prescribed_mole_fraction_coefficients[row - 1, comp_idx] * csst.masses[comp_idx])
+                    if fabs(term) < 8 * DBL_EPSILON * scale:
+                        # Cancelled to rounding error: a composition set at the prescribed composition
+                        term = 0
+                if j < len(others):
+                    matrix[row + j * num_rows] = term
+                else:
+                    amounts[row] -= state.phase_amt[idx] * term
+        # In units of the terms of each condition, which is how they are judged to be met (amounts_met)
+        for row in range(num_rows):
+            scale = spec.prescribed_system_amount
+            if row > 0:
+                scale = 0
+                for comp_idx in range(spec.num_components):
+                    scale += fabs(spec.prescribed_mole_fraction_coefficients[row - 1, comp_idx] * state.mole_fractions[comp_idx])
+                scale *= spec.prescribed_system_amount
+            if scale > 0:
+                for j in range(len(others)):
+                    matrix[row + j * num_rows] /= scale
+                amounts[row] /= scale
+        lstsq(matrix, num_rows, len(others), amounts, num_rows * DBL_EPSILON, False)
+        needed = False
+        for j, idx in enumerate(others):
+            needed = needed or not amounts[j] >= 0
+            state.phase_amt[idx] = amounts[j]
         state.phase_amt[least] = 0
         state.sum_amounts()
-        if not (state.system_amount > 0 and amounts_met(spec, state)):
-            state.phase_amt[least] = amount
+        if needed or not (state.system_amount > 0 and amounts_met(spec, state)):
+            state.phase_amt[:] = previous
             state.sum_amounts()
             break
-        compset = state.compsets[least]
-        compset.NP = 0
+        previous[:] = state.phase_amt
+        for idx in others + [least]:
+            compset = state.compsets[idx]
+            csst = state.cs_states[idx]
+            moles = 0
+            for comp_idx in range(spec.num_components):
+                moles += csst.masses[comp_idx]
+            compset.NP = state.phase_amt[idx] * moles
+    free(matrix)
+    free(amounts)
 
 
 cdef int ratio_test(SystemSpecification spec, SystemState state, list stable, int entering_cs_idx):

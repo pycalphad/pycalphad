@@ -1602,3 +1602,20 @@ def test_eq_configuration_fixed_without_absent_component_keeps_its_potentials(lo
     # Of the hyperplanes through one composition, the one with the least chemical potentials: G x / (x.x)
     x = np.array([0.4, 0.6])
     assert_allclose(eq.MU.sel(component=['AL', 'O']).values.squeeze(), -355587.5536 * x / (x @ x), atol=1e-2)
+
+
+@pytest.mark.solver
+@pytest.mark.filterwarnings("ignore:The order-disorder model for:UserWarning")
+@select_database("alcfe_b2.tdb")
+def test_solver_two_orderings_at_one_composition_do_not_share_the_amount(load_database):
+    "The two ways to order B2 have one composition: the conditions need one of them (scheil saw B2 + B2)."
+    dbf = load_database()
+    conds = {v.N: 1, v.P: 101325, v.T: 1000, v.X("AL"): 0.4}
+    prf = PhaseRecordFactory(dbf, ["AL", "FE", "VA"], conds, instantiate_models(dbf, ["AL", "FE", "VA"], ["B2_BCC"]))
+    statevars = np.array([1.0, 101325.0, 1000.0])
+    compsets = [CompositionSet(prf["B2_BCC"]), CompositionSet(prf["B2_BCC"])]
+    # (AL, FE, VA) on each of the two equivalent sublattices, then VA
+    compsets[0].update(np.array([0.78, 0.22, 1e-12, 0.02, 0.98, 1e-12, 1.0]), 0.2, statevars)
+    compsets[1].update(np.array([0.02, 0.98, 1e-12, 0.78, 0.22, 1e-12, 1.0]), 0.8, statevars)
+    assert Solver().solve(compsets, conds).converged
+    assert_allclose(sorted(compset.NP for compset in compsets), [0.0, 1.0], atol=1e-10)
