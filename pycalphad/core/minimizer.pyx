@@ -42,9 +42,6 @@ cdef int lstsq(double *A, int M, int N, double* x, double rcond, bint equilibrat
     if not isfinite:
         for i in range(N):
             x[i] = 0
-    elif M == 1 and N == 1:
-        rank = A[0] != 0
-        x[0] = x[0] / A[0] if rank else 0
     else:
         # Rows differ by orders of magnitude (the mass balance of a dilute component, the response of a nearly
         # stoichiometric phase to the potentials). Scaling each row by a power of two is exact and lets the rank
@@ -67,6 +64,51 @@ cdef int lstsq(double *A, int M, int N, double* x, double rcond, bint equilibrat
         for i in range(N):
             x[i] = -1e19
     return rank
+
+@cython.boundscheck(False)
+@cython.cdivision(True)
+cdef bint solve_small(double* A, int N, double* x, double rcond) noexcept nogil:
+    """
+    Solve A x = b in place of b (x) for up to four unknowns, by Gaussian elimination with partial pivoting (A in
+    Fortran order). Where a pivot is within rcond of zero it returns False and leaves A and b as they were, for a
+    solve that drops such directions (lstsq).
+    """
+    cdef double[16] a
+    cdef double[4] b
+    cdef int i, j, k, pivot
+    cdef double factor, swap
+    cdef double largest = 0
+    for i in range(N * N):
+        a[i] = A[i]
+        largest = fmax(largest, fabs(A[i]))
+    for i in range(N):
+        b[i] = x[i]
+    for k in range(N):
+        pivot = k
+        for i in range(k + 1, N):
+            if fabs(a[i + k*N]) > fabs(a[pivot + k*N]):
+                pivot = i
+        if not fabs(a[pivot + k*N]) > rcond * largest:
+            return False
+        for j in range(N):
+            swap = a[k + j*N]
+            a[k + j*N] = a[pivot + j*N]
+            a[pivot + j*N] = swap
+        swap = b[k]
+        b[k] = b[pivot]
+        b[pivot] = swap
+        for i in range(k + 1, N):
+            factor = a[i + k*N] / a[k + k*N]
+            for j in range(k, N):
+                a[i + j*N] -= factor * a[k + j*N]
+            b[i] -= factor * b[k]
+    for k in range(N - 1, -1, -1):
+        for j in range(k + 1, N):
+            b[k] -= a[k + j*N] * b[j]
+        b[k] /= a[k + k*N]
+    for i in range(N):
+        x[i] = b[i]
+    return True
 
 cpdef void lstsq_check_infeasible(double[:,::] A, double[::] b, double[::] out_x):
     # Note: This function will destroy input matrix A
@@ -1316,7 +1358,8 @@ cdef bint step_site_fractions(CompositionSet compset, CompsetState csst, double[
                 csst.restoring_matrix[i, j] = 0
                 for k in range(num_dof):
                     csst.restoring_matrix[i, j] += csst.phase_matrix[num_dof + i, k] * y[k] * csst.phase_matrix[num_dof + j, k]
-        lstsq(&csst.restoring_matrix[0, 0], num_cons, num_cons, &csst.restoring_multipliers[0], num_cons * DBL_EPSILON)
+        if num_cons > 4 or not solve_small(&csst.restoring_matrix[0, 0], num_cons, &csst.restoring_multipliers[0], num_cons * DBL_EPSILON):
+            lstsq(&csst.restoring_matrix[0, 0], num_cons, num_cons, &csst.restoring_multipliers[0], num_cons * DBL_EPSILON)
         for k in range(num_dof):
             correction = 0
             for i in range(num_cons):
