@@ -16,6 +16,9 @@ cdef double POTENTIAL_SCALE = 8192  # J/mol
 cdef double SITE_FRACTION_RTOL = 1e-8
 # A stable composition set is on the hyperplane of the chemical potentials within this, in J/mol-formula
 cdef double ALLOWED_PHASE_RESIDUAL = 1e-6
+# A prescribed amount is met within this, of the terms of its condition, so that trace amounts are met as well. Half
+# the digits of the arithmetic: a Newton step from there has them all (take_last_step).
+cdef double MASS_RESIDUAL_RTOL = sqrt(DBL_EPSILON)
 
 @cython.boundscheck(False)
 cdef int lstsq(double *A, int M, int N, double* x, double rcond, bint equilibrate=True) noexcept nogil:
@@ -630,18 +633,7 @@ cdef class SystemSpecification:
         These are residuals of the state (solve_state), not sizes of the next step: where the conditions hardly
         determine a potential or an amount, the step is the rounding error of the solve and never becomes small.
         """
-        cdef double MASS_RESIDUAL_RTOL = 1e-10  # of the terms of a condition, so that trace amounts are met as well
-        cdef int row_idx, comp_idx
-        cdef double residual, scale, term
-        cdef bint mass_residuals_converged = fabs(state.system_amount - self.prescribed_system_amount) < MASS_RESIDUAL_RTOL * self.prescribed_system_amount
-        for row_idx in range(self.prescribed_mole_fraction_rhs.shape[0]):
-            residual = -self.prescribed_mole_fraction_rhs[row_idx]
-            scale = 0
-            for comp_idx in range(self.num_components):
-                term = self.prescribed_mole_fraction_coefficients[row_idx, comp_idx] * state.mole_fractions[comp_idx]
-                residual += term
-                scale += fabs(term)
-            mass_residuals_converged = mass_residuals_converged and fabs(residual) < MASS_RESIDUAL_RTOL * scale
+        cdef bint mass_residuals_converged = amounts_met(self, state)
         if self.debugging_output:
             print(
                 f"largest internal site fraction step={state.largest_internal_step} (passing={state.largest_internal_step < SITE_FRACTION_RTOL})\n" \
@@ -688,6 +680,7 @@ cdef class SystemSpecification:
                 if not add_metastable_phase(self, state, True):
                     converged = True
                     take_last_step(self, state, eq_soln)
+                    release_unneeded_amounts(self, state)
                     break
             elif not (remove_depleted_phase(self, state, eq_soln) or replace_unreachable_phase(self, state)):
                 compute_step(self, state, eq_soln)
@@ -1033,8 +1026,6 @@ cdef class SystemState:
         cdef CompsetState csst
         cdef double[::1] x
         cdef int i, idx, comp_idx
-        self.mole_fractions[:] = 0
-        self.system_amount = 0
         for i in range(self.stable_compset_indices.shape[0]):
             idx = self.stable_compset_indices[i]
             compset = self.compsets[idx]
@@ -1043,9 +1034,22 @@ cdef class SystemState:
             csst.evaluate(compset, x, self.chemical_potentials, curvature_correction)
             for comp_idx in range(spec.num_components):
                 self.phase_compositions[idx, comp_idx] = csst.masses[comp_idx, 0]
+            compset.update(x[spec.num_statevars:], self.phase_amt[idx] * csst.moles_normalization, x[:spec.num_statevars])
+        self.sum_amounts()
+
+    @cython.boundscheck(False)
+    cdef void sum_amounts(self):
+        "The system's amount and mole fractions, from the amounts of the composition sets in the equilibrium."
+        cdef CompsetState csst
+        cdef int i, idx, comp_idx
+        self.mole_fractions[:] = 0
+        self.system_amount = 0
+        for i in range(self.stable_compset_indices.shape[0]):
+            idx = self.stable_compset_indices[i]
+            csst = self.cs_states[idx]
+            for comp_idx in range(self.mole_fractions.shape[0]):
                 self.mole_fractions[comp_idx] += self.phase_amt[idx] * csst.masses[comp_idx, 0]
                 self.system_amount += self.phase_amt[idx] * csst.masses[comp_idx, 0]
-            compset.update(x[spec.num_statevars:], self.phase_amt[idx] * csst.moles_normalization, x[:spec.num_statevars])
         for comp_idx in range(self.mole_fractions.shape[0]):
             self.mole_fractions[comp_idx] /= self.system_amount
 
@@ -1683,6 +1687,52 @@ cdef bint merge_composition_sets(SystemSpecification spec, SystemState state):
                 state.set_free_stable_compsets(spec, [k for k in state.free_stable_compset_indices if k != idx2])
                 return True
     return True
+
+
+@cython.boundscheck(False)
+cdef bint amounts_met(SystemSpecification spec, SystemState state) noexcept:
+    "Whether the system's amount and mole fractions (SystemState.sum_amounts) are the prescribed ones."
+    cdef int row_idx, comp_idx
+    cdef double residual, scale, term
+    cdef bint met = fabs(state.system_amount - spec.prescribed_system_amount) < MASS_RESIDUAL_RTOL * spec.prescribed_system_amount
+    for row_idx in range(spec.prescribed_mole_fraction_rhs.shape[0]):
+        residual = -spec.prescribed_mole_fraction_rhs[row_idx]
+        scale = 0
+        for comp_idx in range(spec.num_components):
+            term = spec.prescribed_mole_fraction_coefficients[row_idx, comp_idx] * state.mole_fractions[comp_idx]
+            residual += term
+            scale += fabs(term)
+        met = met and fabs(residual) < MASS_RESIDUAL_RTOL * scale
+    return met
+
+
+cdef void release_unneeded_amounts(SystemSpecification spec, SystemState state):
+    """
+    Take the amount of the composition sets that the conditions do not need: while the others meet the prescribed
+    amounts without the one that has the least, the conditions do not tell its amount from none. It stays in the
+    equilibrium with no amount, where it holds the chemical potentials. A composition given to ten digits is that of
+    a stoichiometric phase alone, not with 1e-10 of a neighbour.
+    """
+    cdef int i, idx, least
+    cdef double amount
+    cdef CompositionSet compset
+    while True:
+        least = -1
+        for i in range(state.free_stable_compset_indices.shape[0]):
+            idx = state.free_stable_compset_indices[i]
+            if state.phase_amt[idx] > 0 and (least < 0 or state.phase_amt[idx] < state.phase_amt[least]):
+                least = idx
+        if least < 0:
+            break
+        amount = state.phase_amt[least]
+        state.phase_amt[least] = 0
+        state.sum_amounts()
+        if not (state.system_amount > 0 and amounts_met(spec, state)):
+            state.phase_amt[least] = amount
+            state.sum_amounts()
+            break
+        compset = state.compsets[least]
+        compset.NP = 0
 
 
 cdef int ratio_test(SystemSpecification spec, SystemState state, list stable, int entering_cs_idx):

@@ -1577,3 +1577,14 @@ def test_eq_ionic_liquid_with_few_cations_converges(load_database):
     eq = equilibrium(dbf, ["FE", "MN", "S", "VA"], ["IONIC_LIQ"], conds)
     assert_allclose(eq.GM.values.squeeze(), -79208.507, atol=1e-2)
     assert_allclose(np.sort(eq.NP.values.squeeze()[:3]), [0.08615, 0.11108, 0.80277], atol=1e-5)
+
+
+@pytest.mark.solver
+@select_database("cumg.tdb")
+def test_eq_stoichiometric_phase_at_a_composition_given_to_ten_digits(load_database):
+    "CuMg2 at X(CU) = 0.3333333333 is CuMg2 alone, not with 1e-10 of the neighbour that the rounding points to."
+    dbf = load_database()
+    conds = {v.T: 400, v.P: 101325, v.N: 1, v.X("CU"): 0.3333333333}
+    eq = equilibrium(dbf, ["CU", "MG", "VA"], list(dbf.phases.keys()), conds)
+    assert set(np.unique(eq.Phase.values.squeeze())) - {""} == {"CUMG2"}
+    assert_allclose(eq.NP.values.squeeze()[0], 1.0, atol=1e-9)
