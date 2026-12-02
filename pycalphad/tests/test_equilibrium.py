@@ -1588,3 +1588,17 @@ def test_eq_stoichiometric_phase_at_a_composition_given_to_ten_digits(load_datab
     eq = equilibrium(dbf, ["CU", "MG", "VA"], list(dbf.phases.keys()), conds)
     assert set(np.unique(eq.Phase.values.squeeze())) - {""} == {"CUMG2"}
     assert_allclose(eq.NP.values.squeeze()[0], 1.0, atol=1e-9)
+
+
+@pytest.mark.solver
+@pytest.mark.filterwarnings("ignore:Type definitions using IF/THEN logic is not supported:UserWarning")
+@select_database("Al-Fe-O_Lindwall2015.tdb")
+def test_eq_configuration_fixed_without_absent_component_keeps_its_potentials(load_database):
+    "Corundum without iron is Al2O3 with no freedom: its undetermined potentials are the least ones, not roundoff."
+    dbf = load_database()
+    conds = {v.N: 1, v.P: 101325, v.T: 1000, v.X('AL'): 0.4, v.X('O'): 0.6}
+    eq = equilibrium(dbf, ['AL', 'FE', 'O', 'VA'], ['CORUNDUM'], conds)
+    assert_allclose(eq.GM.values.squeeze(), -355587.5536, atol=1e-3)
+    # Of the hyperplanes through one composition, the one with the least chemical potentials: G x / (x.x)
+    x = np.array([0.4, 0.6])
+    assert_allclose(eq.MU.sel(component=['AL', 'O']).values.squeeze(), -355587.5536 * x / (x @ x), atol=1e-2)

@@ -210,7 +210,7 @@ cdef void reflect_negative_curvature(double* matrix, int n, int m, double* lowes
 @cython.boundscheck(False)
 cdef bint invert_phase_matrix(double[:, ::1] inverse, double[:, ::1] phase_matrix, double[::1] site_fractions,
                               int* ipiv, bint curvature_correction, double[::1] negative_curvature_step,
-                              double[::1] gradient) noexcept nogil:
+                              double[::1] gradient, bint fixed_configuration) noexcept nogil:
     """
     Inverse of the phase matrix K = [[H, J^T], [J, 0]] from its symmetric indefinite (Bunch-Kaufman) factorization,
     with K scaled by diag(sqrt(y), 1) so that every constituent has its O(RT) ideal-mixing curvature.
@@ -220,6 +220,9 @@ cdef bint invert_phase_matrix(double[:, ::1] inverse, double[:, ::1] phase_matri
     full row rank). Where it has more, the negative curvature is reflected (reflect_negative_curvature, with the
     `gradient` of G - mu.N in the site fractions) before inverting. Returns whether it was, with the site fraction
     step of most negative curvature in negative_curvature_step.
+
+    With fixed_configuration the constraints leave the constituents no freedom: the response to chemical potentials
+    and state variables is exactly zero, where the solve leaves roundoff.
     """
     cdef int N = phase_matrix.shape[0]
     cdef int num_dof = site_fractions.shape[0]
@@ -269,9 +272,7 @@ cdef bint invert_phase_matrix(double[:, ::1] inverse, double[:, ::1] phase_matri
     for i in range(N):
         for j in range(N):
             inverse[i, j] *= scale[i] * scale[j]
-    if num_dof <= num_cons:
-        # Constraints that fix the configuration: the response to chemical potentials and state variables is exactly
-        # zero, where the solve leaves roundoff
+    if fixed_configuration:
         inverse[:num_dof, :num_dof] = 0
     if info != 0:
         inverse[:, :] = -1e19
@@ -783,13 +784,14 @@ cdef class CompsetState:
             compset.phase_record.phase_local_cons_func(self.constraints[num_internal_cons:], x, compset.phase_local_cons_func)
 
     @cython.boundscheck(False)
-    cdef void drop_dependent_constraints(self, int num_dof) noexcept nogil:
+    cdef int drop_dependent_constraints(self, int num_dof) noexcept nogil:
         """
         Take out of the phase matrix the constraints that the constituents left in it cannot answer on their own: a
         row of the constraint Jacobian that depends on the rows before it (Gram-Schmidt), like the charge balance of
-        a sublattice model left with one constituent per sublattice.
+        a sublattice model left with one constituent per sublattice. Returns how many constraints are left.
         """
         cdef int row, previous, k
+        cdef int num_left = self.constraint_basis.shape[0]
         cdef double norm, initial_norm, projection
         for row in range(self.constraint_basis.shape[0]):
             initial_norm = 0
@@ -810,9 +812,11 @@ cdef class CompsetState:
                 self.phase_matrix[num_dof + row, :] = 0
                 self.phase_matrix[:, num_dof + row] = 0
                 self.phase_matrix[num_dof + row, num_dof + row] = -1
+                num_left -= 1
             else:
                 for k in range(num_dof):
                     self.constraint_basis[row, k] /= sqrt(norm)
+        return num_left
 
     @cython.boundscheck(False)
     cdef void evaluate_energy(self, CompositionSet compset, double[::1] x):
@@ -834,6 +838,8 @@ cdef class CompsetState:
         cdef int num_components = chemical_potentials.shape[0]
         cdef int num_phase_dof = compset.phase_record.phase_dof
         cdef int comp_idx, i, j, statevar_idx
+        cdef int num_constituents = num_phase_dof  # in the phase matrix
+        cdef int num_constraints = self.phase_matrix.shape[0] - num_phase_dof
         cdef double step
         self.energy = 0
         self.mass_jac[:,:] = 0
@@ -857,17 +863,20 @@ cdef class CompsetState:
                 self.c_G[i] -= chemical_potentials[comp_idx] * self.mass_jac[comp_idx, num_statevars + i]
         # The constituents of an absent component (Conditions.without_absent_components) are no part of the phase:
         # they have no say in the steps of the others
-        for comp_idx in range(num_components):
-            if chemical_potentials[comp_idx] == ABSENT_POTENTIAL_VALUE:
-                for i in range(num_phase_dof):
-                    if compset.phase_record.element_in_constituent[comp_idx, i]:
-                        self.phase_matrix[i, :] = 0
-                        self.phase_matrix[:, i] = 0
-                        self.phase_matrix[i, i] = 1
-                        self.c_G[i] = 0
-                self.drop_dependent_constraints(num_phase_dof)
+        for i in range(num_phase_dof):
+            for comp_idx in range(num_components):
+                if chemical_potentials[comp_idx] == ABSENT_POTENTIAL_VALUE and compset.phase_record.element_in_constituent[comp_idx, i]:
+                    self.phase_matrix[i, :] = 0
+                    self.phase_matrix[:, i] = 0
+                    self.phase_matrix[i, i] = 1
+                    self.c_G[i] = 0
+                    num_constituents -= 1
+                    break
+        if num_constituents < num_phase_dof:
+            num_constraints = self.drop_dependent_constraints(num_phase_dof)
         self.has_negative_curvature = invert_phase_matrix(self.full_e_matrix, self.phase_matrix, x[num_statevars:], &self.ipiv[0],
-                                                          curvature_correction, self.negative_curvature_step, self.c_G)
+                                                          curvature_correction, self.negative_curvature_step, self.c_G,
+                                                          num_constituents <= num_constraints)
 
         self.c_G[:] = 0
         self.c_statevars[:,:] = 0
