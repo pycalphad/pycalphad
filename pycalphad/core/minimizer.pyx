@@ -1535,10 +1535,14 @@ cdef bint merge_composition_sets(SystemSpecification spec, SystemState state):
 
 cdef int ratio_test(SystemSpecification spec, SystemState state, int entering_cs_idx):
     """
-    Return the index of the stable composition set to replace with the entering composition set by the simplex ratio
-    test: the first to run out as the entering one grows under the prescribed amounts and compositions. Those are
-    rows of the equilibrium system, whose columns for the phase amounts give the change of every stable amount.
-    The amounts are moved to where it runs out (the pivot), so that none is lost with it.
+    Return the index of the stable composition set that the entering composition set replaces, or -1 if it enters
+    beside them. By the simplex ratio test, that is the first to run out as the entering one grows under the
+    prescribed amounts and compositions. Those are rows of the equilibrium system, whose columns for the phase amounts
+    give the change of every stable amount. The amounts are moved to where it runs out (the pivot), so that none is
+    lost with it.
+
+    One has to leave at the Gibbs phase rule limit, and before it when the entering composition is a combination of
+    the stable ones (line compounds): together they could not all be on one hyperplane.
     """
     cdef int[::1] stable_cs_indices = state.free_stable_compset_indices
     cdef int num_stable = stable_cs_indices.shape[0]
@@ -1551,8 +1555,12 @@ cdef int ratio_test(SystemSpecification spec, SystemState state, int entering_cs
     state.free_stable_compset_indices = np.append(stable_cs_indices, entering_cs_idx).astype(np.int32)
     equilibrium_matrix, _ = construct_equilibrium_system(spec, state, 0)
     state.free_stable_compset_indices = stable_cs_indices
-    changes = np.linalg.lstsq(equilibrium_matrix[first_row:, first_column:first_column + num_stable],
-                              -equilibrium_matrix[first_row:, first_column + num_stable], rcond=None)[0]
+    stable_columns = equilibrium_matrix[first_row:, first_column:first_column + num_stable]
+    entering_column = equilibrium_matrix[first_row:, first_column + num_stable]
+    changes = np.linalg.lstsq(stable_columns, -entering_column, rcond=None)[0]
+    if num_stable < spec.max_num_free_stable_phases and \
+            np.linalg.norm(stable_columns @ changes + entering_column) > 1e-8 * np.linalg.norm(entering_column):
+        return -1
     for j in range(num_stable):
         if changes[j] < 0 and state.phase_amt[stable_cs_indices[j]] / -changes[j] < smallest_ratio:
             smallest_ratio = state.phase_amt[stable_cs_indices[j]] / -changes[j]
@@ -1565,15 +1573,15 @@ cdef int ratio_test(SystemSpecification spec, SystemState state, int entering_cs
 
 cdef bint add_metastable_phase(SystemSpecification spec, SystemState state, bint refined):
     """
-    Add to the equilibrium, with zero amount, the metastable composition set with the largest driving force. At the
-    Gibbs phase rule limit, the stable composition set that the simplex ratio test picks leaves for it.
+    Add to the equilibrium the metastable composition set with the largest driving force: with zero amount, or in
+    place of the stable composition set that the simplex ratio test picks (ratio_test).
 
     At convergence each is first minimized at the chemical potentials (`refined`, refine_site_fractions). Between
     steps only the configurations as they were left are judged: a composition set whose amount ran out on the way
     comes back when the hyperplane moves above it, without which the others may not be able to meet the conditions.
     """
     cdef int MAX_TIMES_COMPSET_ADDED = 4
-    cdef int idx
+    cdef int idx, leaving_idx
     cdef int entering_idx = -1
     cdef double driving_force, resolution
     cdef double largest_driving_force = MIN_DRIVING_FORCE
@@ -1603,8 +1611,9 @@ cdef bint add_metastable_phase(SystemSpecification spec, SystemState state, bint
             entering_idx = idx
     if entering_idx < 0:
         return False
-    if len(stable) >= spec.max_num_free_stable_phases:
-        stable.remove(ratio_test(spec, state, entering_idx))
+    leaving_idx = ratio_test(spec, state, entering_idx)
+    if leaving_idx >= 0:
+        stable.remove(leaving_idx)
     state.times_compset_added[entering_idx] += 1
     state.set_free_stable_compsets(spec, stable + [entering_idx])
     return True
