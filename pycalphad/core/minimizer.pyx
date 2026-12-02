@@ -2,6 +2,7 @@ cimport cython
 import numpy as np
 cimport numpy as np
 from pycalphad.core.composition_set cimport CompositionSet
+from pycalphad.core.phase_rec cimport PhaseRecord
 from pycalphad.core.constants import ABSENT_POTENTIAL, MIN_DRIVING_FORCE, MIN_SITE_FRACTION
 cimport scipy.linalg.cython_lapack as cython_lapack
 from libc.stdlib cimport malloc, free
@@ -1255,6 +1256,26 @@ cdef double free_energy(CompsetState csst, double[::1] chemical_potentials, doub
 
 
 @cython.boundscheck(False)
+cdef bint is_vacant_lattice(PhaseRecord phase_record, double[::1] site_fractions) noexcept:
+    """
+    Whether every sublattice holds more vacancies than atoms: the pure vacancy endmember with something dissolved in
+    it. Like that endmember, which the grid leaves out (calculate), it is not a phase.
+
+    Where the endmember has no energy of its own, G(VA:VA) = 0, the dilute lattice gas in it is RT per mole of atoms
+    below every hyperplane and can be on none: the Gibbs energy has no lower bound there.
+    """
+    cdef int sublattice_idx, k
+    cdef double vacancies
+    for sublattice_idx in range(phase_record.vacancy_in_sublattice.shape[0]):
+        vacancies = 0
+        for k in range(phase_record.phase_dof):
+            vacancies += phase_record.vacancy_in_sublattice[sublattice_idx, k] * site_fractions[k]
+        if vacancies <= 0.5:
+            return False
+    return True
+
+
+@cython.boundscheck(False)
 cdef double refine_site_fractions(CompsetState csst, CompositionSet compset, double[::1] x,
                                   double[::1] chemical_potentials):
     """
@@ -1263,7 +1284,8 @@ cdef double refine_site_fractions(CompsetState csst, CompositionSet compset, dou
 
     Newton steps with the curvature correction, taken in ln(y) (step_site_fractions) with a backtracking line search,
     descend to a minimum. A stationary point with negative curvature left (reached from a symmetric start, like the
-    disordered state of an ordered phase) is left along that curvature.
+    disordered state of an ordered phase) is left along that curvature. A step into the vacant lattice
+    (is_vacant_lattice) ends it: from there the phase has no minimum that holds atoms.
     """
     cdef int num_statevars = compset.phase_record.num_statevars
     cdef int num_dof = compset.phase_record.phase_dof
@@ -1291,6 +1313,8 @@ cdef double refine_site_fractions(CompsetState csst, CompositionSet compset, dou
             step_size = 1
             while step_size > 1e-10 and not descended:
                 feasible = step_site_fractions(compset, csst, x, step_size, True)
+                if is_vacant_lattice(compset.phase_record, y):
+                    break
                 csst.evaluate(compset, x, chemical_potentials, True)
                 trial_energy = free_energy(csst, chemical_potentials, &resolution)
                 descended = feasible and trial_energy <= energy + 1e-4 * step_size * slope + resolution
@@ -1306,6 +1330,8 @@ cdef double refine_site_fractions(CompsetState csst, CompositionSet compset, dou
                     csst.delta_y[k] = (1 - 2 * attempt) * csst.negative_curvature_step[k]
                 while step_size > 1e-11 / largest_step and not descended:
                     feasible = step_site_fractions(compset, csst, x, step_size, False)
+                    if is_vacant_lattice(compset.phase_record, y):
+                        break
                     csst.evaluate(compset, x, chemical_potentials, True)
                     trial_energy = free_energy(csst, chemical_potentials, &resolution)
                     descended = feasible and trial_energy < energy - resolution

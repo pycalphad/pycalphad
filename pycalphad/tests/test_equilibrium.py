@@ -1542,3 +1542,14 @@ def test_eq_metastable_composition_set_at_bound_does_not_stall_stable_ones(load_
     # Same GM and phases as with all Al-Fe-O phases
     assert_allclose(eq.GM.values.squeeze(), -366417.873, atol=0.01)
     assert set(eq.Phase.values.ravel()) - {''} == {'GAS', 'IONIC_LIQ'}
+
+
+@pytest.mark.solver
+@select_database("alni_dupin_2001.tdb")
+def test_eq_lattice_of_vacancies_is_not_a_phase(load_database):
+    "A candidate does not slide into the pure vacancy endmember of BCC_B2, where G(VA:VA) = 0 has no lower bound."
+    dbf = load_database()
+    conds = {v.T: 1500, v.P: 101325, v.N: 1, v.X("AL"): 0.03}
+    eq = equilibrium(dbf, ["AL", "NI", "VA"], ["BCC_B2", "FCC_L12"], conds)
+    assert set(np.unique(eq.Phase.values.squeeze())) - {""} == {"FCC_L12"}
+    assert_allclose(eq.GM.values.squeeze(), -86947.3454, atol=1e-3)
