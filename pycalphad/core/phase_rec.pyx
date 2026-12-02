@@ -180,6 +180,8 @@ cdef public class PhaseRecord(object)[type PhaseRecordType, object PhaseRecordOb
         self.parameters = phase_record_factory.param_values
         
         self.phase_dof = len(phase_record_factory.models[phase_name].site_fractions)
+        self.element_in_constituent = np.array([[element in variable.species.constituents for variable in self.variables]
+                                                for element in self.nonvacant_elements], dtype=np.int32).reshape(-1, self.phase_dof)
 
         self.function_factory = FastFunctionFactory(phase_record_factory, phase_name)
 

@@ -336,11 +336,11 @@ def test_site_fraction_conditions(load_database):
     wks = Workspace(dbf, components, phases, {v.N:1, v.P:1e5, v.T:1080})
     wks.conditions.update({v.Y('LIQUID', 0, 'MG'): 0, v.X('MG'): 0})
     gm, phase_amt = wks.get('GM(*)', 'NP(*)') # should have only one phase
-    np.testing.assert_almost_equal(gm, [-48941.69181887])
+    np.testing.assert_almost_equal(gm, [-48941.69179286])
     np.testing.assert_almost_equal(phase_amt, np.array([1.0]), decimal=10)
     wks.conditions.update({v.Y('LIQUID', 0, 'MG'): 1, v.X('MG'): 1})
     gm, phase_amt = wks.get('GM(*)', 'NP(*)') # should have only one phase
-    np.testing.assert_almost_equal(gm, [-53295.58547987])
+    np.testing.assert_almost_equal(gm, [-53295.58545637])
     np.testing.assert_almost_equal(phase_amt, np.array([1.0]), decimal=10)
 
 @select_database("cumg.tdb")

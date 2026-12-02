@@ -1,4 +1,5 @@
 import numpy as np
+from pycalphad.core.constants import ABSENT_POTENTIAL, MIN_SITE_FRACTION
 from pycalphad.core.errors import ConditionError
 from pycalphad.property_framework import as_property, as_quantity
 from pycalphad.property_framework.computed_property import LinearCombination
@@ -61,17 +62,31 @@ class Conditions:
         # Default to N=1
         self.__setitem__(v.N, Q_(np.atleast_1d(1.0), 'mol'))
 
-    @classmethod
-    def with_dependent_component(cls, mole_fractions, num_components, dependent_mole_fraction):
+    @staticmethod
+    def without_absent_components(conds, components):
         """
-        Mole fractions prescribed for all but one component, scaled to leave at least `dependent_mole_fraction` for
-        that one. Zeros raised to the minimum composition can add up to more than one.
+        The conditions at one point (property: value) with the components that have no amount taken out of the mass
+        balance: each gets the chemical potential ABSENT_POTENTIAL instead. These are the components with a mole or
+        mass fraction of zero, and the dependent component when the fractions of the others add up to one (the
+        largest of them then depends on the rest).
+
+        A component with no amount is absent, not dilute. At the minimum composition it would still dissolve or
+        form trace amounts of other phases, and its mass balance would be the difference of all the others.
         """
-        mole_fractions = np.asarray(mole_fractions, dtype=np.float64)
-        total = mole_fractions.sum()
-        if len(mole_fractions) == num_components - 1 and 1 - dependent_mole_fraction < total <= 1 + num_components * cls.minimum_composition:
-            return mole_fractions * (1 - dependent_mole_fraction) / total
-        return mole_fractions
+        conds = type(conds)(conds)
+        for kind in (v.MoleFraction, v.MassFraction):
+            fractions = {key: float(np.asarray(value).flat[0]) for key, value in conds.items()
+                         if isinstance(key, kind) and key.phase_name is None}
+            present = {key: value for key, value in fractions.items() if value > 0}
+            absent = [str(key.species) for key in fractions if key not in present]
+            if len(fractions) == len(components) - 1 and 1 - sum(present.values()) < MIN_SITE_FRACTION:
+                absent.extend(set(map(str, components)) - {str(key.species) for key in fractions})
+                del conds[max(present, key=present.get)]
+            for key in fractions.keys() - present.keys():
+                del conds[key]
+            for component in absent:
+                conds[v.MU(component)] = ABSENT_POTENTIAL
+        return conds
 
     @classmethod
     def from_dict(cls, d):
@@ -124,11 +139,15 @@ class Conditions:
             vals = unpack_condition(value)
             if isinstance(vals, Q_):
                 vals = vals.to(prop.implementation_units).magnitude
+            minimum = MIN_SITE_FRACTION if isinstance(prop, v.SiteFraction) else self.minimum_composition
             # "Zero" composition is a common pattern. Do not warn for that case.
-            if np.any(np.logical_and(np.asarray(vals) < self.minimum_composition, np.asarray(vals) > 0)):
+            if np.any(np.logical_and(np.asarray(vals) < minimum, np.asarray(vals) > 0)):
                 warnings.warn(
-                    f"Some specified compositions are below the minimum allowed composition of {self.minimum_composition}.")
-            value = [min(max(val, self.minimum_composition), 1-self.minimum_composition) for val in vals]
+                    f"Some specified compositions are below the minimum allowed composition of {minimum}.")
+            value = [min(max(val, minimum), 1-minimum) for val in vals]
+            if not isinstance(prop, v.SiteFraction) and prop.phase_name is None:
+                # Zero and one are exact: a component with no amount is absent (without_absent_components)
+                value = [val if val in (0, 1) else clipped for val, clipped in zip(vals, value)]
         else:
             value = unpack_condition(value)
 

@@ -164,11 +164,7 @@ def _solve_eq_at_conditions(properties, phase_records, grid, conds_keys, state_v
         state_variable_values = [cur_conds[state_variables[str_state_variables.index(key)]] for key in str_state_variables]
         state_variable_values = np.array(state_variable_values)
         # sum of independently specified components
-        mole_fraction_keys = [key for key in cur_conds if str(key).startswith('X_')]
-        mole_fractions = Conditions.with_dependent_component([float(cur_conds[key]) for key in mole_fraction_keys],
-                                                             prop_MU_values.shape[-1], 0.0)
-        cur_conds.update(zip(mole_fraction_keys, mole_fractions))
-        indep_sum = np.sum(mole_fractions)
+        indep_sum = np.sum([float(val) for i, val in cur_conds.items() if str(i).startswith('X_')])
         if indep_sum > 1 + MIN_COMPOSITION:
             # Sum of independent component mole fractions greater than one
             # Skip this condition set

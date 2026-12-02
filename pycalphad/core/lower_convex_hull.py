@@ -84,14 +84,11 @@ def lower_convex_hull(global_grid, state_variables, conds_keys, phase_record_fac
         idx_fixed_lincomb_molefrac_coefs = []
         idx_fixed_lincomb_molefrac_rhs = []
         idx_fixed_chempot_indices = []
-        mole_fraction_rows = []
+        point_conds = {conds_keys[str_conds_keys.index(str_cond_key)]: result_array.coords[str_cond_key][primary_index[coord_idx]]
+                       for coord_idx, str_cond_key in enumerate(sorted(result_array.coords.keys())) if str_cond_key in str_conds_keys}
+        point_conds = Conditions.without_absent_components(point_conds, result_array.coords['component'])
 
-        for coord_idx, str_cond_key in enumerate(sorted(result_array.coords.keys())):
-            try:
-                cond_key = conds_keys[str_conds_keys.index(str_cond_key)]
-            except ValueError:
-                continue
-            rhs = result_array.coords[str_cond_key][primary_index[coord_idx]]
+        for cond_key, rhs in point_conds.items():
             if isinstance(cond_key, IndependentPotential):
                 # Already handled above in construction of grid_index
                 continue
@@ -119,7 +116,6 @@ def lower_convex_hull(global_grid, state_variables, conds_keys, phase_record_fac
                 component_idx = result_array.coords['component'].index(str(cond_key.species))
                 coef_vector = np.zeros(num_comps)
                 coef_vector[component_idx] = 1
-                mole_fraction_rows.append(len(idx_fixed_lincomb_molefrac_rhs))
                 idx_fixed_lincomb_molefrac_coefs.append(coef_vector)
                 idx_fixed_lincomb_molefrac_rhs.append(rhs)
             elif isinstance(cond_key, SystemMolesType):
@@ -156,9 +152,6 @@ def lower_convex_hull(global_grid, state_variables, conds_keys, phase_record_fac
 
         idx_fixed_lincomb_molefrac_coefs = np.atleast_2d(idx_fixed_lincomb_molefrac_coefs)
         idx_fixed_lincomb_molefrac_rhs = np.atleast_1d(idx_fixed_lincomb_molefrac_rhs)
-        # A target on the edge of the grid is in none of its simplices: start with the dependent component present
-        idx_fixed_lincomb_molefrac_rhs[mole_fraction_rows] = Conditions.with_dependent_component(
-            idx_fixed_lincomb_molefrac_rhs[mole_fraction_rows], num_comps, Conditions.minimum_composition)
         idx_fixed_chempot_indices = np.array(idx_fixed_chempot_indices, dtype=np.uintp)
 
         idx_result_array_NP_values = result_array_NP_values[it.multi_index]

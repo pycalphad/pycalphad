@@ -64,6 +64,7 @@ cdef public class PhaseRecord(object)[type PhaseRecordType, object PhaseRecordOb
     cdef public double[::1] molar_masses
     cdef public double[::1] parameters
     cdef public int phase_dof
+    cdef public int[:, ::1] element_in_constituent
     cdef public int num_statevars
     cdef public unicode phase_name 
     cpdef void prop(self, double[::1] out, double[::1] dof, string property_name) except * nogil

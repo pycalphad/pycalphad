@@ -2,13 +2,14 @@ cimport cython
 import numpy as np
 cimport numpy as np
 from pycalphad.core.composition_set cimport CompositionSet
-from pycalphad.core.constants import MIN_DRIVING_FORCE, MIN_PHASE_AMOUNT, MIN_SITE_FRACTION
+from pycalphad.core.constants import ABSENT_POTENTIAL, MIN_DRIVING_FORCE, MIN_PHASE_AMOUNT, MIN_SITE_FRACTION
 cimport scipy.linalg.cython_lapack as cython_lapack
 from libc.stdlib cimport malloc, free
-from libc.math cimport isnan, sqrt, fabs, fmax, fmin, exp, frexp, ldexp, INFINITY
+from libc.math cimport isnan, sqrt, fabs, fmax, fmin, exp, log, frexp, ldexp, INFINITY
 from libc.float cimport DBL_EPSILON
 
 cdef double MIN_SITE_FRACTION_LIMIT = MIN_SITE_FRACTION
+cdef double ABSENT_POTENTIAL_VALUE = ABSENT_POTENTIAL
 cdef double POTENTIAL_SCALE = 8192  # J/mol
 # Site fractions have converged when no Newton step is larger than this, relative to the site fraction
 cdef double SITE_FRACTION_RTOL = 1e-8
@@ -379,8 +380,7 @@ cdef void write_row_fixed_mole_amount(double[:] out_row, double* out_rhs, int co
 
 
 cdef void fill_equilibrium_system(double[::1,:] equilibrium_matrix, double[::1] equilibrium_rhs,
-                                  SystemSpecification spec, SystemState state,
-                                  double[:, ::1] mole_fraction_coefficients, double[::1] mole_fraction_rhs):
+                                  SystemSpecification spec, SystemState state):
     cdef int stable_idx, idx, component_row_offset, component_idx, fixed_idx, free_idx
     cdef int fixed_component_idx, comp_idx, system_amount_index, fixed_molefrac_cond_idx
     cdef CompositionSet compset
@@ -388,7 +388,7 @@ cdef void fill_equilibrium_system(double[::1,:] equilibrium_matrix, double[::1] 
     cdef int num_components = state.chemical_potentials.shape[0]
     cdef int num_stable_phases = state.free_stable_compset_indices.shape[0]
     cdef int num_fixed_phases = spec.fixed_stable_compset_indices.shape[0]
-    cdef int num_fixed_mole_fraction_conditions = mole_fraction_rhs.shape[0]
+    cdef int num_fixed_mole_fraction_conditions = spec.prescribed_mole_fraction_rhs.shape[0]
     cdef double prefactor, component_residual, system_residual
 
     for stable_idx in range(state.free_stable_compset_indices.shape[0]):
@@ -418,8 +418,8 @@ cdef void fill_equilibrium_system(double[::1,:] equilibrium_matrix, double[::1] 
         # 2. Contribute to the row of all fixed mole fraction conditions
         component_row_offset = num_stable_phases + num_fixed_phases
         for fixed_molefrac_cond_idx in range(num_fixed_mole_fraction_conditions):
-            for component_idx in range(mole_fraction_coefficients.shape[1]):
-                prefactor = mole_fraction_coefficients[fixed_molefrac_cond_idx, component_idx]
+            for component_idx in range(spec.prescribed_mole_fraction_coefficients.shape[1]):
+                prefactor = spec.prescribed_mole_fraction_coefficients[fixed_molefrac_cond_idx, component_idx]
                 write_row_fixed_mole_fraction(equilibrium_matrix[component_row_offset + fixed_molefrac_cond_idx, :],
                                             &equilibrium_rhs[component_row_offset + fixed_molefrac_cond_idx],
                                             component_idx, spec.free_chemical_potential_indices,
@@ -449,8 +449,8 @@ cdef void fill_equilibrium_system(double[::1,:] equilibrium_matrix, double[::1] 
         # 2. Contribute to the row of all fixed mole fraction conditions
         component_row_offset = num_stable_phases + num_fixed_phases
         for fixed_molefrac_cond_idx in range(num_fixed_mole_fraction_conditions):
-            for component_idx in range(mole_fraction_coefficients.shape[1]):
-                prefactor = mole_fraction_coefficients[fixed_molefrac_cond_idx, component_idx]
+            for component_idx in range(spec.prescribed_mole_fraction_coefficients.shape[1]):
+                prefactor = spec.prescribed_mole_fraction_coefficients[fixed_molefrac_cond_idx, component_idx]
                 write_row_fixed_mole_fraction(equilibrium_matrix[component_row_offset + fixed_molefrac_cond_idx, :],
                                             &equilibrium_rhs[component_row_offset + fixed_molefrac_cond_idx],
                                             component_idx, spec.free_chemical_potential_indices,
@@ -479,9 +479,9 @@ cdef void fill_equilibrium_system(double[::1,:] equilibrium_matrix, double[::1] 
     system_amount_index = component_row_offset + num_fixed_mole_fraction_conditions
     for fixed_molefrac_cond_idx in range(num_fixed_mole_fraction_conditions):
         component_residual = 0.0
-        for comp_idx in range(mole_fraction_coefficients.shape[1]):
-            component_residual += mole_fraction_coefficients[fixed_molefrac_cond_idx, comp_idx] * state.mole_fractions[comp_idx]
-        component_residual -= mole_fraction_rhs[fixed_molefrac_cond_idx]
+        for comp_idx in range(spec.prescribed_mole_fraction_coefficients.shape[1]):
+            component_residual += spec.prescribed_mole_fraction_coefficients[fixed_molefrac_cond_idx, comp_idx] * state.mole_fractions[comp_idx]
+        component_residual -= spec.prescribed_mole_fraction_rhs[fixed_molefrac_cond_idx]
         equilibrium_rhs[component_row_offset + fixed_molefrac_cond_idx] -= component_residual
     system_residual = state.system_amount - spec.prescribed_system_amount
     equilibrium_rhs[system_amount_index] -= system_residual
@@ -507,19 +507,6 @@ cdef class SystemSpecification:
         # Gibbs phase rule: every stable composition set fixes one of the free potentials
         self.max_num_free_stable_phases = len(free_chemical_potential_indices) + len(free_statevar_indices) - len(fixed_stable_compset_indices)
         self.debugging_output = debugging_output
-        # Mole fractions prescribed for all components but one imply the balance of that one only as the difference
-        # of theirs, which is lost to rounding when it is dilute. The Newton steps balance it in place of the
-        # largest one.
-        coefficients = np.array(prescribed_mole_fraction_coefficients)
-        rhs = np.array(prescribed_mole_fraction_rhs)
-        dependent = np.flatnonzero(np.all(coefficients == 0, axis=0))
-        if 0 < len(rhs) == num_components - 1 and len(dependent) == 1 and np.all(np.sort(coefficients, axis=1)[:, -2:] == [0, 1]) \
-                and 1 - rhs.sum() < rhs.max():
-            coefficients[rhs.argmax(), :] = 0
-            coefficients[rhs.argmax(), dependent[0]] = 1
-            rhs[rhs.argmax()] = max(1 - rhs.sum(), 0)
-        self.balance_coefficients = coefficients
-        self.balance_rhs = rhs
 
     def __getstate__(self):
         return (self.num_statevars, self.num_components, self.prescribed_system_amount,
@@ -639,6 +626,7 @@ cdef class CompsetState:
     cdef double[::1] negative_curvature_step
     cdef bint has_negative_curvature
     cdef double[::1, :] restoring_matrix
+    cdef double[:, ::1] constraint_basis
     cdef double[::1] restoring_multipliers
 
     def __cinit__(self, *args, **kwargs):
@@ -672,6 +660,7 @@ cdef class CompsetState:
         self.negative_curvature_step = np.zeros(num_dof)
         self.has_negative_curvature = False
         self.restoring_matrix = np.zeros((num_cons, num_cons), order='F')
+        self.constraint_basis = np.zeros((num_cons, num_dof))
         self.restoring_multipliers = np.zeros(num_cons)
 
     def __getstate__(self):
@@ -694,6 +683,38 @@ cdef class CompsetState:
         compset.phase_record.internal_cons_func(self.constraints, x)
         if compset.num_phase_local_conditions > 0:
             compset.phase_record.phase_local_cons_func(self.constraints[num_internal_cons:], x, compset.phase_local_cons_func)
+
+    @cython.boundscheck(False)
+    cdef void drop_dependent_constraints(self, int num_dof) noexcept nogil:
+        """
+        Take out of the phase matrix the constraints that the constituents left in it cannot answer on their own: a
+        row of the constraint Jacobian that depends on the rows before it (Gram-Schmidt), like the charge balance of
+        a sublattice model left with one constituent per sublattice.
+        """
+        cdef int row, previous, k
+        cdef double norm, initial_norm, projection
+        for row in range(self.constraint_basis.shape[0]):
+            initial_norm = 0
+            for k in range(num_dof):
+                self.constraint_basis[row, k] = self.phase_matrix[num_dof + row, k]
+                initial_norm += self.constraint_basis[row, k] ** 2
+            for previous in range(row):
+                projection = 0
+                for k in range(num_dof):
+                    projection += self.constraint_basis[previous, k] * self.constraint_basis[row, k]
+                for k in range(num_dof):
+                    self.constraint_basis[row, k] -= projection * self.constraint_basis[previous, k]
+            norm = 0
+            for k in range(num_dof):
+                norm += self.constraint_basis[row, k] ** 2
+            if norm <= 1e-12 * initial_norm:
+                self.constraint_basis[row, :] = 0
+                self.phase_matrix[num_dof + row, :] = 0
+                self.phase_matrix[:, num_dof + row] = 0
+                self.phase_matrix[num_dof + row, num_dof + row] = -1
+            else:
+                for k in range(num_dof):
+                    self.constraint_basis[row, k] /= sqrt(norm)
 
     @cython.boundscheck(False)
     cdef void evaluate(self, CompositionSet compset, double[::1] x, double[::1] chemical_potentials,
@@ -725,6 +746,16 @@ cdef class CompsetState:
         self.evaluate_constraints(compset, x)
 
         compute_phase_matrix(self.phase_matrix, self.hess, self.cons_jac_tmp, self.phase_local_jac_tmp, self.mass_hess_tmp, compset, num_statevars, chemical_potentials, x)
+        # The constituents of an absent component (Conditions.without_absent_components) are no part of the phase:
+        # they have no say in the steps of the others
+        for comp_idx in range(num_components):
+            if chemical_potentials[comp_idx] == ABSENT_POTENTIAL_VALUE:
+                for i in range(num_phase_dof):
+                    if compset.phase_record.element_in_constituent[comp_idx, i]:
+                        self.phase_matrix[i, :] = 0
+                        self.phase_matrix[:, i] = 0
+                        self.phase_matrix[i, i] = 1
+                self.drop_dependent_constraints(num_phase_dof)
         self.has_negative_curvature = invert_phase_matrix(self.full_e_matrix, self.phase_matrix, x[num_statevars:], &self.ipiv[0],
                                                           curvature_correction, self.negative_curvature_step)
 
@@ -748,6 +779,14 @@ cdef class CompsetState:
             self.moles_normalization += self.masses[comp_idx, 0]
             for i in range(num_phase_dof+num_statevars):
                 self.moles_normalization_grad[i] += self.mass_jac[comp_idx, i]
+        # The constituents of an absent component go to the lower limit
+        for comp_idx in range(num_components):
+            if chemical_potentials[comp_idx] == ABSENT_POTENTIAL_VALUE:
+                for i in range(num_phase_dof):
+                    if compset.phase_record.element_in_constituent[comp_idx, i]:
+                        self.c_G[i] = x[num_statevars + i] * log(MIN_SITE_FRACTION_LIMIT / x[num_statevars + i])
+                        self.c_statevars[i, :] = 0
+                        self.c_component[:, i] = 0
         # A site fraction at its lower limit that these chemical potentials would lower stays there: its step is
         # only its response to their change, or the mass balance would count on a decrease that cannot happen.
         for i in range(num_phase_dof):
@@ -890,8 +929,7 @@ cpdef construct_equilibrium_system(SystemSpecification spec, SystemState state, 
     cdef int size = equilibrium_system_size(spec, state, num_reserved_rows)
     equilibrium_matrix = np.zeros((size, size), order='F')  # Fortran ordering required by call into lapack
     equilibrium_rhs = np.zeros(size)
-    fill_equilibrium_system(equilibrium_matrix, equilibrium_rhs, spec, state,
-                            spec.prescribed_mole_fraction_coefficients, spec.prescribed_mole_fraction_rhs)
+    fill_equilibrium_system(equilibrium_matrix, equilibrium_rhs, spec, state)
     return equilibrium_matrix, equilibrium_rhs
 
 cdef void phase_amount_differentials_to_atoms(SystemSpecification spec, SystemState state,
@@ -966,6 +1004,10 @@ cpdef fixed_component_differential(SystemSpecification spec, SystemState state, 
         if np.all(np.asarray(spec.prescribed_mole_fraction_coefficients[i]) == comparison_array):
             component_was_fixed = True
     if not component_was_fixed:
+        if ABSENT_POTENTIAL in np.asarray(spec.initial_chemical_potentials)[spec.fixed_chemical_potential_indices]:
+            # A component is absent (Conditions.without_absent_components): on the edge of the composition space
+            # there is no derivative along a composition
+            return np.full(spec.num_components, np.nan), np.full(spec.num_statevars, np.nan), np.full(len(state.compsets), np.nan)
         raise ValueError('Target component was not fixed in the present calculation')
 
     delta_chemical_potentials = np.zeros(spec.num_components)
@@ -1095,7 +1137,7 @@ cpdef double[::1] solve_state(SystemSpecification spec, SystemState state):
         state._equilibrium_rhs[:] = 0
     equilibrium_matrix = state._equilibrium_matrix
     equilibrium_soln = state._equilibrium_rhs
-    fill_equilibrium_system(equilibrium_matrix, equilibrium_soln, spec, state, spec.balance_coefficients, spec.balance_rhs)
+    fill_equilibrium_system(equilibrium_matrix, equilibrium_soln, spec, state)
 
     # The system is written for the chemical potentials. Solving for their change instead keeps the error of the
     # solve relative to the step: against potentials of 1e5 J/mol, phase amounts would stay above the mass tolerance.

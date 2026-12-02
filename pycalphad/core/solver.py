@@ -50,11 +50,13 @@ class Solver(SolverBase):
 
         """
         # Prevent circular import
+        from pycalphad.core.conditions import Conditions
         from pycalphad.variables import ChemicalPotential, MassFraction, MoleFraction, \
             SiteFraction
         compsets = composition_sets
         state_variables = compsets[0].phase_record.state_variables
         nonvacant_elements = compsets[0].phase_record.nonvacant_elements
+        conditions = Conditions.without_absent_components(conditions, nonvacant_elements)
         num_statevars = len(state_variables)
         num_components = len(nonvacant_elements)
         chemical_potentials = np.zeros(num_components)
@@ -120,13 +122,14 @@ class Solver(SolverBase):
             el = nonvacant_elements[fixed_chempot_index]
             chemical_potentials[fixed_chempot_index] = conditions.get(ChemicalPotential(el))
         # Start from the hyperplane through the composition sets. The solver changes the chemical potentials as little
-        # as the equilibrium needs, so where it leaves them undetermined they stay near this starting point.
+        # as the equilibrium needs, so where it leaves them undetermined they stay near this starting point. A
+        # component that is dilute in every composition set does not tilt it.
         compositions = np.array([compset.X for compset in compsets])
         energies = np.array([compset.energy for compset in compsets])
         energies -= compositions[:, fixed_chemical_potential_indices] @ chemical_potentials[fixed_chemical_potential_indices]
         if np.all(np.isfinite(energies)):
             chemical_potentials[free_chemical_potential_indices] = np.linalg.lstsq(
-                compositions[:, free_chemical_potential_indices], energies, rcond=None)[0]
+                compositions[:, free_chemical_potential_indices], energies, rcond=np.sqrt(np.finfo(np.float64).eps))[0]
         fixed_statevar_indices = []
         for statevar_idx, statevar in enumerate(state_variables):
             if str(statevar) in [str(k) for k in conditions.keys()]:
