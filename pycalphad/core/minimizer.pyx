@@ -2,7 +2,7 @@ cimport cython
 import numpy as np
 cimport numpy as np
 from pycalphad.core.composition_set cimport CompositionSet
-from pycalphad.core.constants import ABSENT_POTENTIAL, MIN_DRIVING_FORCE, MIN_PHASE_AMOUNT, MIN_SITE_FRACTION
+from pycalphad.core.constants import ABSENT_POTENTIAL, MIN_DRIVING_FORCE, MIN_SITE_FRACTION
 cimport scipy.linalg.cython_lapack as cython_lapack
 from libc.stdlib cimport malloc, free
 from libc.math cimport isnan, sqrt, fabs, fmax, fmin, exp, log, frexp, ldexp, INFINITY
@@ -594,14 +594,12 @@ cdef class SystemSpecification:
             eq_soln = solve_state(self, state)
             if not self.post_solve_hook(state):
                 break
-            if remove_depleted_phase(self, state, eq_soln):
-                continue
             if self.check_convergence(state):
                 if not add_metastable_phase(self, state, True):
                     converged = True
                     take_last_step(self, state, eq_soln)
                     break
-            else:
+            elif not remove_depleted_phase(self, state, eq_soln):
                 compute_step(self, state, eq_soln)
                 advance_state(self, state, eq_soln)
                 if np.sum(state.phase_amt) <= 0 or not merge_composition_sets(self, state):
@@ -1401,14 +1399,13 @@ cdef void advance_state(SystemSpecification spec, SystemState state, double[::1]
     cdef CompositionSet compset
     cdef CompsetState csst
     cdef double[::1] x
-    cdef double energy, slope, gradient, resolution, step_size
+    cdef double energy, slope, gradient, resolution, step_size, amount
     cdef bint descended
     for i in range(state.free_stable_compset_indices.shape[0]):
         idx = state.free_stable_compset_indices[i]
-        state.phase_amt[idx] += state.step_size * equilibrium_soln[num_free_chempots + i]
-        if state.phase_amt[idx] < MIN_PHASE_AMOUNT * spec.prescribed_system_amount:
-            # Below the resolution of the mass balance
-            state.phase_amt[idx] = 0
+        amount = state.phase_amt[idx] + state.step_size * equilibrium_soln[num_free_chempots + i]
+        # The composition set that stops the step (compute_step) has none left: the rest is its rounding error
+        state.phase_amt[idx] = amount if amount > DBL_EPSILON * state.phase_amt[idx] else 0
     for idx in range(len(state.compsets)):
         for statevar_idx in range(state.delta_statevars.shape[0]):
             state.dof[idx, statevar_idx] += state.delta_statevars[statevar_idx]
@@ -1485,14 +1482,14 @@ cdef bint remove_depleted_phase(SystemSpecification spec, SystemState state, dou
     """
     Remove from the equilibrium the composition set with no amount left that the Newton step would take the most from.
 
-    A composition set whose amount reaches zero stays for the next step. If that step takes nothing from it, it is
-    stable with zero amount, where the mass balance leaves it none, and its row keeps the chemical potentials on its
-    hyperplane.
+    A composition set whose amount reaches zero stays for the next step. Where the state then meets the conditions
+    (check_convergence), it is stable with zero amount and its row keeps the chemical potentials on its hyperplane.
+    Where it does not and the step would take more from it, the others can only meet the conditions without it.
     """
     cdef int num_free_chempots = spec.free_chemical_potential_indices.shape[0]
     cdef int i, idx
     cdef int leaving_idx = -1
-    cdef double largest_decrease = MIN_PHASE_AMOUNT * spec.prescribed_system_amount
+    cdef double largest_decrease = 0
     for i in range(state.free_stable_compset_indices.shape[0]):
         idx = state.free_stable_compset_indices[i]
         if state.phase_amt[idx] <= 0 and -equilibrium_soln[num_free_chempots + i] > largest_decrease:
