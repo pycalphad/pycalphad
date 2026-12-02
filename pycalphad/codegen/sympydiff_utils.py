@@ -29,7 +29,7 @@ functions or PhaseRecords. The following issues track this behavior:
 """
 from pycalphad.core.cache import lru_cache
 from pycalphad.core.utils import wrap_symbol
-from symengine import Add, Basic, ComplexDouble, Piecewise, sympify, lambdify, I, zoo, oo, have_llvm
+from symengine import Add, Basic, ComplexDouble, Integer, Piecewise, Pow, RealDouble, sympify, lambdify, I, zoo, oo, have_llvm
 from collections import namedtuple
 
 BuildFunctionsResult = namedtuple('BuildFunctionsResult', ['func', 'grad', 'hess'])
@@ -88,6 +88,9 @@ def _canonical_real_graph(expr):
                 args.sort(key=Basic.__hash__)
             elif isinstance(e, Piecewise):
                 args = zip(args[::2], args[1::2])
+            elif isinstance(e, Pow) and isinstance(args[1], RealDouble) and float(args[1]).is_integer():
+                # An integer exponent written as a double (T**2.0 from a TDB) would compile to a call of pow()
+                args[1] = Integer(int(float(args[1])))
             out = rebuilt[e] = type(e)(*args)
         return out
 
