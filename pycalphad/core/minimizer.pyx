@@ -684,7 +684,7 @@ cdef class SystemSpecification:
                     take_last_step(self, state, eq_soln)
                     release_unneeded_amounts(self, state)
                     break
-            elif not (remove_depleted_phase(self, state, eq_soln) or replace_unreachable_phase(self, state)):
+            elif not (replace_unreachable_phase(self, state) or remove_depleted_phase(self, state, eq_soln)):
                 compute_step(self, state, eq_soln)
                 advance_state(self, state, eq_soln)
                 if np.sum(state.phase_amt) <= 0 or not merge_composition_sets(self, state):

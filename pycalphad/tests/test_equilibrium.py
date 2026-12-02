@@ -1565,6 +1565,10 @@ def test_eq_two_models_of_one_phase_at_one_composition(load_database):
     eq = equilibrium(dbf, ["AL", "FE", "VA"], ["BCC_A2", "A2_VA"], conds)
     assert set(np.unique(eq.Phase.values.squeeze())) - {""} == {"A2_VA"}
     assert_allclose(eq.GM.values.squeeze(), -65604.5867, atol=1e-3)
+    # Which of the two leaves does not hang on the sign of a rounding error (a few of these points did)
+    eq = equilibrium(dbf, ["AL", "FE", "VA"], ["BCC_A2", "A2_VA"], {**conds, v.T: 1200, v.X("FE"): (0.02, 0.99, 0.02)})
+    assert set(np.unique(eq.Phase.values.squeeze())) - {""} == {"A2_VA"}
+    assert not np.any(np.isnan(eq.GM.values))
 
 
 
