@@ -135,24 +135,28 @@ class Conditions:
             raise IndexError(f"{item} is not a condition")
         del self._conds[idx]
     
+    def _fractions_within_limits(self, prop, fractions):
+        """
+        Fractions clipped to their limits. Of the mole and mass fractions of the system, zero and one are exact: a
+        component with no amount is absent (without_absent_components). What the lower limit of the site fractions
+        leaves of an absent component in a result is zero as well.
+        """
+        minimum = MIN_SITE_FRACTION if isinstance(prop, v.SiteFraction) else self.minimum_composition
+        exact = 100 * MIN_SITE_FRACTION if not isinstance(prop, v.SiteFraction) and prop.phase_name is None else -np.inf
+        within = [0.0 if fraction < exact else 1.0 if 1 - fraction < exact else min(max(fraction, minimum), 1 - minimum)
+                  for fraction in fractions]
+        # "Zero" composition is a common pattern. Do not warn for that case.
+        if any(0 < fraction < minimum <= clipped for fraction, clipped in zip(fractions, within)):
+            warnings.warn(f"Some specified compositions are below the minimum allowed composition of {minimum}.")
+        return within
+
     def __setitem__(self, item, value):
         prop = as_property(item)
         if isinstance(prop, (v.MoleFraction, v.MassFraction, v.SiteFraction)):
             vals = unpack_condition(value)
             if isinstance(vals, Q_):
                 vals = vals.to(prop.implementation_units).magnitude
-            minimum = MIN_SITE_FRACTION if isinstance(prop, v.SiteFraction) else self.minimum_composition
-            if not isinstance(prop, v.SiteFraction) and prop.phase_name is None:
-                # Zero and one are exact: a component with no amount is absent (without_absent_components). What
-                # the lower limit of the site fractions leaves of an absent component in a result is zero as well.
-                vals = [0.0 if val < 100 * MIN_SITE_FRACTION else 1.0 if val > 1 - 100 * MIN_SITE_FRACTION else val for val in vals]
-            # "Zero" composition is a common pattern. Do not warn for that case.
-            if np.any(np.logical_and(np.asarray(vals) < minimum, np.asarray(vals) > 0)):
-                warnings.warn(
-                    f"Some specified compositions are below the minimum allowed composition of {minimum}.")
-            value = [min(max(val, minimum), 1-minimum) for val in vals]
-            if not isinstance(prop, v.SiteFraction) and prop.phase_name is None:
-                value = [val if val in (0, 1) else clipped for val, clipped in zip(vals, value)]
+            value = self._fractions_within_limits(prop, vals)
         else:
             value = unpack_condition(value)
 
