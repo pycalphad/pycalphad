@@ -90,16 +90,21 @@ cdef int num_negative_eigenvalues(double* factor, int* ipiv, int N) noexcept nog
     return count
 
 @cython.boundscheck(False)
-cdef void reflect_negative_curvature(double* matrix, int n, int m, double* lowest_direction) noexcept nogil:
+cdef void reflect_negative_curvature(double* matrix, int n, int m, double* lowest_direction, double* gradient) noexcept nogil:
     """
     In the phase matrix [[H, J^T], [J, 0]] (n + m square, C order), replace each negative eigenvalue lambda of the
-    reduced Hessian Z^T H Z by max(|lambda|, MIN_CURVATURE), so that Newton steps go down along its eigenvector as far
-    as they would have gone up. Z is an orthonormal basis of the null space of J (from the QR factorization of J^T).
-    Directions of positive curvature are unchanged. lowest_direction (n) is the eigenvector of the lowest eigenvalue.
+    reduced Hessian Z^T H Z by |lambda|, so that Newton steps go down along its eigenvector as far as they would have
+    gone up. Z is an orthonormal basis of the null space of J (from the QR factorization of J^T). Directions of
+    positive curvature are unchanged. lowest_direction (n) is the eigenvector of the lowest eigenvalue.
+
+    Where the curvature is nearly zero that would be far: the step along an eigenvector is at most MAX_STEP, for the
+    `gradient` (n) at the chemical potentials of the matrix. Curvature and gradient have the scale of what a
+    direction moves (the few defects of a nearly stoichiometric phase), so the limit is on the step, not on the
+    curvature. A negative eigenvalue within rounding error of zero is no direction to follow and gets no step.
     """
-    # J/mol in sqrt(y)-scaled site fractions, where ideal mixing gives RT: keeps a nearly flat direction from becoming a
-    # nearly singular one
-    cdef double MIN_CURVATURE = 1.0
+    # In sqrt(y)-scaled site fractions: about a major constituent across its sublattice
+    cdef double MAX_STEP = 1.0
+    cdef double curvature, slope
     cdef int N = n + m
     cdef int r = n - m
     cdef int lwork = 64 * N
@@ -135,29 +140,36 @@ cdef void reflect_negative_curvature(double* matrix, int n, int m, double* lowes
     # Eigenvalues ascend; eigenvector k is column k of reduced
     k = 0
     while info == 0 and k < r and eigenvalues[k] < 0:
+        slope = 0
         for a in range(n):
             z[a] = 0
             for l in range(r):
                 z[a] += Q[(m + l) * n + a] * reduced[k * r + l]
+            slope += z[a] * gradient[a]
+        curvature = fmax(fabs(eigenvalues[0]), fabs(eigenvalues[r - 1]))
+        if fabs(eigenvalues[k]) > r * DBL_EPSILON * curvature:
+            curvature = fmax(fabs(eigenvalues[k]), fabs(slope) / MAX_STEP)
         for a in range(n):
             if k == 0:
                 lowest_direction[a] = z[a]
             for b in range(n):
-                matrix[a * N + b] += (fmax(fabs(eigenvalues[k]), MIN_CURVATURE) - eigenvalues[k]) * z[a] * z[b]
+                matrix[a * N + b] += (curvature - eigenvalues[k]) * z[a] * z[b]
         k += 1
     free(Q)
 
 @cython.boundscheck(False)
 cdef bint invert_phase_matrix(double[:, ::1] inverse, double[:, ::1] phase_matrix, double[::1] site_fractions,
-                              int* ipiv, bint curvature_correction, double[::1] negative_curvature_step) noexcept nogil:
+                              int* ipiv, bint curvature_correction, double[::1] negative_curvature_step,
+                              double[::1] gradient) noexcept nogil:
     """
     Inverse of the phase matrix K = [[H, J^T], [J, 0]] from its symmetric indefinite (Bunch-Kaufman) factorization,
     with K scaled by diag(sqrt(y), 1) so that every constituent has its O(RT) ideal-mixing curvature.
 
     With curvature_correction, Newton steps from the inverse descend at fixed chemical potentials: H must be positive
     definite on the null space of J, which holds iff K has as many negative eigenvalues as J has rows (Sylvester; J has
-    full row rank). Where it has more, the negative curvature is reflected (reflect_negative_curvature) before
-    inverting. Returns whether it was, with the site fraction step of most negative curvature in negative_curvature_step.
+    full row rank). Where it has more, the negative curvature is reflected (reflect_negative_curvature, with the
+    `gradient` of G - mu.N in the site fractions) before inverting. Returns whether it was, with the site fraction
+    step of most negative curvature in negative_curvature_step.
     """
     cdef int N = phase_matrix.shape[0]
     cdef int num_dof = site_fractions.shape[0]
@@ -190,7 +202,9 @@ cdef bint invert_phase_matrix(double[:, ::1] inverse, double[:, ::1] phase_matri
         for i in range(N):
             for j in range(N):
                 factor[i * N + j] = scale[i] * phase_matrix[i, j] * scale[j]
-        reflect_negative_curvature(factor, num_dof, num_cons, &negative_curvature_step[0])
+        for i in range(num_dof):
+            work[i] = scale[i] * gradient[i]
+        reflect_negative_curvature(factor, num_dof, num_cons, &negative_curvature_step[0], work)
         for i in range(num_dof):
             negative_curvature_step[i] *= scale[i]
         corrected = True
@@ -771,6 +785,11 @@ cdef class CompsetState:
         self.evaluate_constraints(compset, x)
 
         compute_phase_matrix(self.phase_matrix, self.hess, self.cons_jac_tmp, self.phase_local_jac_tmp, self.mass_hess_tmp, compset, num_statevars, chemical_potentials, x)
+        # The gradient of G - mu.N in the site fractions (in c_G, which is filled below)
+        for i in range(num_phase_dof):
+            self.c_G[i] = self.grad[num_statevars + i]
+            for comp_idx in range(num_components):
+                self.c_G[i] -= chemical_potentials[comp_idx] * self.mass_jac[comp_idx, num_statevars + i]
         # The constituents of an absent component (Conditions.without_absent_components) are no part of the phase:
         # they have no say in the steps of the others
         for comp_idx in range(num_components):
@@ -780,9 +799,10 @@ cdef class CompsetState:
                         self.phase_matrix[i, :] = 0
                         self.phase_matrix[:, i] = 0
                         self.phase_matrix[i, i] = 1
+                        self.c_G[i] = 0
                 self.drop_dependent_constraints(num_phase_dof)
         self.has_negative_curvature = invert_phase_matrix(self.full_e_matrix, self.phase_matrix, x[num_statevars:], &self.ipiv[0],
-                                                          curvature_correction, self.negative_curvature_step)
+                                                          curvature_correction, self.negative_curvature_step, self.c_G)
 
         self.c_G[:] = 0
         self.c_statevars[:,:] = 0

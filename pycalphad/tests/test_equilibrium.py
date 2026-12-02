@@ -1565,3 +1565,15 @@ def test_eq_two_models_of_one_phase_at_one_composition(load_database):
     eq = equilibrium(dbf, ["AL", "FE", "VA"], ["BCC_A2", "A2_VA"], conds)
     assert set(np.unique(eq.Phase.values.squeeze())) - {""} == {"A2_VA"}
     assert_allclose(eq.GM.values.squeeze(), -65604.5867, atol=1e-3)
+
+
+
+@pytest.mark.solver
+@select_database("femns.tdb")
+def test_eq_ionic_liquid_with_few_cations_converges(load_database):
+    "Negative curvature of the size of a 1e-8 defect concentration is followed at its own scale (sulfur-rich liquid)."
+    dbf = load_database()
+    conds = {v.T: 800, v.P: 101325, v.N: 1, v.X("MN"): 0.04, v.X("S"): 0.6}
+    eq = equilibrium(dbf, ["FE", "MN", "S", "VA"], ["IONIC_LIQ"], conds)
+    assert_allclose(eq.GM.values.squeeze(), -79208.507, atol=1e-2)
+    assert_allclose(np.sort(eq.NP.values.squeeze()[:3]), [0.08615, 0.11108, 0.80277], atol=1e-5)
