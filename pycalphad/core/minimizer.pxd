@@ -12,6 +12,8 @@ cdef class SystemState:
     cdef readonly int[::1] stable_compset_indices
     cdef double system_amount
     cdef double[::1] mole_fractions
+    cdef double[::1] unreached_distances
+    cdef double[:, ::1] _phase_rows
     cdef double[::1, :] _equilibrium_matrix
     cdef double[::1] _equilibrium_rhs
     cdef int _equilibrium_size

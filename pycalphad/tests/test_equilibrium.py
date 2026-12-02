@@ -1553,3 +1553,15 @@ def test_eq_lattice_of_vacancies_is_not_a_phase(load_database):
     eq = equilibrium(dbf, ["AL", "NI", "VA"], ["BCC_B2", "FCC_L12"], conds)
     assert set(np.unique(eq.Phase.values.squeeze())) - {""} == {"FCC_L12"}
     assert_allclose(eq.GM.values.squeeze(), -86947.3454, atol=1e-3)
+
+
+@pytest.mark.solver
+@pytest.mark.filterwarnings("ignore:The order-disorder model for:UserWarning")
+@select_database("Al-Fe_sundman2009.tdb")
+def test_eq_two_models_of_one_phase_at_one_composition(load_database):
+    "Of two composition sets at one composition, 3e-5 J/mol apart, the lower one takes the amount (BCC_A2, A2_VA)."
+    dbf = load_database()
+    conds = {v.T: 1100, v.P: 101325, v.N: 1, v.X("FE"): 0.82}
+    eq = equilibrium(dbf, ["AL", "FE", "VA"], ["BCC_A2", "A2_VA"], conds)
+    assert set(np.unique(eq.Phase.values.squeeze())) - {""} == {"A2_VA"}
+    assert_allclose(eq.GM.values.squeeze(), -65604.5867, atol=1e-3)

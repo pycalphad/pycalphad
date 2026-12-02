@@ -14,6 +14,8 @@ cdef double ABSENT_POTENTIAL_VALUE = ABSENT_POTENTIAL
 cdef double POTENTIAL_SCALE = 8192  # J/mol
 # Site fractions have converged when no Newton step is larger than this, relative to the site fraction
 cdef double SITE_FRACTION_RTOL = 1e-8
+# A stable composition set is on the hyperplane of the chemical potentials within this, in J/mol-formula
+cdef double ALLOWED_PHASE_RESIDUAL = 1e-6
 
 @cython.boundscheck(False)
 cdef void lstsq(double *A, int M, int N, double* x, double rcond) noexcept nogil:
@@ -540,7 +542,6 @@ cdef class SystemSpecification:
         These are residuals of the state (solve_state), not sizes of the next step: where the conditions hardly
         determine a potential or an amount, the step is the rounding error of the solve and never becomes small.
         """
-        cdef double ALLOWED_PHASE_RESIDUAL = 1e-6  # J/mol-formula between a stable phase and the hyperplane
         cdef double MASS_RESIDUAL_RTOL = 1e-10  # of the terms of a condition, so that trace amounts are met as well
         cdef int row_idx, comp_idx
         cdef double residual, scale, term
@@ -600,7 +601,7 @@ cdef class SystemSpecification:
                     converged = True
                     take_last_step(self, state, eq_soln)
                     break
-            elif not remove_depleted_phase(self, state, eq_soln):
+            elif not (remove_depleted_phase(self, state, eq_soln) or replace_unreachable_phase(self, state)):
                 compute_step(self, state, eq_soln)
                 advance_state(self, state, eq_soln)
                 if np.sum(state.phase_amt) <= 0 or not merge_composition_sets(self, state):
@@ -1153,6 +1154,8 @@ cpdef double[::1] solve_state(SystemSpecification spec, SystemState state):
     if state._equilibrium_size != size:
         state._equilibrium_matrix = np.zeros((size, size), order='F')
         state._equilibrium_rhs = np.zeros(size)
+        state._phase_rows = np.zeros((size, size))
+        state.unreached_distances = np.zeros(size)
         state._equilibrium_size = size
     else:
         state._equilibrium_matrix[:, :] = 0
@@ -1181,7 +1184,15 @@ cpdef double[::1] solve_state(SystemSpecification spec, SystemState state):
     for i in range(spec.free_chemical_potential_indices.shape[0]):
         for row in range(size):
             equilibrium_matrix[row, i] *= POTENTIAL_SCALE
+    for row in range(num_phase_rows):
+        state.unreached_distances[row] = equilibrium_soln[row]
+        for i in range(size):
+            state._phase_rows[row, i] = equilibrium_matrix[row, i]
     lstsq(&equilibrium_matrix[0,0], size, size, &equilibrium_soln[0], size * DBL_EPSILON)
+    # What the solution leaves of the distances: nothing, unless the composition sets cannot all be on one hyperplane
+    for row in range(num_phase_rows):
+        for i in range(size):
+            state.unreached_distances[row] -= state._phase_rows[row, i] * equilibrium_soln[i]
     for i in range(spec.free_chemical_potential_indices.shape[0]):
         equilibrium_soln[i] *= POTENTIAL_SCALE
 
@@ -1556,48 +1567,69 @@ cdef bint merge_composition_sets(SystemSpecification spec, SystemState state):
     return True
 
 
-cdef int ratio_test(SystemSpecification spec, SystemState state, int entering_cs_idx):
+cdef int ratio_test(SystemSpecification spec, SystemState state, list stable, int entering_cs_idx):
     """
-    Return the index of the stable composition set that the entering composition set replaces, or -1 if it enters
-    beside them. By the simplex ratio test, that is the first to run out as the entering one grows under the
-    prescribed amounts and compositions. Those are rows of the equilibrium system, whose columns for the phase amounts
-    give the change of every stable amount. The amounts are moved to where it runs out (the pivot), so that none is
-    lost with it.
-
-    One has to leave at the Gibbs phase rule limit, and before it when the entering composition is a combination of
-    the stable ones (line compounds): together they could not all be on one hyperplane.
+    Return which of the `stable` composition sets the entering composition set replaces, or -1 if none gives way. By
+    the simplex ratio test, that is the first to run out as the entering one grows under the prescribed amounts and
+    compositions. Those are rows of the equilibrium system, whose columns for the phase amounts give the change of
+    every stable amount. The amounts are moved to where it runs out (the pivot), so that none is lost with it.
     """
     cdef int[::1] stable_cs_indices = state.free_stable_compset_indices
-    cdef int num_stable = stable_cs_indices.shape[0]
+    cdef int num_stable = len(stable)
     cdef int first_column = spec.free_chemical_potential_indices.shape[0]
     cdef int first_row = num_stable + 1 + spec.fixed_stable_compset_indices.shape[0]
     cdef int j
-    cdef int leaving_cs_idx = stable_cs_indices[0]
+    cdef int leaving_cs_idx = -1
     cdef double smallest_ratio = INFINITY
     cdef double[::1] changes
-    state.free_stable_compset_indices = np.append(stable_cs_indices, entering_cs_idx).astype(np.int32)
+    state.free_stable_compset_indices = np.array(stable + [entering_cs_idx], dtype=np.int32)
     equilibrium_matrix, _ = construct_equilibrium_system(spec, state, 0)
     state.free_stable_compset_indices = stable_cs_indices
-    stable_columns = equilibrium_matrix[first_row:, first_column:first_column + num_stable]
-    entering_column = equilibrium_matrix[first_row:, first_column + num_stable]
-    changes = np.linalg.lstsq(stable_columns, -entering_column, rcond=None)[0]
-    if num_stable < spec.max_num_free_stable_phases and \
-            np.linalg.norm(stable_columns @ changes + entering_column) > 1e-8 * np.linalg.norm(entering_column):
-        return -1
+    changes = np.linalg.lstsq(equilibrium_matrix[first_row:, first_column:first_column + num_stable],
+                              -equilibrium_matrix[first_row:, first_column + num_stable], rcond=None)[0]
     for j in range(num_stable):
-        if changes[j] < 0 and state.phase_amt[stable_cs_indices[j]] / -changes[j] < smallest_ratio:
-            smallest_ratio = state.phase_amt[stable_cs_indices[j]] / -changes[j]
-            leaving_cs_idx = stable_cs_indices[j]
-    if smallest_ratio < INFINITY:
+        if changes[j] < 0 and state.phase_amt[stable[j]] / -changes[j] < smallest_ratio:
+            smallest_ratio = state.phase_amt[stable[j]] / -changes[j]
+            leaving_cs_idx = stable[j]
+    if leaving_cs_idx >= 0:
         for j in range(num_stable):
-            state.phase_amt[stable_cs_indices[j]] += smallest_ratio * changes[j]
-        state.phase_amt[entering_cs_idx] = smallest_ratio
+            state.phase_amt[stable[j]] += smallest_ratio * changes[j]
+        state.phase_amt[entering_cs_idx] += smallest_ratio
     return leaving_cs_idx
+
+
+cdef bint replace_unreachable_phase(SystemSpecification spec, SystemState state):
+    """
+    Where the solution of the equilibrium system leaves stable composition sets off the hyperplane, they cannot all be
+    on one: their compositions depend on each other (two of the same composition, as when phases of a database
+    describe the same one) and their energies do not agree. The one left the furthest below then grows at the
+    expense of the others until one of them runs out and leaves the equilibrium (ratio_test). Returns whether one
+    left.
+    """
+    cdef int i, leaving_idx
+    cdef int lowest = 0
+    cdef double largest_distance = 0
+    cdef list stable = list(state.free_stable_compset_indices)
+    for i in range(len(stable)):
+        largest_distance = fmax(largest_distance, fabs(state.unreached_distances[i]))
+        if state.unreached_distances[i] < state.unreached_distances[lowest]:
+            lowest = i
+    if largest_distance < ALLOWED_PHASE_RESIDUAL or len(stable) < 2:
+        return False
+    entering_idx = stable.pop(lowest)
+    leaving_idx = ratio_test(spec, state, stable, entering_idx)
+    if leaving_idx < 0:
+        return False
+    stable.remove(leaving_idx)
+    state.set_free_stable_compsets(spec, stable + [entering_idx])
+    return True
+
 
 cdef bint add_metastable_phase(SystemSpecification spec, SystemState state, bint refined):
     """
-    Add to the equilibrium the metastable composition set with the largest driving force: with zero amount, or in
-    place of the stable composition set that the simplex ratio test picks (ratio_test).
+    Add to the equilibrium, with zero amount, the metastable composition set with the largest driving force. At the
+    Gibbs phase rule limit it takes the place of the stable composition set that the simplex ratio test picks
+    (ratio_test).
 
     At convergence each is first minimized at the chemical potentials (`refined`, refine_site_fractions). Between
     steps only the configurations as they were left are judged: a composition set whose amount ran out on the way
@@ -1634,8 +1666,10 @@ cdef bint add_metastable_phase(SystemSpecification spec, SystemState state, bint
             entering_idx = idx
     if entering_idx < 0:
         return False
-    leaving_idx = ratio_test(spec, state, entering_idx)
-    if leaving_idx >= 0:
+    if len(stable) >= spec.max_num_free_stable_phases:
+        leaving_idx = ratio_test(spec, state, stable, entering_idx)
+        if leaving_idx < 0:
+            return False
         stable.remove(leaving_idx)
     state.times_compset_added[entering_idx] += 1
     state.set_free_stable_compsets(spec, stable + [entering_idx])
