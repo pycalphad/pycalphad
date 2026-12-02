@@ -1619,3 +1619,14 @@ def test_solver_two_orderings_at_one_composition_do_not_share_the_amount(load_da
     compsets[1].update(np.array([0.02, 0.98, 1e-12, 0.78, 0.22, 1e-12, 1.0]), 0.8, statevars)
     assert Solver().solve(compsets, conds).converged
     assert_allclose(sorted(compset.NP for compset in compsets), [0.0, 1.0], atol=1e-10)
+
+
+@pytest.mark.solver
+@select_database("halite_tivo.tdb")
+def test_eq_steps_that_make_up_for_held_constituents_are_not_steps(load_database):
+    "Halite with Ti+2, Ti+3 at the lower limit: V+3 and O-2 at 2e-5 keep the step that would take up their charge."
+    dbf = load_database()
+    conds = {v.N: 1, v.P: 101325, v.T: 800, v.X("TI"): 0.11, v.X("V"): 0.88}
+    eq = equilibrium(dbf, ["TI", "V", "O", "VA"], ["HALITE_B1"], conds)
+    assert_allclose(eq.GM.values.squeeze(), -31987.872, atol=1e-3)
+    assert_allclose(np.sort(eq.NP.values.squeeze()[:2]), [0.0529156, 0.9470844], atol=1e-6)
