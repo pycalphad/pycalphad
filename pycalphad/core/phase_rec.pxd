@@ -30,8 +30,6 @@ cdef class FastFunctionFactory:
     cpdef FastFunction get_cons_hess(self)
     cpdef int get_cons_len(self)
     cpdef FastFunction get_mole_fraction_func(self, unicode element_name)
-    cpdef FastFunction get_mole_fraction_grad(self, unicode element_name)
-    cpdef FastFunction get_mole_fraction_hess(self, unicode element_name)
     cpdef FastFunction get_mole_formula_func(self, unicode element_name)
     cpdef FastFunction get_mole_formula_grad(self, unicode element_name)
     cpdef FastFunction get_mole_formula_hess(self, unicode element_name)

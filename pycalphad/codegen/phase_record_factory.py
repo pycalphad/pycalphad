@@ -57,9 +57,10 @@ class PhaseRecordFactory(object):
     def get_phase_formula_moles_element(self, phase_name, element_name, per_formula_unit=True):
         mod = self.models[phase_name]
         # TODO: In principle, we should also check for undefs in mod.moles()
+        # The solver balances the moles per formula unit, with their derivatives. Mole fractions are only evaluated.
         return build_functions(mod.moles(element_name, per_formula_unit=per_formula_unit),
                                self.state_variables + mod.site_fractions,
-                               include_obj=True, include_grad=True, include_hess=True,
+                               include_obj=True, include_grad=per_formula_unit, include_hess=per_formula_unit,
                                parameters=self.param_symbols)
 
     @_cached

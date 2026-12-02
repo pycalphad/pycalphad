@@ -64,7 +64,8 @@ cdef class FastFunctionFactory:
                 self._cache_cur_idx += 1
                 if self._cache_cur_idx > self._cache.shape[0]:
                     raise ValueError('Cache error')
-                self._cache[self._cache_cur_idx] = FastFunction(self.phase_record_factory.get_phase_property(self.phase_name, (<bytes>property_name).decode('utf-8'), include_grad=True, include_hess=False).grad)
+                # The solver differentiates the formula energy twice: one build for its gradient and its Hessian
+                self._cache[self._cache_cur_idx] = FastFunction(self.phase_record_factory.get_phase_property(self.phase_name, (<bytes>property_name).decode('utf-8'), include_grad=True, include_hess=property_name == b'G').grad)
                 self._cache_property_map[cache_key] = self._cache_cur_idx
             it = self._cache_property_map.find(cache_key)
         return <void*>self._cache_ptr[deref(it).second]
@@ -78,7 +79,7 @@ cdef class FastFunctionFactory:
                 self._cache_cur_idx += 1
                 if self._cache_cur_idx > self._cache.shape[0]:
                     raise ValueError('Cache error')
-                self._cache[self._cache_cur_idx] = FastFunction(self.phase_record_factory.get_phase_property(self.phase_name, (<bytes>property_name).decode('utf-8'), include_grad=False, include_hess=True).hess)
+                self._cache[self._cache_cur_idx] = FastFunction(self.phase_record_factory.get_phase_property(self.phase_name, (<bytes>property_name).decode('utf-8'), include_grad=property_name == b'G', include_hess=True).hess)
                 self._cache_property_map[cache_key] = self._cache_cur_idx
             it = self._cache_property_map.find(cache_key)
         return <void*>self._cache_ptr[deref(it).second]
@@ -98,14 +99,6 @@ cdef class FastFunctionFactory:
     cpdef FastFunction get_mole_fraction_func(self, unicode element_name):
         return FastFunction(self.phase_record_factory.get_phase_formula_moles_element(self.phase_name,
                                 element_name, per_formula_unit=False).func)
-
-    cpdef FastFunction get_mole_fraction_grad(self, unicode element_name):
-        return FastFunction(self.phase_record_factory.get_phase_formula_moles_element(self.phase_name,
-                                element_name, per_formula_unit=False).grad)
-
-    cpdef FastFunction get_mole_fraction_hess(self, unicode element_name):
-        return FastFunction(self.phase_record_factory.get_phase_formula_moles_element(self.phase_name,
-                                element_name, per_formula_unit=False).hess)
 
     cpdef FastFunction get_mole_formula_func(self, unicode element_name):
         return FastFunction(self.phase_record_factory.get_phase_formula_moles_element(self.phase_name,
