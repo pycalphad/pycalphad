@@ -18,7 +18,8 @@ cdef double SITE_FRACTION_RTOL = 1e-8
 cdef double ALLOWED_PHASE_RESIDUAL = 1e-6
 
 @cython.boundscheck(False)
-cdef void lstsq(double *A, int M, int N, double* x, double rcond, bint equilibrate=True) noexcept nogil:
+cdef int lstsq(double *A, int M, int N, double* x, double rcond, bint equilibrate=True) noexcept nogil:
+    "Least-squares solution of A x = b in place of b (x), with singular values below rcond dropped. Returns the rank."
     # Note: This function will destroy input matrix A
     cdef int i, j, exponent
     cdef double largest
@@ -42,7 +43,8 @@ cdef void lstsq(double *A, int M, int N, double* x, double rcond, bint equilibra
         for i in range(N):
             x[i] = 0
     elif M == 1 and N == 1:
-        x[0] = x[0] / A[0] if A[0] != 0 else 0
+        rank = A[0] != 0
+        x[0] = x[0] / A[0] if rank else 0
     else:
         # Rows differ by orders of magnitude (the mass balance of a dilute component, the response of a nearly
         # stoichiometric phase to the potentials). Scaling each row by a power of two is exact and lets the rank
@@ -64,6 +66,7 @@ cdef void lstsq(double *A, int M, int N, double* x, double rcond, bint equilibra
     if info != 0:
         for i in range(N):
             x[i] = -1e19
+    return rank
 
 cpdef void lstsq_check_infeasible(double[:,::] A, double[::] b, double[::] out_x):
     # Note: This function will destroy input matrix A
@@ -1194,7 +1197,7 @@ cpdef double[::1] solve_state(SystemSpecification spec, SystemState state):
     """
     cdef double[::1,:] equilibrium_matrix  # Fortran ordering required by call into lapack
     cdef double[::1] equilibrium_soln
-    cdef int chempot_idx, i, row, cs_idx, size
+    cdef int chempot_idx, i, row, cs_idx, size, rank
     cdef int num_phase_rows = state.stable_compset_indices.shape[0]
     cdef CompsetState csst
     cdef CompositionSet compset
@@ -1257,11 +1260,14 @@ cpdef double[::1] solve_state(SystemSpecification spec, SystemState state):
         state.unreached_distances[row] = equilibrium_soln[row]
         for i in range(size):
             state._phase_rows[row, i] = equilibrium_matrix[row, i]
-    lstsq(&equilibrium_matrix[0,0], size, size, &equilibrium_soln[0], size * DBL_EPSILON)
-    # What the solution leaves of the distances: nothing, unless the composition sets cannot all be on one hyperplane
+    rank = lstsq(&equilibrium_matrix[0,0], size, size, &equilibrium_soln[0], size * DBL_EPSILON)
+    # What the solution leaves of the distances: nothing but its rounding error, unless a direction of the system was
+    # dropped. The composition sets then cannot all be on one hyperplane.
     for row in range(num_phase_rows):
-        for i in range(size):
+        for i in range(size if rank < size else 0):
             state.unreached_distances[row] -= state._phase_rows[row, i] * equilibrium_soln[i]
+        if rank == size:
+            state.unreached_distances[row] = 0
     for i in range(spec.free_chemical_potential_indices.shape[0]):
         equilibrium_soln[i] *= POTENTIAL_SCALE
 
