@@ -80,6 +80,8 @@ def _extend_ordered_if_subset_of_disorder(dbe: Database, active_species: list[st
         phase = copy.copy(phase)
         disordered_phase_name = phase.model_hints.get('disordered_phase')
         disordered_phase = dbe.phases[disordered_phase_name]
+        # Physical models of the disordered part (e.g. magnetic type definitions) apply unless the ordered phase sets its own
+        phase.model_hints = {**disordered_phase.model_hints, **phase.model_hints}
         # assume first sublattice is one that can get ordered and second (if exists) is interstitial sublattice
         disordered_phase_comps = set(disordered_phase.constituents[0]).intersection(active_species)
         interstitial_comps = None
@@ -332,6 +334,7 @@ class Model(object):
         self._symbols = {wrap_symbol(key): value for key, value in symbols.items()}
 
         self.models = OrderedDict()
+        self._partition = self._partition_variables(dbe)
         self.build_phase(dbe)
 
         for name, value in self.models.items():
@@ -542,7 +545,7 @@ class Model(object):
             # contribution of the endmember reference model to zero to preserve ideal
             # mixing in this model.
             mod_endmember_only.models['idmix'] = 0
-            if self.models.get('ord', S.Zero) != S.Zero:
+            if self._partition is not None:
                 warnings.warn(
                     f"{self.phase_name} is a partitioned model with an ordering energy "
                     "contribution. The choice of endmembers for the endmember "
@@ -794,6 +797,31 @@ class Model(object):
         Construct parameter in Redlich-Kister polynomial basis, using
         the Muggianu ternary parameter extension.
 
+        In the ordered phase of a partitioned model, the sum is partitioned (gh-318):
+        P(y) = P_dis(x) + P_ord(y) - P_ord(y = x), where x are quasi mole fractions.
+        Parameters of the disordered part match ``param_query`` as if they were
+        parameters of the ordered phase. Physical models evaluated from these sums
+        therefore use partitioned properties, see Section 5.8.6 of Lukas, Fries and Sundman.
+        """
+        ordered = self._redlich_kister_terms(phase, param_search, param_search(param_query))
+        part = getattr(self, '_partition', None)
+        if part is None or phase.name != self.phase_name:
+            return ordered
+        def as_ordered(array):
+            return tuple(array[i] for i in part['ordered_to_disordered'] if i < len(array))
+        disordered_params = [p for p in self._dbe.search(where('phase_name') == part['disordered_phase'].name)
+                             if param_query({**p, 'phase_name': phase.name, 'constituent_array': as_ordered(p['constituent_array'])})]
+        disordered = self._redlich_kister_terms(part['disordered_phase'], param_search, disordered_params)
+        disordered = part['formula_units_ratio'] * disordered.xreplace(part['disordered_to_quasi'])
+        if part['never_disorder']:
+            # Lukas, Fries, Sundman Eq. 5.162
+            return disordered + ordered
+        return disordered + ordered - ordered.xreplace(part['ordered_to_quasi'])
+
+    def _redlich_kister_terms(self, phase, param_search, params):
+        """
+        Redlich-Kister sum of the given parameters of the phase.
+
         We handle two-sublattice ionic liquids here. The rules for ionic liquids are:
         1. The model will be ordered (C)(A, Va, B) for cations (C), anions (A), vacancies (Va) and neutrals (B)
         2. A wildcard ("*") in the first sublattice means we treat the parameter as for a single sublattice (of the second sublattice)
@@ -801,9 +829,7 @@ class Model(object):
         4. A parameter with no cations or no anions replaces y_C by y_VA*y_C and is multiplied by Q
         """
         rk_terms = []
-
-        # search for desired parameters
-        params = param_search(param_query)
+        params = list(params)
         ionic_liquid_2SL = phase.model_hints.get('ionic_liquid_2SL', False)
         for param in params:
             # iterate over every sublattice
@@ -1291,212 +1317,52 @@ class Model(object):
         ordering_expr = ord_expr - ord_expr.xreplace(ordered_mole_fraction_dict)
         return disord_expr + ordering_expr
 
-    def atomic_ordering_energy(self, dbe):
-        r"""
-        Return the atomic ordering contribution in symbolic form.
+    def _partition_variables(self, dbe):
+        """
+        Variables mapping the disordered part of a partitioned phase to the ordered phase.
 
-        If the current phase is anything other than the ordered phase in a
-        paritioned order/disorder Gibbs energy model, this method will return
-        zero. If the current phase is the ordered phase, ordering energy is
-        computed by equation (18) of Connetable *et al.* [1]_:
-        :math:`\Delta G^\mathrm{ord}(y_i) = G^\mathrm{ord}(y_i) - G^\mathrm{ord}(y_i = x_i)`
-
-        This method must be the last energy contribution called because it plays
-        several roles that require all other contributions to be defined:
-
-           1. The current AST in self.models represents the ordered energy
-           :math:`G^\mathrm{ord}(y_i)`. To compute the ordering energy, all
-           contributions to the ordered energy must have already been counted.
-
-           2. The true energy of the phase should be the sum of the disordered
-           phase's energy and the ordering energy. That is,
-           :math:`G = G^\mathrm{dis} + \Delta G^\mathrm{ord}(y_i)`. This method
-           not only computes the ordering energy, but also replaces the other
-           model contributions by the disordered phase's energy.
-
-           3. Physical properties are partitioned in the same way as the
-           energy. See Section 5.8.6 of Lukas, Fries and Sundman [2]_.
-
-           4. There is a variant of the partitioning model for phases that never
-           undergo disordering. See Section 5.8.5 of Lukas, Fries and
-           Sundman [2]_. In this variant, the entropy from the disordered phase
-           does not contribute to the energy and the ordering energies does not
-           have to go to zero, i.e.
-           :math:`\Delta G^\mathrm{ord}(y_i) = G^\mathrm{ord}(y_i)`.
-
-        Notes
-        -----
-        .. caution::
-           This method overwrites the ``self.models`` dictionary with the model
-           contributions for the disordered phase.
-
-        This method assumes that the first sublattice of the disordered phase is
-        the substitutional sublattice and all other sublattices are
-        interstitial. In the ordered phase, all sublattices with constituents
-        that match the disordered substitutional sublattice will be treated as
-        disordered (with site fractions replaced by quasi mole fractions in the
-        ordered sublattices) and the interstitial sublattices will not have any
-        site fractions substituted.
-
-        References
-        ----------
-
-        .. [1] Connetable et al., Calphad 2008, 32 (2), 361–370. doi: 10.1016/j.calphad.2008.01.002
-        .. [2] Lukas, Fries, and Sundman, Computational Thermodynamics: the Calphad Method, Cambridge University Press (2007).
-
+        Returns None unless this is the ordered phase of a partitioned order/disorder model.
+        The first sublattice of the disordered phase is substitutional and all others are
+        interstitial. Sublattices of the ordered phase with exactly the constituents of the
+        substitutional sublattice are the ordering sublattices.
         """
         phase = dbe.phases[self.phase_name]
-        if phase.model_hints.get('ordered_phase', False):
-            phase = _extend_ordered_if_subset_of_disorder(dbe, self.components, phase)
-        ordered_phase_name = phase.model_hints.get('ordered_phase', None)
-        disordered_phase_name = phase.model_hints.get('disordered_phase', None)
-        never_disorder = phase.model_hints.get('never_disorder', False)
-        if phase.name != ordered_phase_name:
-            return S.Zero
-        ordered_phase = dbe.phases[ordered_phase_name]
-        ordered_phase = _extend_ordered_if_subset_of_disorder(dbe, self.components, ordered_phase)
+        if phase.model_hints.get('ordered_phase', None) != phase.name:
+            return None
+        ordered_phase = _extend_ordered_if_subset_of_disorder(dbe, self.components, phase)
+        disordered_phase = dbe.phases[phase.model_hints['disordered_phase']]
         constituents = [sorted(set(c).intersection(self.components)) for c in ordered_phase.constituents]
-        disordered_phase = dbe.phases[disordered_phase_name]
-        disordered_model = self.__class__(dbe, sorted(self.components), disordered_phase_name, parameters=self._parameters_arg)
-        if never_disorder:
-            # Take configurational entropy from the ordered phase only
-            disordered_model.models["idmix"] = S.Zero
-
-        # Get substitutional sublattice indices (for the ordered phase) and
-        # validate that the number of interstitial sublattices is consistent
-        # with the disordered phase.
-        # Assumes first sublattice of the disordered phase is the sublattice
-        # that can be come ordered:
-        # use intersection of constituents and active components
         disordered_subl_constituents = disordered_phase.constituents[0].intersection(self.components)
-        ordered_constituents = [cons.intersection(self.components) for cons in ordered_phase.constituents]
-        substitutional_sublattice_idxs = []
-        for idx, subl_constituents in enumerate(ordered_constituents):
-            # Assumes that the ordered phase sublattice describes the ordering
-            # if it has exactly the same constituents. Could be a source of
-            # false positives if any interstitial sublattices have the same
-            # constituents as the disordered sublattice, but there's not an
-            # explicit way to specify which sublattices are ordering. We try to
-            # compensate for this assumption by validating (next).
-            if len(disordered_subl_constituents.symmetric_difference(subl_constituents)) == 0:
-                substitutional_sublattice_idxs.append(idx)
-        # validate
-        num_substitutional_sublattice_idxs = len(substitutional_sublattice_idxs)
-        num_ordered_interstitial_subls = len(ordered_phase.sublattices) - num_substitutional_sublattice_idxs
-        num_disordered_interstitial_subls = len(disordered_phase.sublattices) - 1
-        if num_ordered_interstitial_subls != num_disordered_interstitial_subls:
-            import textwrap
+        substitutional = [idx for idx, cons in enumerate(constituents) if set(cons) == disordered_subl_constituents]
+        interstitial = [idx for idx in range(len(constituents)) if idx not in substitutional]
+        if len(interstitial) != len(disordered_phase.sublattices) - 1:
             raise ValueError(
-                textwrap.dedent(
-                f"""
-                Number of interstitial sublattices for the disordered phase
-                 {disordered_phase_name} ({num_disordered_interstitial_subls})
-                 and the ordered phase {ordered_phase_name}
-                 ({num_ordered_interstitial_subls}) do not match. Found substitutional
-                 sublattices in the ordered phase with indices of
-                 {substitutional_sublattice_idxs}. Ensure that all the constituents in
-                 the substitutional sublattices for the disordered and ordered phase
-                 match exactly and the constituents in the interstitial sublattices for
-                 the disordered and ordered phase match exactly.
-                """
-                ).replace("\n", ""))
-        # We also validate that no physical properties have ordered
-        # contributions because the underlying physical property needs to
-        # paritioned and substituted for the physical property in the disordered
-        # expression. This can be safely removed when partitioned
-        # physical properties are correctly substituted into the disordered
-        # energy.
-        for contrib, value in self.models.items():
-            # To handle ordering in user-defined subclasses, we assume that all properties
-            # that are not reference, ideal, or excess are physical contributions.
-            if contrib in ('ref', 'idmix', 'xsmix'):
-                continue
-            if value != S.Zero:
-                warnings.warn(
-                    f"The order-disorder model for \"{self.phase_name}\" has a contribution from "
-                    f"the physical property model `{dict(self.contributions)[contrib]}`. "
-                    f"Partitioned physical properties are not correctly substituted into the "
-                    f"disordered part of the energy. THE GIBBS ENERGY CALCULATED FOR THIS PHASE "
-                    f"MAY BE INCORRECT. Please see the discussion in "
-                    f"https://github.com/pycalphad/pycalphad/pull/311 for more details."
-                    )
+                f"Number of interstitial sublattices for the disordered phase {disordered_phase.name} "
+                f"({len(disordered_phase.sublattices) - 1}) and the ordered phase {phase.name} ({len(interstitial)}) "
+                f"do not match. Found substitutional sublattices in the ordered phase with indices of {substitutional}. "
+                "Ensure that all the constituents in the substitutional sublattices for the disordered and ordered "
+                "phase match exactly and the constituents in the interstitial sublattices for the disordered and "
+                "ordered phase match exactly.")
+        def quasi(sp):
+            return self._quasi_mole_fraction(sp, phase.name, constituents, ordered_phase.sublattices, substitutional)
+        ordered_to_disordered = [0 if idx in substitutional else 1 + interstitial.index(idx) for idx in range(len(constituents))]
+        disordered_to_quasi = {v.Y(disordered_phase.name, 0, sp): quasi(sp) for sp in sorted(disordered_subl_constituents)}
+        for subl_idx, ordered_idx in enumerate(interstitial, start=1):
+            for sp in constituents[ordered_idx]:
+                disordered_to_quasi[v.Y(disordered_phase.name, subl_idx, sp)] = v.Y(phase.name, ordered_idx, sp)
+        return {
+            'disordered_phase': disordered_phase,
+            'never_disorder': phase.model_hints.get('never_disorder', False),
+            # Some models (e.g. never disorder) have different numbers of sites in each part
+            'formula_units_ratio': S.One if sum(ordered_phase.sublattices) == sum(disordered_phase.sublattices) else S(sum(ordered_phase.sublattices) / sum(disordered_phase.sublattices)),
+            'ordered_to_disordered': ordered_to_disordered,
+            'ordered_to_quasi': {v.Y(phase.name, idx, sp): quasi(sp) for idx in substitutional for sp in constituents[idx]},
+            'disordered_to_quasi': disordered_to_quasi,
+        }
 
-        # Save all of the ordered energy contributions
-        # Needs to extract a copy of self.models.values because the values will
-        # be updated to the disordered energy contributions later
-        ordered_energy = Add(*list(self.models.values()))
-
-        # Compute the molefraction_dict, which will map ordered phase site
-        # fractions to the quasi mole fractions representing the disordered state
-        molefraction_dict = {}
-        ordered_sitefracs = [x for x in ordered_energy.free_symbols if isinstance(x, v.SiteFraction)]
-        for sitefrac in ordered_sitefracs:
-            if sitefrac.sublattice_index in substitutional_sublattice_idxs:
-                molefraction_dict[sitefrac] = \
-                    self._quasi_mole_fraction(sitefrac.species,
-                                              ordered_phase_name,
-                                              constituents,
-                                              ordered_phase.sublattices,
-                                              substitutional_sublattice_idxs,
-                                              )
-
-        # Compute the variable_rename_dict, which will map disordered phase site
-        # fractions to the quasi mole fractions representing the disordered state
-        variable_rename_dict = {}
-        disordered_sitefracs = [x for x in disordered_model.ast.free_symbols if isinstance(x, v.SiteFraction)]
-        for atom in disordered_sitefracs:
-            if atom.sublattice_index == 0:  # only the first sublattice is substitutional
-                variable_rename_dict[atom] = \
-                    self._quasi_mole_fraction(atom.species,
-                                              ordered_phase_name,
-                                              constituents,
-                                              ordered_phase.sublattices,
-                                              substitutional_sublattice_idxs,
-                                              )
-
-            else:
-                shifted_subl_index = atom.sublattice_index + num_substitutional_sublattice_idxs - 1
-                variable_rename_dict[atom] = \
-                    v.SiteFraction(ordered_phase_name, shifted_subl_index, atom.species)
-
-        # 1: Compute the ordering energy
-        # Step 2 will put the disordered parts into the correct model
-        # contributions. There's no technical reason for doing it this way
-        # compared to setting the AST to the _partitioned_expr for the total
-        # energy - this is more for bookkeeping of the model contributions.
-        if never_disorder:
-            # Models that never disorder don't need to subtract out the
-            # ordering energy at disordered site fractions.
-            # See Lukas, Fries, Sundman Eq. 5.162
-            ordering_energy = ordered_energy
-        else:
-            ordering_energy = self._partitioned_expr(S.Zero, ordered_energy, {}, molefraction_dict)
-
-        # 2: Replace the ordered energy contributions with the disordered contributions
-        # Some models (e.g. never disorder) can have different number of formula units in each phase. Scale disordered contribution to ordered here.
-        ordered_sites = sum(ordered_phase.sublattices)
-        disordered_sites = sum(disordered_phase.sublattices)
-        if ordered_sites == disordered_sites:
-            formula_units_ratio = S.One
-        else:
-            formula_units_ratio = S(ordered_sites / disordered_sites)
-        self.models.clear()
-        for name, value in disordered_model.models.items():
-            self.models[name] = formula_units_ratio * value.xreplace(variable_rename_dict)
-
-        # 3: Handle physical properties, these also are contributed to by the
-        # disordered phase *and* an "ordering" contribution. For now, we only
-        # handle the magnetic parameters, since the other parameters are not
-        # stored as properties (e.g. Einstein THETA).
-        # TODO: Note that these do not affect the Gibbs energy expression!
-        # The disordered model's energetic contribution from physical
-        # properties needs to use the partitioned property in the disordered
-        # energy contribution. This is not possible at the time of writing.
-        self.TC = self.curie_temperature = self._partitioned_expr(disordered_model.TC, self.TC, variable_rename_dict, molefraction_dict)
-        self.BMAG = self.beta = self._partitioned_expr(disordered_model.BMAG, self.BMAG, variable_rename_dict, molefraction_dict)
-        self.NT = self.neel_temperature = self._partitioned_expr(disordered_model.NT, self.NT, variable_rename_dict, molefraction_dict)
-
-        return ordering_energy
+    def atomic_ordering_energy(self, dbe):
+        "Partitioned phases are partitioned in their parameter sums, see redlich_kister_sum (gh-318)."
+        return S.Zero
 
     @deprecated("shift_reference_state is deprecated. Use `pycalphad.property_framework.ReferenceState` instead.")
     def shift_reference_state(self, reference_states, dbe, contrib_mods=None, output=('GM', 'HM', 'SM', 'CPM'), fmt_str="{}R"):
