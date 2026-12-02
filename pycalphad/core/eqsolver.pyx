@@ -107,6 +107,8 @@ def add_candidates(list composition_sets, object phase_records, object grid, obj
     cdef list starts, minima
     cdef bint added = False
     cdef dict rises = {}
+    # Only these matter to a new composition set, and there are many starts
+    phase_local_conditions = {key: value for key, value in conditions.items() if getattr(key, 'phase_name', None) is not None}
     for phase_name in sorted(phase_records.keys()):
         if phase_name in searched:
             largest, potentials = searched[phase_name]
@@ -124,7 +126,8 @@ def add_candidates(list composition_sets, object phase_records, object grid, obj
             if idx < 0:
                 break
             starts.append(current_grid_Y[idx, :num_dof])
-            compset = new_composition_set(phase_record, current_grid_Y[idx, :num_dof], 0.0, state_variables, conditions, work)
+            compset = new_composition_set(phase_record, current_grid_Y[idx, :num_dof], 0.0, state_variables,
+                                          phase_local_conditions, work)
             driving_force = refine(compset, chemical_potentials, work[phase_name])
             if driving_force > largest:
                 largest = driving_force
