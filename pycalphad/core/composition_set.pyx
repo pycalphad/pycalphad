@@ -19,7 +19,6 @@ cdef public class CompositionSet(object)[type CompositionSetType, object Composi
         self.phase_record = prx
         self.dof = np.zeros(len(self.phase_record.variables)+len(self.phase_record.state_variables))
         self.X = np.zeros(len(self.phase_record.nonvacant_elements))
-        self._X_2d_view = <double[:self.X.shape[0],:1]>&self.X[0]
         self.energy = 0
         self.NP = 0
         self.fixed = False
@@ -66,7 +65,5 @@ cdef public class CompositionSet(object)[type CompositionSetType, object Composi
             self.dof[state_variables.shape[0] + comp_idx] = site_fracs[comp_idx]
         self.NP = phase_amt
         self.energy = 0
-        memset(&self.X[0], 0, self.X.shape[0] * sizeof(double))
         self.phase_record.obj(self._energy_2d_view, self.dof)
-        for comp_idx in range(self.X.shape[0]):
-            self.phase_record.mass_obj(self._X_2d_view[comp_idx], self.dof, comp_idx)
+        self.phase_record.mole_fractions(self.X, self.dof)

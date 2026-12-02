@@ -281,10 +281,9 @@ def _compute_phase_values(components, statevar_dict, str_phase_local_conditions,
     # One row of degrees of freedom for each point, at the first of the state variables if they are broadcast
     pts = points.reshape(-1, points.shape[-1])
     dof = np.ascontiguousarray(np.concatenate((np.array(statevars, dtype=np.float64).T, pts), axis=1))
-    phase_compositions = np.zeros((dof.shape[0], len(pure_elements)), order='F')
-    for el_idx in range(len(pure_elements)):
-        phase_record.mass_obj_2d(phase_compositions[:, el_idx], dof, el_idx)
-    phase_compositions = np.ascontiguousarray(phase_compositions).reshape(points.shape[:-1] + (len(pure_elements),))
+    phase_compositions = np.zeros((dof.shape[0], len(pure_elements)))
+    phase_record.mole_fractions_2d(phase_compositions, dof)
+    phase_compositions = phase_compositions.reshape(points.shape[:-1] + (len(pure_elements),))
 
     parameter_rows = parameter_array if parameter_array_length > 0 else np.atleast_2d(phase_record.parameters)
     phase_output = np.zeros((leading.shape[0], dof.shape[0], parameter_rows.shape[0]))

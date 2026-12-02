@@ -4,7 +4,6 @@ from pycalphad.core.phase_rec cimport PhaseRecord, FastFunction
 cdef public class CompositionSet(object)[type CompositionSetType, object CompositionSetObject]:
     cdef public PhaseRecord phase_record
     cdef readonly double[::1] dof, X
-    cdef double[:,::1] _X_2d_view
     cdef public double NP
     cdef public bint fixed
     cdef readonly double energy

@@ -616,14 +616,13 @@ class MoleFraction(StateVariable):
         result = [np.zeros(compset.dof.shape[0]) for compset in compsets]
         num_components = len(compsets[0].phase_record.nonvacant_elements)
         for cs_idx, compset in self.filtered(compsets):
-            masses = np.zeros((num_components, 1))
+            masses = np.zeros(num_components)
             mass_jac = np.zeros((num_components, compset.dof.shape[0]))
-            for comp_idx in range(num_components):
-                compset.phase_record.formulamole_obj(masses[comp_idx, :], compset.dof, comp_idx)
-                compset.phase_record.formulamole_grad(mass_jac[comp_idx, :], compset.dof, comp_idx)
+            compset.phase_record.formulamoles(masses, compset.dof)
+            compset.phase_record.formulamoles_jac(mass_jac, compset.dof)
             el_idx = compset.phase_record.nonvacant_elements.index(str(self.species))
-            result[cs_idx][:] = (mass_jac[el_idx] * masses.sum() - masses[el_idx,0] * mass_jac.sum(axis=0)) \
-                / (masses.sum(axis=0)**2)
+            result[cs_idx][:] = (mass_jac[el_idx] * masses.sum() - masses[el_idx] * mass_jac.sum(axis=0)) \
+                / (masses.sum()**2)
         return result
 
     def jansson_derivative(self, compsets, cur_conds, chemical_potentials, deltas: JanssonDerivativeDeltas):

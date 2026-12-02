@@ -1,11 +1,12 @@
 import pycalphad.variables as v
-from pycalphad.codegen.sympydiff_utils import build_functions
+from pycalphad.codegen.sympydiff_utils import build_functions, build_constraint_functions
 from pycalphad.core.utils import get_pure_elements, unpack_species, \
     extract_parameters, get_state_variables
 from pycalphad.core.phase_rec import PhaseRecord
 from pycalphad.core.constraints import build_constraints
 from itertools import repeat
 from functools import wraps
+from symengine import sympify
 import numpy as np
 
 
@@ -54,17 +55,21 @@ class PhaseRecordFactory(object):
         return cfuncs
 
     @_cached
-    def get_phase_formula_moles_element(self, phase_name, element_name, per_formula_unit=True):
+    def get_phase_moles(self, phase_name, per_formula_unit=True):
+        """
+        Functions of the moles of every nonvacant element (ConstraintFunctions). The solver balances the moles per
+        formula unit: they come with their Jacobian, and with their Hessians unless they are linear in the site
+        fractions (they are not in ionic liquids). Mole fractions are only evaluated.
+        """
         mod = self.models[phase_name]
         # TODO: In principle, we should also check for undefs in mod.moles()
-        # The solver balances the moles per formula unit, with their derivatives. Mole fractions are only evaluated.
-        return build_functions(mod.moles(element_name, per_formula_unit=per_formula_unit),
-                               self.state_variables + mod.site_fractions,
-                               include_obj=True, include_grad=per_formula_unit, include_hess=per_formula_unit,
-                               parameters=self.param_symbols)
+        moles = [sympify(mod.moles(element, per_formula_unit=per_formula_unit)) for element in self.nonvacant_elements]
+        nonlinear = per_formula_unit and any(mole.diff(y).free_symbols for mole in moles for y in mod.site_fractions)
+        return build_constraint_functions(self.state_variables + mod.site_fractions, moles, parameters=self.param_symbols,
+                                          include_jac=per_formula_unit, include_hess=nonlinear)
 
     @_cached
-    def get_phase_property(self, phase_name, property_name, include_grad=True, include_hess=True):
+    def get_phase_property(self, phase_name, property_name, include_grad=True, include_hess=True, include_obj=True):
         mod = self.models[phase_name]
         out = getattr(mod, property_name)
         if out is None:
@@ -74,7 +79,7 @@ class PhaseRecordFactory(object):
         undef_vals = repeat(0., len(undefs))
         out = out.xreplace(dict(zip(undefs, undef_vals)))
         build_output = build_functions(out, tuple(self.state_variables + mod.site_fractions), parameters=self.param_symbols,
-                                       include_grad=include_grad, include_hess=include_hess)
+                                       include_obj=include_obj, include_grad=include_grad, include_hess=include_hess)
         return build_output
 
     def get_phase_formula_energy(self, phase_name):

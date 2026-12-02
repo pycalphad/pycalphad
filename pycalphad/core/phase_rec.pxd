@@ -25,14 +25,6 @@ cdef class FastFunctionFactory:
     cdef void* get_func(self, string property_name) except * nogil
     cdef void* get_grad(self, string property_name) except * nogil
     cdef void* get_hess(self, string property_name) except * nogil
-    cpdef FastFunction get_cons_func(self)
-    cpdef FastFunction get_cons_jac(self)
-    cpdef FastFunction get_cons_hess(self)
-    cpdef int get_cons_len(self)
-    cpdef FastFunction get_mole_fraction_func(self, unicode element_name)
-    cpdef FastFunction get_mole_formula_func(self, unicode element_name)
-    cpdef FastFunction get_mole_formula_grad(self, unicode element_name)
-    cpdef FastFunction get_mole_formula_hess(self, unicode element_name)
 
 @cython.final
 cdef public class PhaseRecord(object)[type PhaseRecordType, object PhaseRecordObject]:
@@ -42,15 +34,12 @@ cdef public class PhaseRecord(object)[type PhaseRecordType, object PhaseRecordOb
     cdef FastFunction _formulahess
     cdef FastFunction _internal_cons_func
     cdef FastFunction _internal_cons_jac
-    cdef FastFunction _internal_cons_hess
-    cdef numpy.ndarray _masses
-    cdef void** _masses_ptr
-    cdef numpy.ndarray _formulamoles
-    cdef void** _formulamoles_ptr
-    cdef numpy.ndarray _formulamolegrads
-    cdef void** _formulamolegrads_ptr
-    cdef numpy.ndarray _formulamolehessians
-    cdef void** _formulamolehessians_ptr
+    cdef FastFunction _mole_fractions
+    cdef FastFunction _formulamoles
+    cdef FastFunction _formulamoles_jac
+    cdef FastFunction _formulamoles_hess
+    cdef int num_elements
+    cdef public bint linear_moles
     cdef public size_t num_internal_cons
     cdef public object phase_record_factory
     cdef public FastFunctionFactory function_factory
@@ -81,11 +70,15 @@ cdef public class PhaseRecord(object)[type PhaseRecordType, object PhaseRecordOb
     cpdef void formulahess(self, double[:,::1] out, double[::1] dof) nogil
     cpdef void internal_cons_func(self, double[::1] out, double[::1] dof) noexcept nogil
     cpdef void internal_cons_jac(self, double[:,::1] out, double[::1] dof) noexcept nogil
-    cpdef void internal_cons_hess(self, double[:,:,::1] out, double[::1] dof) noexcept nogil
     cpdef void phase_local_cons_func(self, double[::1] out, double[::1] dof, FastFunction func) noexcept nogil
     cpdef void phase_local_cons_jac(self, double[:, ::1] out, double[::1] dof, FastFunction jac_func) noexcept nogil
-    cpdef void mass_obj(self, double[::1] out, double[::1] dof, int comp_idx) noexcept nogil
-    cpdef void mass_obj_2d(self, double[::1] out, double[:, ::1] dof, int comp_idx) noexcept nogil
+    cdef void _call(self, FastFunction func, double* out, double[::1] dof) noexcept nogil
+    cdef void _element(self, FastFunction func, double* out, double[::1] dof, int comp_idx, size_t size) noexcept nogil
+    cpdef void mole_fractions(self, double[::1] out, double[::1] dof) noexcept nogil
+    cpdef void mole_fractions_2d(self, double[:, ::1] out, double[:, ::1] dof) noexcept nogil
+    cpdef void formulamoles(self, double[::1] out, double[::1] dof) noexcept nogil
+    cpdef void formulamoles_jac(self, double[:, ::1] out, double[::1] dof) noexcept nogil
+    cpdef void formulamoles_hess(self, double[:, :, ::1] out, double[::1] dof) noexcept nogil
     cpdef void formulamole_obj(self, double[::1] out, double[::1] dof, int comp_idx) noexcept nogil
     cpdef void formulamole_grad(self, double[::1] out, double[::1] dof, int comp_idx) noexcept nogil
     cpdef void formulamole_hess(self, double[:,::1] out, double[::1] dof, int comp_idx) noexcept nogil
