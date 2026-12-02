@@ -58,7 +58,7 @@ cdef public class CompositionSet(object)[type CompositionSetType, object Composi
 
     @cython.boundscheck(False)
     @cython.wraparound(False)
-    cpdef void update(self, double[::1] site_fracs, double phase_amt, double[::1] state_variables):
+    cpdef void update(self, const double[::1] site_fracs, double phase_amt, double[::1] state_variables):
         cdef int comp_idx
         for comp_idx in range(state_variables.shape[0]):
             self.dof[comp_idx] = state_variables[comp_idx]

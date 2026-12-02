@@ -258,6 +258,32 @@ cdef public class PhaseRecord(object)[type PhaseRecordType, object PhaseRecordOb
 
     @cython.boundscheck(False)
     @cython.wraparound(False)
+    cpdef void prop_grid(self, double[:, :, ::1] outp, double[:, ::1] statevars, double[:, ::1] points,
+                         double[:, ::1] parameters, string property_name) except * nogil:
+        """
+        outp[i, j, k] is the property at statevars[i], points[j] and parameters[k]: every combination, without an
+        array of all of them. A row of statevars followed by a row of points are the degrees of freedom. statevars
+        has no columns where each row of points starts with state variables of its own.
+        """
+        cdef size_t i, j, k, idx
+        cdef size_t num_leading = statevars.shape[1]
+        cdef size_t num_dof = self.num_statevars + self.phase_dof
+        cdef void* func = self.function_factory.get_func(property_name)
+        cdef double* x = <double *> malloc((num_dof + parameters.shape[1]) * sizeof(double))
+        for i in range(statevars.shape[0]):
+            for idx in range(num_leading):
+                x[idx] = statevars[i, idx]
+            for k in range(parameters.shape[0]):
+                for idx in range(parameters.shape[1]):
+                    x[num_dof + idx] = parameters[k, idx]
+                for j in range(points.shape[0]):
+                    for idx in range(num_leading, num_dof):
+                        x[idx] = points[j, idx - num_leading]
+                    (<FastFunction>func).call(&outp[i, j, k], x)
+        free(x)
+
+    @cython.boundscheck(False)
+    @cython.wraparound(False)
     cpdef void prop_grad(self, double[::1] out, double[::1] dof, string property_name) except * nogil:
         # dof.shape[0] may be oversized by the caller; do not trust it
         cdef double* dof_concat = alloc_dof_with_parameters(dof[:self.num_statevars+self.phase_dof], self.parameters)

@@ -57,7 +57,7 @@ cdef int argmax(double* a, int a_shape) nogil:
     return result
 
 @cython.boundscheck(False)
-cdef void simplex_fractions(double[:,::1] compositions, int[::1] trial_simplex,
+cdef void simplex_fractions(const double[:,::1] compositions, int[::1] trial_simplex,
                             double[:,::1] fixed_lincomb_molefrac_coefs, double[::1] fixed_lincomb_molefrac_rhs,
                             double* out_fractions) except *:
     "Amounts of the points of the simplex that meet the prescribed (linear combinations of) mole fractions."
@@ -78,7 +78,7 @@ cdef void simplex_fractions(double[:,::1] compositions, int[::1] trial_simplex,
     free(int_tmp)
 
 @cython.boundscheck(False)
-cpdef double hyperplane(double[:,::1] compositions,
+cpdef double hyperplane(const double[:,::1] compositions,
                         double[::1] energies,
                         double[::1] chemical_potentials,
                         size_t[::1] fixed_chempot_indices,

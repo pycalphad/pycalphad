@@ -1,5 +1,5 @@
 # distutils: language = c++
-cpdef double hyperplane(double[:,::1] compositions,
+cpdef double hyperplane(const double[:,::1] compositions,
                         double[::1] energies,
                         double[::1] chemical_potentials,
                         size_t[::1] fixed_chempot_indices,

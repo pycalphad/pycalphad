@@ -192,6 +192,19 @@ def _sample_phase_constitution(model, sampler, fixed_grid, pdens, phase_local_co
     return points
 
 
+def _repeated(array, shape):
+    "The array broadcast to the shape (a read-only view), or the array itself if it has that shape."
+    return array if array.shape == shape else broadcast_to(array, shape)
+
+
+def _concatenate(arrays, axis):
+    "np.concatenate that does not copy along the axes where every array only repeats itself (see _repeated)."
+    repeated = [ax for ax in range(arrays[0].ndim) if ax != axis and all(a.strides[ax] == 0 for a in arrays)]
+    once = tuple(slice(0, 1) if ax in repeated else slice(None) for ax in range(arrays[0].ndim))
+    out = np.concatenate([a[once] for a in arrays], axis=axis)
+    return _repeated(out, tuple(arrays[0].shape[ax] if ax in repeated else n for ax, n in enumerate(out.shape)))
+
+
 def _compute_phase_values(components, statevar_dict, str_phase_local_conditions,
                           points, phase_record, output, maximum_internal_dof, broadcast=True,
                           parameters=None, fake_points=False,
@@ -236,17 +249,19 @@ def _compute_phase_values(components, statevar_dict, str_phase_local_conditions,
     None yet.
     """
     plc_shape = tuple(len(x) for x in str_phase_local_conditions.values())
+    if points.size == 0:
+        # np.atleast_2d makes a (1, N) array even if its size is zero: no points
+        points = points.reshape(points.shape[:-2] + (0, points.shape[-1],))
     if broadcast:
-        # Broadcast compositions and state variables along orthogonal axes
-        # This lets us eliminate an expensive Python loop
-        statevars = np.meshgrid(*itertools.chain(statevar_dict.values(),
-                                                     [np.empty(points.shape[-2])]),
-                                    sparse=True, indexing='ij')[:-1]
-        # Add dummy dimensions for the statevars between the PLC dimensions and the trailing points array dimensions
-        points = np.expand_dims(points, axis=tuple(range(len(plc_shape), len(plc_shape) + len(statevars))))
-        # Broadcast the dummy state variable dimensions to align with the size of the statevar arrays
-        points = broadcast_to(points, plc_shape + tuple(len(np.atleast_1d(x)) for x in statevar_dict.values()) + points.shape[-2:])
+        # Every point at every combination of the state variables. Only the output depends on them: compositions,
+        # site fractions and phase names are computed once and repeat along the state variable axes
+        statevar_shape = tuple(len(np.atleast_1d(x)) for x in statevar_dict.values())
+        leading = np.array(list(itertools.product(*map(np.atleast_1d, statevar_dict.values()))), dtype=np.float64)
+        points = np.expand_dims(points, axis=tuple(range(len(plc_shape), len(plc_shape) + len(statevar_shape))))
+        statevars = [np.full(points[..., 0].size, x) for x in leading[0]]
     else:
+        statevar_shape = ()
+        leading = np.empty((1, 0))
         statevars = list(np.atleast_1d(x) for x in statevar_dict.values())
         statevars_ = []
         for statevar in statevars:
@@ -260,86 +275,48 @@ def _compute_phase_values(components, statevar_dict, str_phase_local_conditions,
     pure_elements = [list(x.constituents.keys()) for x in components]
     pure_elements = sorted(set([el.upper() for constituents in pure_elements for el in constituents]))
     pure_elements = [x for x in pure_elements if x != 'VA']
-    # func may only have support for vectorization along a single axis (no broadcasting)
-    # we need to force broadcasting and flatten the result before calling
-    bc_statevars = np.ascontiguousarray([broadcast_to(x, points.shape[:-1]).reshape(-1) for x in statevars])
     param_symbols, parameter_array = extract_parameters(parameters)
     parameter_array_length = parameter_array.shape[0]
     max_tieline_vertices = len(pure_elements)
-    if points.size > 0:
-        pts = points.reshape(-1, points.shape[-1])
-        dof = np.ascontiguousarray(np.concatenate((bc_statevars.T, pts), axis=1))
-        phase_compositions = np.zeros((dof.shape[0], len(pure_elements)), order='F')
+    # One row of degrees of freedom for each point, at the first of the state variables if they are broadcast
+    pts = points.reshape(-1, points.shape[-1])
+    dof = np.ascontiguousarray(np.concatenate((np.array(statevars, dtype=np.float64).T, pts), axis=1))
+    phase_compositions = np.zeros((dof.shape[0], len(pure_elements)), order='F')
+    for el_idx in range(len(pure_elements)):
+        phase_record.mass_obj_2d(phase_compositions[:, el_idx], dof, el_idx)
+    phase_compositions = np.ascontiguousarray(phase_compositions).reshape(points.shape[:-1] + (len(pure_elements),))
 
-        if parameter_array_length == 0:
-            # No parameters specified
-            phase_output = np.zeros(dof.shape[0], order='C')
-            phase_record.prop_2d(phase_output, dof, output.encode('utf-8'))
-        else:
-            # Vectorized parameter arrays
-            phase_output = np.zeros((dof.shape[0], parameter_array_length), order='C')
-            phase_record.prop_parameters_2d(phase_output, dof, parameter_array, output.encode('utf-8'))
+    parameter_rows = parameter_array if parameter_array_length > 0 else np.atleast_2d(phase_record.parameters)
+    phase_output = np.zeros((leading.shape[0], dof.shape[0], parameter_rows.shape[0]))
+    phase_record.prop_grid(phase_output, leading, np.ascontiguousarray(pts) if broadcast else dof, parameter_rows,
+                           output.encode('utf-8'))
+    # From (state variables, phase-local conditions, points) to the order of the dimensions of the result
+    phase_output = phase_output.reshape(statevar_shape + plc_shape + (-1, parameter_rows.shape[0]))
+    phase_output = np.ascontiguousarray(np.moveaxis(phase_output, range(len(statevar_shape), len(statevar_shape) + len(plc_shape)),
+                                                    range(len(plc_shape))))
+    if parameter_array_length <= 1:
+        phase_output = phase_output[..., 0]
 
-        for el_idx in range(len(pure_elements)):
-            phase_record.mass_obj_2d(phase_compositions[:, el_idx], dof, el_idx)
-
-        if isinstance(phase_output, (float, int)):
-            phase_output = broadcast_to(phase_output, points.shape[:-1])
-        if isinstance(phase_compositions, (float, int)):
-            phase_compositions = broadcast_to(phase_output, points.shape[:-1] + (len(pure_elements),))
-        if parameter_array_length <= 1:
-            phase_output = np.asarray(phase_output, dtype=np.float64).reshape(points.shape[:-1])
-        else:
-            phase_output = np.asarray(phase_output, dtype=np.float64).reshape(points.shape[:-1] + (parameter_array_length,))
-        phase_compositions = np.asarray(phase_compositions, dtype=np.float64).reshape(points.shape[:-1] + (len(pure_elements),))
-    else:
-        # We still need phase_output and phase_compositions to have the correct dimensions
-        # even if there were no points in case fake_points are added (as they will be
-        # concatenated along the points dimension). These arrays will be zero size for now.
-        # The size of the points dimension will be hardcoded to zero (np.atleast_2d will have the new dimension be size 1 even if the input array is size zero).
-        points = points.reshape(points.shape[:-2] + (0, points.shape[-1],))  # np.atleast_2d always makes a (1, N) even if size is zero, here we just make it consistent
-        if parameter_array_length <= 1:
-            phase_output = np.empty(points.shape[:-1], dtype=np.float64)
-        else:
-            phase_output = np.empty(points.shape[:-1] + (parameter_array_length,), dtype=np.float64)
-        phase_compositions = np.empty(points.shape[:-1] + (len(pure_elements),), dtype=np.float64)
-
+    phase_names = np.full(points.shape[:-1], phase_record.phase_name, dtype='U' + str(len(phase_record.phase_name)))
+    # Site fractions with as many columns as the phase with the most, so that the phases can be concatenated
+    num_fake_points = max_tieline_vertices if fake_points else 0
+    expanded_points = np.full(points.shape[:-2] + (num_fake_points + points.shape[-2], maximum_internal_dof), np.nan)
+    expanded_points[..., num_fake_points:, :points.shape[-1]] = points
     if fake_points:
-        output_shape = points.shape[:-2] + (max_tieline_vertices,)
+        output_shape = plc_shape + statevar_shape + (max_tieline_vertices,)
         if parameter_array_length > 1:
             output_shape = output_shape + (parameter_array_length,)
             concat_axis = -2
         else:
             concat_axis = -1
         phase_output = np.concatenate((broadcast_to(largest_energy, output_shape), phase_output), axis=concat_axis)
-        phase_names = np.concatenate((broadcast_to('_FAKE_', points.shape[:-2] + (max_tieline_vertices,)),
-                                      np.full(points.shape[:-1], phase_record.phase_name, dtype='U' + str(len(phase_record.phase_name)))), axis=-1)
-    else:
-        phase_names = np.full(points.shape[:-1], phase_record.phase_name, dtype='U'+str(len(phase_record.phase_name)))
-    if fake_points:
+        phase_names = np.concatenate((broadcast_to('_FAKE_', points.shape[:-2] + (max_tieline_vertices,)), phase_names), axis=-1)
         phase_compositions = np.concatenate((np.broadcast_to(np.eye(len(pure_elements)), points.shape[:-2] + (max_tieline_vertices, len(pure_elements))), phase_compositions), axis=-2)
+    phase_compositions, phase_names, expanded_points = (
+        _repeated(array, plc_shape + statevar_shape + array.shape[len(plc_shape) + len(statevar_shape):])
+        for array in (phase_compositions, phase_names, expanded_points))
 
     coordinate_dict = {'component': pure_elements}
-    # Resize 'points' so it has the same number of columns as the maximum
-    # number of internal degrees of freedom of any phase in the calculation.
-    # We do this so that everything is aligned for concat.
-    # Waste of memory? Yes, but the alternatives are unclear.
-    # In each case, first check if we need to do this...
-    # It can be expensive for many points (~14s for 500M points)
-    if fake_points:
-        desired_shape = points.shape[:-2] + (max_tieline_vertices + points.shape[-2], maximum_internal_dof)
-        expanded_points = np.full(desired_shape, np.nan)
-        expanded_points[..., len(pure_elements):, :points.shape[-1]] = points
-    else:
-        desired_shape = points.shape[:-1] + (maximum_internal_dof,)
-        if points.shape == desired_shape:
-            expanded_points = points
-        else:
-            # TODO: most optimal solution would be to take pre-extended arrays as an argument and remove this
-            # This still copies the array, but is more efficient than filling
-            # an array with np.nan, then copying the existing points
-            append_nans = np.full(desired_shape[:-1] + (desired_shape[-1] - points.shape[-1],), np.nan)
-            expanded_points = np.append(points, append_nans, axis=-1)
     if broadcast:
         coordinate_dict.update({key: np.atleast_1d(value) for key, value in statevar_dict.items()})
         output_columns = list(str_phase_local_conditions.keys()) + [str(x) for x in statevar_dict.keys()] + ['points']
@@ -350,7 +327,7 @@ def _compute_phase_values(components, statevar_dict, str_phase_local_conditions,
         coordinate_dict['param_symbols'] = [str(x) for x in param_symbols]
     else:
         parameter_column = []
-    data_arrays = {'X': (output_columns + ['component'], np.ascontiguousarray(phase_compositions)),
+    data_arrays = {'X': (output_columns + ['component'], phase_compositions),
                    'Phase': (output_columns, phase_names),
                    'Y': (output_columns + ['internal_dof'], expanded_points),
                    output: (['dim_'+str(i) for i in range(len(phase_output.shape) - (len(output_columns)+len(parameter_column)))] + output_columns + parameter_column, phase_output)
@@ -566,7 +543,7 @@ def calculate(dbf, comps, phases, mode=None, output='GM', fake_points=False, bro
             arrs = []
             for phase_data in all_phase_data:
                 arrs.append(getattr(phase_data, var))
-            concat_data = np.concatenate(arrs, axis=points_idx)
+            concat_data = _concatenate(arrs, points_idx)
             concatenated_data_vars[var] = (data_coords, concat_data)
         final_ds = LightDataset(data_vars=concatenated_data_vars, coords=concatenated_coords)
     else:
@@ -575,6 +552,9 @@ def calculate(dbf, comps, phases, mode=None, output='GM', fake_points=False, bro
     if final_ds[output].size == 0:
         raise ConditionError(f"No valid points found in any of the active phases ({active_phases}). This can be caused by the point samplers failing to produce feasible points with the given conditions ({conditions}) and state variables ({statevar_dict}).")
     if to_xarray:
+        # The Dataset gets arrays of its own, not read-only views that repeat along the state variables
+        for var, (dims, values) in final_ds.data_vars.items():
+            final_ds.data_vars[var] = (dims, np.require(values, requirements='W'))
         return final_ds.get_dataset()
     else:
         return final_ds

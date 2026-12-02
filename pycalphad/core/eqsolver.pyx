@@ -19,7 +19,8 @@ cdef double SAME_SITE_FRACTIONS = COMP_DIFFERENCE_TOL
 
 
 @cython.boundscheck(False)
-cdef int best_distinct_point(double[::1] driving_forces, double[:, ::1] site_fractions, int start, int stop, int num_dof,
+cdef int best_distinct_point(double[::1] driving_forces, const double[:, ::1] site_fractions, int start, int stop,
+                             int num_dof,
                              list taken) noexcept:
     """
     Index of the grid point in [start, stop) with the largest driving force that differs from each of the site
@@ -30,7 +31,7 @@ cdef int best_distinct_point(double[::1] driving_forces, double[:, ::1] site_fra
     cdef int idx, k
     cdef int best = -1
     cdef double distance
-    cdef double[::1] other
+    cdef const double[::1] other
     cdef bint distinct
     for idx in range(start, stop):
         if best >= 0 and not (driving_forces[idx] > driving_forces[best]):
@@ -66,7 +67,7 @@ cdef CompositionSet same_configuration(CompositionSet compset, list others):
     return None
 
 
-cdef CompositionSet new_composition_set(PhaseRecord phase_record, double[::1] site_fractions, double amount,
+cdef CompositionSet new_composition_set(PhaseRecord phase_record, const double[::1] site_fractions, double amount,
                                         double[::1] state_variables, object conditions, dict work):
     "A composition set under the phase-local conditions of its phase, with a CompsetState for it in work."
     cdef CompositionSet compset = CompositionSet(phase_record)
@@ -97,7 +98,7 @@ def add_candidates(list composition_sets, object phase_records, object grid, obj
     """
     cdef int NUM_MINIMA = 2
     cdef int MAX_STARTS = 4
-    cdef double[:, ::1] current_grid_Y = grid.Y[*current_idx, ...]
+    cdef const double[:, ::1] current_grid_Y = grid.Y[*current_idx, ...]
     cdef double[::1] driving_forces = np.dot(grid.X[*current_idx, ...], chemical_potentials) - grid.GM[*current_idx, ...]
     cdef CompositionSet compset
     cdef PhaseRecord phase_record
