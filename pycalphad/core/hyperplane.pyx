@@ -220,6 +220,9 @@ cpdef double hyperplane(double[:,::1] compositions,
                 min_df = idx
         for i in range(simplex_size):
             best_guess_simplex[i] = candidate_simplex[i]
+            if candidate_simplex[i] == min_df:
+                # A point of the simplex is on its hyperplane: what it has below is rounding error
+                lowest_df = 0
         for i in range(simplex_size):
             for j in range(simplex_size):
                 trial_simplices[i*simplex_size + j] = best_guess_simplex[j]

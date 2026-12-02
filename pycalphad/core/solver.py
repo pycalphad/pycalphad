@@ -121,19 +121,9 @@ class Solver(SolverBase):
         for fixed_chempot_index in fixed_chemical_potential_indices:
             el = nonvacant_elements[fixed_chempot_index]
             chemical_potentials[fixed_chempot_index] = conditions.get(ChemicalPotential(el))
-        # Start from the hyperplane through the composition sets. The solver changes the chemical potentials as little
-        # as the equilibrium needs, so where it leaves them undetermined they stay near this starting point. A
-        # component that is dilute in every composition set does not tilt it.
-        compositions = np.array([compset.X for compset in compsets])
-        energies = np.array([compset.energy for compset in compsets])
-        energies -= compositions[:, fixed_chemical_potential_indices] @ chemical_potentials[fixed_chemical_potential_indices]
-        if np.all(np.isfinite(energies)):
-            chemical_potentials[free_chemical_potential_indices] = np.linalg.lstsq(
-                compositions[:, free_chemical_potential_indices], energies, rcond=np.sqrt(np.finfo(np.float64).eps))[0]
-        fixed_statevar_indices = []
-        for statevar_idx, statevar in enumerate(state_variables):
-            if str(statevar) in [str(k) for k in conditions.keys()]:
-                fixed_statevar_indices.append(statevar_idx)
+        condition_names = {str(key) for key in conditions}
+        fixed_statevar_indices = [statevar_idx for statevar_idx, statevar in enumerate(state_variables)
+                                  if str(statevar) in condition_names]
         free_statevar_indices = np.array(sorted(set(range(num_statevars)) - set(fixed_statevar_indices)), dtype=np.int32)
         fixed_statevar_indices = np.array(fixed_statevar_indices, dtype=np.int32)
         fixed_stable_compset_indices = np.array([i for i, compset in enumerate(compsets) if compset.fixed], dtype=np.int32)
@@ -151,11 +141,11 @@ class Solver(SolverBase):
     def _fix_state_variables_in_compsets(composition_sets, conditions):
         "Ensure state variables in each CompositionSet are set to the fixed value."
         str_state_variables = [str(k) for k in composition_sets[0].phase_record.state_variables]
+        fixed = [(str_state_variables.index(str(key)), value) for key, value in conditions.items()
+                 if str(key) in str_state_variables]
         for compset in composition_sets:
-            for k,v in conditions.items():
-                if str(k) in str_state_variables:
-                    statevar_idx = str_state_variables.index(str(k))
-                    compset.dof[statevar_idx] = v
+            for statevar_idx, value in fixed:
+                compset.dof[statevar_idx] = value
 
     def solve(self, composition_sets, conditions):
         """

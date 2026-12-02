@@ -66,23 +66,25 @@ class Conditions:
     def without_absent_components(conds, components):
         """
         The conditions at one point (property: value) with the components that have no amount taken out of the mass
-        balance: each gets the chemical potential ABSENT_POTENTIAL instead. These are the components with a mole or
-        mass fraction of zero, and the dependent component when the fractions of the others add up to one (the
-        largest of them then depends on the rest).
+        balance (in a copy, if there are any): each gets the chemical potential ABSENT_POTENTIAL instead. These are
+        the components with a mole or mass fraction of zero, and the dependent component when the fractions of the
+        others add up to one (the largest of them then depends on the rest).
 
         A component with no amount is absent, not dilute. At the minimum composition it would still dissolve or
         form trace amounts of other phases, and its mass balance would be the difference of all the others.
         """
-        conds = type(conds)(conds)
         for kind in (v.MoleFraction, v.MassFraction):
-            fractions = {key: float(np.asarray(value).flat[0]) for key, value in conds.items()
-                         if isinstance(key, kind) and key.phase_name is None}
-            present = {key: value for key, value in fractions.items() if value > 0}
-            absent = [str(key.species) for key in fractions if key not in present]
-            if len(fractions) == len(components) - 1 and 1 - sum(present.values()) < MIN_SITE_FRACTION:
-                absent.extend(set(map(str, components)) - {str(key.species) for key in fractions})
-                del conds[max(present, key=present.get)]
-            for key in fractions.keys() - present.keys():
+            fractions = [(key, float(np.asarray(value).flat[0])) for key, value in conds.items()
+                         if isinstance(key, kind) and key.phase_name is None]
+            present = [(key, value) for key, value in fractions if value > 0]
+            removed = [key for key, value in fractions if not value > 0]
+            absent = [str(key.species) for key in removed]
+            if len(fractions) == len(components) - 1 and 1 - sum(value for _, value in present) < MIN_SITE_FRACTION:
+                absent.extend(set(map(str, components)) - {str(key.species) for key, _ in fractions})
+                removed.append(max(present, key=lambda fraction: fraction[1])[0])
+            if len(removed) > 0:
+                conds = type(conds)(conds)
+            for key in removed:
                 del conds[key]
             for component in absent:
                 conds[v.MU(component)] = ABSENT_POTENTIAL

@@ -14,6 +14,7 @@ from pycalphad.core.constants import COMP_DIFFERENCE_TOL, MIN_DRIVING_FORCE, MIN
 from pycalphad.variables import ChemicalPotential, MoleFraction
 
 cdef double MIN_COMPOSITION = Conditions.minimum_composition
+cdef double SAME_SITE_FRACTIONS = COMP_DIFFERENCE_TOL
 
 
 @cython.boundscheck(False)
@@ -46,9 +47,22 @@ cdef int best_distinct_point(double[::1] driving_forces, double[:, ::1] site_fra
     return best
 
 
-cdef bint same_configuration(CompositionSet compset, CompositionSet other):
-    "Whether two composition sets are the same phase with the same site fractions."
-    return compset.phase_record is other.phase_record and np.allclose(compset.dof, other.dof, rtol=0, atol=COMP_DIFFERENCE_TOL)
+@cython.boundscheck(False)
+cdef CompositionSet same_configuration(CompositionSet compset, list others):
+    "The one of the other composition sets that is the same phase with the same site fractions, or None."
+    cdef CompositionSet other
+    cdef int k
+    cdef bint same
+    for other in others:
+        if compset.phase_record is other.phase_record:
+            same = True
+            for k in range(compset.dof.shape[0]):
+                if abs(compset.dof[k] - other.dof[k]) > SAME_SITE_FRACTIONS:
+                    same = False
+                    break
+            if same:
+                return other
+    return None
 
 
 cdef CompositionSet new_composition_set(PhaseRecord phase_record, double[::1] site_fractions, double amount,
@@ -98,7 +112,7 @@ def add_candidates(list composition_sets, object phase_records, object grid, obj
             starts.append(current_grid_Y[idx, :num_dof])
             compset = new_composition_set(phase_record, current_grid_Y[idx, :num_dof], 0.0, state_variables, conditions, work)
             driving_force = refine(compset, chemical_potentials, work[phase_name])
-            if any(same_configuration(compset, other) for other in composition_sets + minima):
+            if same_configuration(compset, composition_sets) is not None or same_configuration(compset, minima) is not None:
                 continue
             minima.append(compset)
             if driving_force > MIN_DRIVING_FORCE:
@@ -118,11 +132,14 @@ def lower_hull(list composition_sets, object conditions, object phase_records, o
 
     Where they cannot meet the conditions (at another composition than they were found for), the hull is theirs and
     the grid's, and its grid points join them, refined at its chemical potentials. Returns whether there is a hull.
+    A composition set on its own has the amount of the system, and the solver takes it to the conditions.
     """
     cdef int num_comps = len(phase_records.nonvacant_elements)
     cdef double FICTITIOUS_ENERGY = 1e10
     cdef int num_points, idx
     cdef CompositionSet compset
+    if len(composition_sets) == 1:
+        return True
     chemical_potentials = np.zeros(num_comps)
     coefficients, rhs, fixed_chempot_indices = condition_rows(conditions, phase_records.nonvacant_elements,
                                                               phase_records.molar_masses, chemical_potentials)
@@ -319,12 +336,11 @@ def _solve_eq_at_conditions(properties, phase_records, grid, conds_keys, state_v
                 # The grid points of the starting point, each brought to its minimum at the starting chemical
                 # potentials: points of a phase that reach the same minimum are one composition set
                 refine(compset, chemical_potentials, work[phase_name])
-                for other in composition_sets:
-                    if same_configuration(compset, other):
-                        other.NP += compset.NP
-                        break
-                else:
+                other = same_configuration(compset, composition_sets)
+                if other is None:
                     composition_sets.append(compset)
+                else:
+                    other.NP += compset.NP
             else:
                 composition_sets.append(compset)
         converged = iter_solver.ignore_convergence

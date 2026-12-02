@@ -18,7 +18,7 @@ cdef double SITE_FRACTION_RTOL = 1e-8
 cdef double ALLOWED_PHASE_RESIDUAL = 1e-6
 
 @cython.boundscheck(False)
-cdef void lstsq(double *A, int M, int N, double* x, double rcond) noexcept nogil:
+cdef void lstsq(double *A, int M, int N, double* x, double rcond, bint equilibrate=True) noexcept nogil:
     # Note: This function will destroy input matrix A
     cdef int i, j, exponent
     cdef double largest
@@ -41,11 +41,13 @@ cdef void lstsq(double *A, int M, int N, double* x, double rcond) noexcept nogil
     if not isfinite:
         for i in range(N):
             x[i] = 0
+    elif M == 1 and N == 1:
+        x[0] = x[0] / A[0] if A[0] != 0 else 0
     else:
         # Rows differ by orders of magnitude (the mass balance of a dilute component, the response of a nearly
         # stoichiometric phase to the potentials). Scaling each row by a power of two is exact and lets the rank
         # cutoff judge the rows by their directions.
-        for i in range(M):
+        for i in range(M if equilibrate else 0):
             largest = 0
             for j in range(N):
                 largest = fmax(largest, fabs(A[i + j*M]))
@@ -511,6 +513,15 @@ cdef class SystemSpecification:
                    double[::1] prescribed_mole_fraction_rhs, int[::1] free_chemical_potential_indices,
                    int[::1] free_statevar_indices, int[::1] fixed_chemical_potential_indices,
                    int[::1] fixed_statevar_indices, int[::1] fixed_stable_compset_indices, bint debugging_output=False):
+        cdef int num_rows = prescribed_mole_fraction_rhs.shape[0]
+        cdef int i, row, comp_idx
+        cdef int dependent = -1
+        cdef int num_dependent = 0
+        cdef int largest_row = 0
+        cdef double total = 0
+        cdef double largest, second_largest, coefficient
+        cdef bint prescribed
+        cdef bint mole_fractions = True
         self.num_statevars = num_statevars
         self.num_components = num_components
         self.prescribed_system_amount = prescribed_system_amount
@@ -528,16 +539,34 @@ cdef class SystemSpecification:
         # Mole fractions prescribed for all components but one: the Newton steps balance that one in place of the
         # largest, which then follows from the rest to the same relative precision. Its own balance would be the
         # difference of theirs, and the largest is the one that can sit at a limit of what the phases hold.
-        coefficients = np.array(prescribed_mole_fraction_coefficients)
-        rhs = np.array(prescribed_mole_fraction_rhs)
-        dependent = np.setdiff1d(free_chemical_potential_indices, np.flatnonzero(np.any(coefficients != 0, axis=0)))
-        if 0 < len(rhs) == len(free_chemical_potential_indices) - 1 and len(dependent) == 1 \
-                and np.all(np.sort(coefficients, axis=1)[:, -2:] == [0, 1]) and 1 - rhs.sum() < rhs.max():
-            coefficients[rhs.argmax(), :] = 0
-            coefficients[rhs.argmax(), dependent[0]] = 1
-            rhs[rhs.argmax()] = 1 - rhs.sum()
-        self.balance_coefficients = coefficients
-        self.balance_rhs = rhs
+        self.balance_coefficients = np.array(prescribed_mole_fraction_coefficients)
+        self.balance_rhs = np.array(prescribed_mole_fraction_rhs)
+        for i in range(free_chemical_potential_indices.shape[0]):
+            comp_idx = free_chemical_potential_indices[i]
+            prescribed = False
+            for row in range(num_rows):
+                prescribed = prescribed or prescribed_mole_fraction_coefficients[row, comp_idx] != 0
+            if not prescribed:
+                dependent = comp_idx
+                num_dependent += 1
+        for row in range(num_rows):
+            largest = second_largest = -INFINITY
+            for comp_idx in range(num_components):
+                coefficient = prescribed_mole_fraction_coefficients[row, comp_idx]
+                if coefficient > largest:
+                    second_largest = largest
+                    largest = coefficient
+                elif coefficient > second_largest:
+                    second_largest = coefficient
+            mole_fractions = mole_fractions and largest == 1 and second_largest == 0
+            total += prescribed_mole_fraction_rhs[row]
+            if prescribed_mole_fraction_rhs[row] > prescribed_mole_fraction_rhs[largest_row]:
+                largest_row = row
+        if 0 < num_rows == free_chemical_potential_indices.shape[0] - 1 and num_dependent == 1 and mole_fractions \
+                and 1 - total < prescribed_mole_fraction_rhs[largest_row]:
+            self.balance_coefficients[largest_row, :] = 0
+            self.balance_coefficients[largest_row, dependent] = 1
+            self.balance_rhs[largest_row] = 1 - total
 
     def __getstate__(self):
         return (self.num_statevars, self.num_components, self.prescribed_system_amount,
@@ -863,8 +892,13 @@ cdef class SystemState:
     def __init__(self, SystemSpecification spec, list compsets):
         cdef CompositionSet compset
         cdef CompsetState csst
-        cdef int idx, comp_idx
+        cdef int idx, comp_idx, i
         cdef int max_num_dof = 0
+        cdef int num_free = spec.free_chemical_potential_indices.shape[0]
+        cdef int num_rows = max(len(compsets), num_free)
+        cdef double[::1, :] compositions = np.zeros((num_rows, num_free), order='F')
+        cdef double[::1] energies = np.zeros(num_rows)
+        cdef bint finite = True
         self.compsets = compsets
         for compset in compsets:
             compset.fixed = False
@@ -902,6 +936,21 @@ cdef class SystemState:
                 csst.moles_normalization += csst.masses[comp_idx, 0]
             # Convert phase fractions to formula units
             self.phase_amt[idx] /= csst.moles_normalization
+            for i in range(num_free):
+                compositions[idx, i] = csst.masses[spec.free_chemical_potential_indices[i], 0] / csst.moles_normalization
+            energies[idx] = csst.energy
+            for i in range(spec.fixed_chemical_potential_indices.shape[0]):
+                comp_idx = spec.fixed_chemical_potential_indices[i]
+                energies[idx] -= self.chemical_potentials[comp_idx] * csst.masses[comp_idx, 0]
+            energies[idx] /= csst.moles_normalization
+            finite = finite and fabs(energies[idx]) < INFINITY
+        # Start from the hyperplane through the composition sets. The solver changes the chemical potentials as little
+        # as the equilibrium needs, so where it leaves them undetermined they stay near this starting point. A
+        # component that is dilute in every composition set does not tilt it.
+        if finite and num_free > 0:
+            lstsq(&compositions[0, 0], num_rows, num_free, &energies[0], sqrt(DBL_EPSILON), False)
+            for i in range(num_free):
+                self.chemical_potentials[spec.free_chemical_potential_indices[i]] = energies[i]
 
     def __getstate__(self):
         return (self.compsets, self.cs_states, np.asarray(self.dof), self.iteration, np.array(self.times_compset_added),
