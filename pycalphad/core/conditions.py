@@ -62,6 +62,18 @@ class Conditions:
         self.__setitem__(v.N, Q_(np.atleast_1d(1.0), 'mol'))
 
     @classmethod
+    def with_dependent_component(cls, mole_fractions, num_components, dependent_mole_fraction):
+        """
+        Mole fractions prescribed for all but one component, scaled to leave at least `dependent_mole_fraction` for
+        that one. Zeros raised to the minimum composition can add up to more than one.
+        """
+        mole_fractions = np.asarray(mole_fractions, dtype=np.float64)
+        total = mole_fractions.sum()
+        if len(mole_fractions) == num_components - 1 and 1 - dependent_mole_fraction < total <= 1 + num_components * cls.minimum_composition:
+            return mole_fractions * (1 - dependent_mole_fraction) / total
+        return mole_fractions
+
+    @classmethod
     def from_dict(cls, d):
         if isinstance(d, Conditions):
             return d

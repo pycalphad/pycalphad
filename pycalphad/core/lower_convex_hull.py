@@ -2,6 +2,7 @@
 The lower_convex_hull module handles geometric calculations associated with
 equilibrium calculation.
 """
+from pycalphad.core.conditions import Conditions
 from pycalphad.property_framework.computed_property import LinearCombination
 from .hyperplane import hyperplane
 from pycalphad.variables import ChemicalPotential, MassFraction, MoleFraction, IndependentPotential, SiteFraction, SystemMolesType
@@ -83,6 +84,7 @@ def lower_convex_hull(global_grid, state_variables, conds_keys, phase_record_fac
         idx_fixed_lincomb_molefrac_coefs = []
         idx_fixed_lincomb_molefrac_rhs = []
         idx_fixed_chempot_indices = []
+        mole_fraction_rows = []
 
         for coord_idx, str_cond_key in enumerate(sorted(result_array.coords.keys())):
             try:
@@ -117,6 +119,7 @@ def lower_convex_hull(global_grid, state_variables, conds_keys, phase_record_fac
                 component_idx = result_array.coords['component'].index(str(cond_key.species))
                 coef_vector = np.zeros(num_comps)
                 coef_vector[component_idx] = 1
+                mole_fraction_rows.append(len(idx_fixed_lincomb_molefrac_rhs))
                 idx_fixed_lincomb_molefrac_coefs.append(coef_vector)
                 idx_fixed_lincomb_molefrac_rhs.append(rhs)
             elif isinstance(cond_key, SystemMolesType):
@@ -153,6 +156,9 @@ def lower_convex_hull(global_grid, state_variables, conds_keys, phase_record_fac
 
         idx_fixed_lincomb_molefrac_coefs = np.atleast_2d(idx_fixed_lincomb_molefrac_coefs)
         idx_fixed_lincomb_molefrac_rhs = np.atleast_1d(idx_fixed_lincomb_molefrac_rhs)
+        # A target on the edge of the grid is in none of its simplices: start with the dependent component present
+        idx_fixed_lincomb_molefrac_rhs[mole_fraction_rows] = Conditions.with_dependent_component(
+            idx_fixed_lincomb_molefrac_rhs[mole_fraction_rows], num_comps, Conditions.minimum_composition)
         idx_fixed_chempot_indices = np.array(idx_fixed_chempot_indices, dtype=np.uintp)
 
         idx_result_array_NP_values = result_array_NP_values[it.multi_index]

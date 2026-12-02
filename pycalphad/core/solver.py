@@ -119,6 +119,14 @@ class Solver(SolverBase):
         for fixed_chempot_index in fixed_chemical_potential_indices:
             el = nonvacant_elements[fixed_chempot_index]
             chemical_potentials[fixed_chempot_index] = conditions.get(ChemicalPotential(el))
+        # Start from the hyperplane through the composition sets. The solver changes the chemical potentials as little
+        # as the equilibrium needs, so where it leaves them undetermined they stay near this starting point.
+        compositions = np.array([compset.X for compset in compsets])
+        energies = np.array([compset.energy for compset in compsets])
+        energies -= compositions[:, fixed_chemical_potential_indices] @ chemical_potentials[fixed_chemical_potential_indices]
+        if np.all(np.isfinite(energies)):
+            chemical_potentials[free_chemical_potential_indices] = np.linalg.lstsq(
+                compositions[:, free_chemical_potential_indices], energies, rcond=None)[0]
         fixed_statevar_indices = []
         for statevar_idx, statevar in enumerate(state_variables):
             if str(statevar) in [str(k) for k in conditions.keys()]:
@@ -165,30 +173,19 @@ class Solver(SolverBase):
         if self.verbose:
             print(f"Solver: Attempting to solve system at conditions {conditions} with starting point: {composition_sets}")
         spec = self.get_system_spec(composition_sets, conditions)
+        num_statevars = len(composition_sets[0].phase_record.state_variables)
         self._fix_state_variables_in_compsets(composition_sets, conditions)
         state = spec.get_new_state(composition_sets)
         converged = spec.run_loop(state, self.options.get("max_iterations", 1000))
 
         if self.remove_metastable:
-            phase_idx = 0
-            compsets_to_remove = []
-            for compset in composition_sets:
-                # Mark unstable phases for removal
-                if compset.NP <= 0.0 and not compset.fixed:
-                    compsets_to_remove.append(int(phase_idx))
-                phase_idx += 1
-            # Watch removal order here, as the indices of composition_sets are changing!
-            for idx in reversed(compsets_to_remove):
-                del composition_sets[idx]
+            # A composition set can be in the equilibrium with zero amount (it holds the chemical potentials)
+            stable = set(np.asarray(state.stable_compset_indices).tolist())
+            composition_sets[:] = [compset for idx, compset in enumerate(composition_sets) if idx in stable]
 
-        phase_amt = [compset.NP for compset in composition_sets]
-
-        x = composition_sets[0].dof
-        state_variables = composition_sets[0].phase_record.state_variables
-        num_statevars = len(state_variables)
-        for compset in composition_sets[1:]:
-            x = np.r_[x, compset.dof[num_statevars:]]
-        x = np.r_[x, phase_amt]
+        # State variables, then the site fractions of every composition set, then their amounts
+        x = np.concatenate([np.asarray(compset.dof)[num_statevars * (idx > 0):] for idx, compset in enumerate(composition_sets)]
+                           + [[compset.NP for compset in composition_sets]])
         chemical_potentials = np.array(state.chemical_potentials)
 
         if self.verbose:

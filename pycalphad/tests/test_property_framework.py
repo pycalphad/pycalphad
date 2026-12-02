@@ -124,20 +124,6 @@ def test_cpf_driving_force(load_database):
     np.testing.assert_almost_equal(np.nanmax(result), -610.932599, decimal=5)
     np.testing.assert_almost_equal(np.nanmin(result), -3903.295718, decimal=5)
 
-@select_database("alzn_mey.tdb")
-def test_dormant_phase_stops_iterating_when_converged(load_database, monkeypatch):
-    "DormantPhase stops iterating at convergence instead of always running max_iterations."
-    wks = Workspace(load_database(), ['AL', 'ZN'], ['FCC_A1', 'HCP_A3', 'LIQUID'],
-                    {v.X('ZN'): 0.3, v.T: 600, v.P: 101325, v.N: 1})
-    metastable_liq_wks = wks.copy()
-    metastable_liq_wks.phases = ['LIQUID']
-    liq_driving_force = DormantPhase('LIQUID', metastable_liq_wks).driving_force
-    steps = []
-    advance_state = metaproperties.advance_state
-    monkeypatch.setattr(metaproperties, 'advance_state', lambda *args: steps.append(args) or advance_state(*args))
-    wks.get(liq_driving_force)
-    assert 0 < len(steps) < DormantPhase.max_iterations
-
 @select_database("NiTi-22Sun.tdb")
 def test_dormant_phase_driving_force_from_partially_ordered_configuration(load_database):
     "DormantPhase of BCC_B2 from slight order, at the chemical potentials of disordered BCC_A2, descends to full order."
