@@ -1350,3 +1350,26 @@ def test_mapping_custom_models():
         # error is mostly O(1e-11), though some O(1e-10) occur -> set tolerance above this
         np.testing.assert_allclose([tl["S"].x, tl["M"].x], [exact_sm(T), exact_ms(T)], atol=1e-9, rtol=1e-9)
         # diff from machine precision probably via search/solver tolerances
+
+
+def _invariant_temperatures(strategy):
+    "Temperature and sorted phases of every node with three composition sets."
+    return [(float(np.squeeze(node.get_property(v.T))), sorted(node.stable_phases))
+            for node in strategy.node_queue.nodes if len(node.stable_composition_sets) == 3]
+
+
+@select_database("AmPu-93Oga.tdb")
+def test_node_just_before_the_end_of_a_region(load_database):
+    """
+    Am-Pu bcc+fcc ends at pure Pu at 754.9 K, 0.2 K below the invariant with tetragonal Pu (755.10 K). Steps beyond
+    the end have no equilibrium: they are halved until one lands between the two
+    """
+    dbf = load_database()
+    conds = {v.P: 1e5, v.N: 1, v.T: (740, 770, 5), v.X("PU"): (0.98, 1, 0.01)}
+    strategy = TielineStrategy(dbf, ["AM", "PU", "VA"], ["BCC_A2", "FCC_A1", "TETRAGONAL_A6"], conds)
+    # From 759.3 K no step of the usual sizes (0.5 K and up) lands between the two
+    strategy.add_nodes_from_conditions({v.P: 1e5, v.N: 1, v.T: 759.3, v.X("PU"): 0.9935}, Direction.NEGATIVE)
+    strategy.do_map()
+    invariants = _invariant_temperatures(strategy)
+    assert len(invariants) == 1 and invariants[0][1] == ["BCC_A2", "FCC_A1", "TETRAGONAL_A6"]
+    np.testing.assert_allclose(invariants[0][0], 755.102, atol=1e-2)
