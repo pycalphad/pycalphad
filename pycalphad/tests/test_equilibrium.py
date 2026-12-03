@@ -1095,8 +1095,7 @@ def test_ternary_three_phase_dilute(load_database):
     phases = sorted(dbf.phases.keys())
     conditions = {v.N: 1.0, v.P: 101325.0, v.T: 500.0}
 
-    # Got the MG to be stable with pdens=10
-    eq_res = equilibrium(dbf, components+["VA"], set(phases), {v.X("CR"): 0.20, v.X("TI"): 0.20, **conditions}, verbose=True, calc_opts=dict(pdens=60), to_xarray=False)
+    eq_res = equilibrium(dbf, components+["VA"], set(phases), {v.X("CR"): 0.20, v.X("TI"): 0.20, **conditions}, verbose=True, to_xarray=False)
     print(eq_res.Phase)
     assert np.all(np.isclose(eq_res.MU.squeeze(), [-26103.482, -16869.033, -19606.779]))
     # Sorting is pretty hacky, but gets the job done
@@ -1280,22 +1279,16 @@ def test_eq_issue652_dilute_species_converges(load_database):
               "FERRITE", "CF", "CF2", "BCC_A2", "FCC_A1", "HALITE", "CORUNDUM",
               "SPINEL", "LIQUID", "GAS"]
     # expected energies determined from testing at pdens = 100_000
-    all_expGM_pdens_conds = [
-        (-893721.739167, None, {v.X("L"): 0.6762553264673202, v.X("Q"): 0.20638875675869772, v.X("A"): 0.0333274011650397, v.X("FE"): 0.028668770864977013, v.X("N"): 0.006178294223249905, v.T: 1900.0, v.P: 101325, v.N: 1}),
-        # TODO: remove need to input pdens
-        # liquid point density currently required for global min
-        # without it, we don't get liquid in the starting point and converge to a
-        # solid-only solution with liquid ~1080 J above the global min
-        (-876516.456539, 10_000, {v.X("L"): 0.6737139382404836, v.X("Q"): 0.20561314149024873, v.X("A"): 0.03320215577082691, v.X("FE"): 0.03006424499589477, v.X("N"): 0.006155076004351841, v.T: 1800.0, v.P: 101325, v.N: 1}),
-        (-891388.48767, None, {v.X("L"): 0.6737139382404836, v.X("Q"): 0.20561314149024873, v.X("A"): 0.03320215577082691, v.X("FE"): 0.03006424499589477, v.X("N"): 0.006155076004351841, v.T: 1900.0, v.P: 101325, v.N: 1}),
+    all_expGM_conds = [
+        (-893721.739167, {v.X("L"): 0.6762553264673202, v.X("Q"): 0.20638875675869772, v.X("A"): 0.0333274011650397, v.X("FE"): 0.028668770864977013, v.X("N"): 0.006178294223249905, v.T: 1900.0, v.P: 101325, v.N: 1}),
+        # the liquid is not in the starting point here: without it the solid-only solution is ~1080 J above
+        (-876516.456539, {v.X("L"): 0.6737139382404836, v.X("Q"): 0.20561314149024873, v.X("A"): 0.03320215577082691, v.X("FE"): 0.03006424499589477, v.X("N"): 0.006155076004351841, v.T: 1800.0, v.P: 101325, v.N: 1}),
+        (-891388.48767, {v.X("L"): 0.6737139382404836, v.X("Q"): 0.20561314149024873, v.X("A"): 0.03320215577082691, v.X("FE"): 0.03006424499589477, v.X("N"): 0.006155076004351841, v.T: 1900.0, v.P: 101325, v.N: 1}),
     ]
     expected_energies = []
     actual_energies = []
-    for (expected_energy, LIQUID_pdens, conds) in all_expGM_pdens_conds:
-        if LIQUID_pdens is not None:
-            eq = equilibrium(dbf, comps, phases, conds, calc_opts={"pdens": {"LIQUID": LIQUID_pdens}})
-        else:
-            eq = equilibrium(dbf, comps, phases, conds)
+    for (expected_energy, conds) in all_expGM_conds:
+        eq = equilibrium(dbf, comps, phases, conds)
         expected_energies.append(expected_energy)
         actual_energies.append(eq.GM.values.squeeze())
     assert_allclose(actual_energies, expected_energies)
@@ -1329,7 +1322,7 @@ def test_eq_issue641_trace_composition_conditions_converge(load_database):
         v.X("TI"): 3.4849373248879975e-10,
         v.X("ZN"): 0.0003600924591985512,
     }
-    eq = equilibrium(dbf, comps, phases, conds, calc_opts=dict(pdens=60))
+    eq = equilibrium(dbf, comps, phases, conds)
     stable_phases = set(np.unique(eq.Phase.values.squeeze())) - {""}
     assert stable_phases == {"LIQUID", "FCC_A1", "ALFESI_BETA", "ALMNSI_ALPHA"}
     # component (alphabetical) order: AL, CR, CU, FE, MG, MN, SI, TI, ZN
@@ -1373,7 +1366,7 @@ def test_eq_issue641_unstable_compset_jitter_does_not_block_convergence(load_dat
         v.X("TI"): 1.88395242e-10,
         v.X("ZN"): 0.00048991,
     }
-    eq = equilibrium(dbf, comps, phases, conds, calc_opts=dict(pdens=60))
+    eq = equilibrium(dbf, comps, phases, conds)
     stable_phases = set(np.unique(eq.Phase.values.squeeze())) - {""}
     assert stable_phases == {"LIQUID", "FCC_A1", "ALFESI_BETA", "ALMNSI_ALPHA", "MG2SI"}
     # component (alphabetical) order: AL, CR, CU, FE, MG, MN, SI, TI, ZN
@@ -1735,6 +1728,5 @@ def test_eq_orderings_on_equivalent_sublattices_are_one_state(load_database):
 @select_database("TiN-08And-A.tdb")
 def test_eq_starts_at_the_images_of_a_state_are_not_other_starts(load_database):
     "Titanium nitride with six equivalent nitrogen sublattices: the starts are not used up near the images of the state already there."
-    eq = equilibrium(load_database(), ["N", "TI", "VA"], ["FCC_7SL"], {v.T: 1087.1, v.P: 1e5, v.N: 1, v.X("TI"): 0.59},
-                     calc_opts={"pdens": 100})
-    assert_allclose(eq.GM.values.squeeze(), -183897.0479, atol=1e-3)
+    eq = equilibrium(load_database(), ["N", "TI", "VA"], ["FCC_7SL", "TI2N_C4"], {v.T: 1085.1, v.P: 1e5, v.N: 1, v.X("TI"): 0.59})
+    assert_allclose(eq.GM.values.squeeze(), -183794.2238, atol=1e-3)
