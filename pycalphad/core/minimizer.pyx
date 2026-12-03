@@ -19,6 +19,8 @@ cdef double POTENTIAL_SCALE = 8192  # J/mol
 cdef double SITE_FRACTION_RTOL = 1e-8
 # A stable composition set is on the hyperplane of the chemical potentials within this, in J/mol-formula
 cdef double ALLOWED_PHASE_RESIDUAL = 1e-6
+# A free state variable is resolved within this, relative to its value (bracket_state_variables)
+cdef double STATEVAR_RTOL = 1e-8
 # A prescribed amount is met within this, of the terms of its condition, so that trace amounts are met as well. Half
 # the digits of the arithmetic: a Newton step from there has them all (take_last_step).
 cdef double MASS_RESIDUAL_RTOL = sqrt(DBL_EPSILON)
@@ -1048,6 +1050,9 @@ cdef class SystemState:
         self.phase_amt = np.array([compset.NP for compset in compsets])
         self.chemical_potentials = np.array(spec.initial_chemical_potentials)
         self.delta_statevars = np.zeros(spec.num_statevars)
+        self.last_statevar_step = np.zeros(spec.num_statevars)
+        self.statevar_below = np.zeros(spec.num_statevars)
+        self.statevar_above = np.zeros(spec.num_statevars)
         self.phase_compositions = np.zeros((len(compsets), spec.num_components))
         self.set_free_stable_compsets(spec, np.nonzero([((compset.fixed==False) and (compset.NP>0)) for compset in compsets])[0])
         self.step_size = 1
@@ -1095,6 +1100,9 @@ cdef class SystemState:
          self.largest_phase_residual, self.free_stable_compset_indices,
          self.stable_compset_indices, self.system_amount, self.mole_fractions) = state
         self.delta_statevars = np.zeros(self.compsets[0].phase_record.num_statevars)
+        self.last_statevar_step = np.zeros_like(self.delta_statevars)
+        self.statevar_below = np.full_like(self.delta_statevars, -np.inf)
+        self.statevar_above = np.full_like(self.delta_statevars, np.inf)
 
     cdef void set_free_stable_compsets(self, SystemSpecification spec, object indices):
         "Set the composition sets in the equilibrium whose amounts are free. The others, unless fixed, have no amount."
@@ -1102,6 +1110,10 @@ cdef class SystemState:
         cdef int idx
         self.free_stable_compset_indices = np.array(sorted(indices), dtype=np.int32)
         self.stable_compset_indices = np.union1d(self.free_stable_compset_indices, spec.fixed_stable_compset_indices).astype(np.int32)
+        # Where the state variables would go was told by other composition sets (bracket_state_variables)
+        self.statevar_below[:] = -INFINITY
+        self.statevar_above[:] = INFINITY
+        self.statevars_resolved = False
         for idx in range(len(self.compsets)):
             if idx not in self.stable_compset_indices:
                 compset = self.compsets[idx]
@@ -1328,6 +1340,56 @@ cpdef site_fraction_differential(CompsetState csst, double[::1] delta_chempots, 
             delta_y[i] += csst.c_component[chempot_idx, i] * delta_chempots[chempot_idx]
     return np.asarray(delta_y)
 
+@cython.boundscheck(False)
+cdef void bracket_state_variables(SystemSpecification spec, SystemState state, double[::1] equilibrium_soln) noexcept:
+    """
+    Cut the solution of the equilibrium system back where the step of a free state variable would leave its bracket,
+    and tell whether the free state variables are resolved (state.statevars_resolved).
+
+    The energies jump at the breakpoints of their functions of the state variables: by 1e-3 J/mol at the melting
+    point of an element in the unary data. Where the composition sets would come onto one hyperplane at such a jump
+    (an element that melts next to a compound), no state has them there, and the step from either side leads to the
+    other. The bracket of a state variable is the last state from which its step pointed up and the last from which
+    it pointed down. A step back to or beyond the other end goes half way, or onto that end once it is as near as
+    state variables are resolved (STATEVAR_RTOL). If the step from there points back, the jump is between the two and
+    the state variable is resolved: it stays (solve_state). If the step goes on, that end was out of date.
+    """
+    cdef int offset = spec.free_chemical_potential_indices.shape[0] + state.free_stable_compset_indices.shape[0]
+    cdef int i, idx
+    cdef double value, delta, other
+    cdef double fraction = 1
+    cdef bint toward, near
+    if state.statevars_resolved:
+        return
+    state.statevars_resolved = spec.free_statevar_indices.shape[0] > 0
+    for i in range(spec.free_statevar_indices.shape[0]):
+        idx = spec.free_statevar_indices[i]
+        value = state.dof[0, idx]
+        delta = equilibrium_soln[offset + i]
+        if delta > 0:
+            state.statevar_below[idx] = value
+            other = state.statevar_above[idx]
+        else:
+            state.statevar_above[idx] = value
+            other = state.statevar_below[idx]
+        toward = (other - value) * delta > 0
+        near = fabs(other - value) <= STATEVAR_RTOL * fabs(value)
+        # Resolved where the last step came from the other end
+        if not (toward and near and fabs(value - state.last_statevar_step[idx] - other) <= 4 * DBL_EPSILON * fabs(value)):
+            state.statevars_resolved = False
+        if not toward:
+            if delta > 0:
+                state.statevar_above[idx] = INFINITY
+            else:
+                state.statevar_below[idx] = -INFINITY
+        elif fabs(delta) >= fabs(other - value):
+            fraction = fmin(fraction, (1 if near else 0.5) * (other - value) / delta)
+    if state.statevars_resolved:
+        fraction = 0
+    for i in range(equilibrium_soln.shape[0] if fraction < 1 else 0):
+        equilibrium_soln[i] *= fraction
+
+
 cpdef double[::1] solve_state(SystemSpecification spec, SystemState state):
     """
     Solve the linearized equilibrium conditions at the current state for the changes of the free chemical potentials,
@@ -1380,6 +1442,15 @@ cpdef double[::1] solve_state(SystemSpecification spec, SystemState state):
         chempot_idx = spec.free_chemical_potential_indices[i]
         for row in range(size):
             equilibrium_soln[row] -= equilibrium_matrix[row, i] * state.chemical_potentials[chempot_idx]
+    if state.statevars_resolved:
+        # The free state variables stay at a jump of the energies (bracket_state_variables). The fixed composition
+        # sets are on the hyperplane within the jump, and the others are in equilibrium at these state variables.
+        for i in range(spec.fixed_stable_compset_indices.shape[0]):
+            row = state.free_stable_compset_indices.shape[0] + i
+            equilibrium_soln[row] = 0
+            equilibrium_matrix[row, :] = 0
+        for i in range(spec.free_statevar_indices.shape[0]):
+            equilibrium_matrix[:, size - 1 - i] = 0
     # The first rows are now the distances of the stable composition sets from the hyperplane
     state.largest_phase_residual = 0
     for row in range(num_phase_rows):
@@ -1408,6 +1479,7 @@ cpdef double[::1] solve_state(SystemSpecification spec, SystemState state):
             state.unreached_distances[row] = 0
     for i in range(spec.free_chemical_potential_indices.shape[0]):
         equilibrium_soln[i] *= POTENTIAL_SCALE
+    bracket_state_variables(spec, state, equilibrium_soln)
 
     if spec.debugging_output:
         print(f"equilibrium solution: {np.asarray(equilibrium_soln)}")
@@ -1660,6 +1732,7 @@ cdef void advance_state(SystemSpecification spec, SystemState state, double[::1]
     for idx in range(len(state.compsets)):
         for statevar_idx in range(state.delta_statevars.shape[0]):
             state.dof[idx, statevar_idx] += state.delta_statevars[statevar_idx]
+    state.last_statevar_step[:] = state.delta_statevars
     for i in range(state.stable_compset_indices.shape[0]):
         idx = state.stable_compset_indices[i]
         compset = state.compsets[idx]

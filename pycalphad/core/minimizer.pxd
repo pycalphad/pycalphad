@@ -4,7 +4,8 @@ cdef class SystemState:
     cdef double[:, ::1] dof
     cdef public int iteration
     cdef int[::1] times_compset_added
-    cdef double[::1] phase_amt, delta_statevars
+    cdef double[::1] phase_amt, delta_statevars, last_statevar_step, statevar_below, statevar_above
+    cdef bint statevars_resolved
     cdef public double[::1] chemical_potentials
     cdef double[:, ::1] phase_compositions
     cdef double step_size, largest_phase_residual, largest_internal_step

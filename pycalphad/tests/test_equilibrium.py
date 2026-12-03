@@ -1656,3 +1656,18 @@ def test_eq_quadruplets_of_absent_components(load_database):
     assert_allclose(eq.GM.values.squeeze(), -271497.3442, atol=1e-3)
     # One composition: of the hyperplanes through it, the one with the least chemical potentials
     assert_allclose(eq.MU.sel(component=["CL", "NA"]).values.squeeze(), [-271497.3442, -271497.3442], atol=1e-2)
+
+
+@pytest.mark.solver
+@select_database("pbsn.tdb")
+def test_solver_melting_point_at_a_jump_of_the_energies(load_database):
+    "Pb melts at the breakpoint of its functions (600.65 K), where solid and liquid jump past each other by 1e-3 J/mol."
+    dbf = load_database()
+    prf = PhaseRecordFactory(dbf, ["PB", "VA"], {v.N, v.P, v.T}, instantiate_models(dbf, ["PB", "VA"], ["FCC_A1", "LIQUID"]))
+    for start in (597.0, 605.0):
+        compsets = [CompositionSet(prf["FCC_A1"]), CompositionSet(prf["LIQUID"])]
+        compsets[0].update(np.ones(prf["FCC_A1"].phase_dof), 1.0, np.array([1.0, 101325.0, start]))
+        compsets[1].update(np.ones(prf["LIQUID"].phase_dof), 0.0, np.array([1.0, 101325.0, start]))
+        compsets[1].fixed = True
+        assert Solver().solve(compsets, {v.N: 1, v.P: 101325}).converged
+        assert_allclose(compsets[0].dof[2], 600.65, rtol=1e-8)
