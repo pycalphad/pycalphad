@@ -1076,7 +1076,7 @@ class Model(object):
             (afm_factor, mean_magnetic_moment <= 0),
             (1., True)
             )
-        self.BMAG = self.beta = self.symbol_replace(beta, self._symbols)
+        self.BMAG = self.beta = self.symbol_replace(beta, self._symbols) / self._site_ratio_normalization
 
         curie_temp = \
             self.redlich_kister_sum(phase, param_search, tc_param_query)
@@ -1166,7 +1166,7 @@ class Model(object):
 
         self.TC = self.curie_temperature = self.symbol_replace(curie_temp, self._symbols)
         self.NT = self.neel_temperature = self.symbol_replace(neel_temp, self._symbols)
-        self.BMAG = self.beta = self.symbol_replace(beta, self._symbols)
+        self.BMAG = self.beta = self.symbol_replace(beta, self._symbols) / self._site_ratio_normalization
 
         tau_curie = v.T / curie_temp
         tau_curie = tau_curie.xreplace({zoo: 1.0e10})
