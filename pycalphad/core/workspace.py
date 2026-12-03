@@ -1,3 +1,4 @@
+import math
 import warnings
 from collections import OrderedDict, Counter, defaultdict
 from copy import copy
@@ -18,6 +19,7 @@ from typing import Optional, Tuple, Type
 from pycalphad.io.database import Database
 from pycalphad.variables import Species, StateVariable
 from pycalphad.core.conditions import Conditions, ConditionError
+from pycalphad.core.constants import MIN_STARTING_GRID_DENSITY, MAX_STARTING_GRID_DENSITY, MAX_STARTING_GRID_LINE_POINTS
 from pycalphad.property_framework import ComputableProperty, as_property
 from pycalphad.property_framework.units import as_quantity, Q_, to_display_units
 from runtype import isa
@@ -291,6 +293,16 @@ class EquilibriumCalculationField(TypedField):
         self.__set__(obj, None)
 
 
+def _starting_grid_density(model):
+    """
+    Point density (`pdens` of calculate) of the starting grid for a phase: the points between two endmembers, and per
+    internal degree of freedom. The solver refines what it starts from (eqsolver.add_candidates), so a phase with
+    many endmembers needs few points between each pair of them.
+    """
+    num_endmembers = math.prod(len(sublattice) for sublattice in model.constituents)
+    num_pairs = max(num_endmembers * (num_endmembers - 1) // 2, 1)
+    return max(MIN_STARTING_GRID_DENSITY, min(MAX_STARTING_GRID_DENSITY, MAX_STARTING_GRID_LINE_POINTS // num_pairs))
+
 # Defined to allow type checking for Model or its subclasses
 ModelType = TypeVar('ModelType', bound=Model)
 
@@ -363,7 +375,7 @@ class Workspace:
         grid_opts.update({key: value for key, value in str_conds.items() if key in statevar_strings})
 
         if 'pdens' not in grid_opts:
-            grid_opts['pdens'] = 60
+            grid_opts['pdens'] = {name: _starting_grid_density(model) for name, model in self.models.unwrap().items()}
 
         grid = calculate(self.database, self.components, self.phases, model=self.models.unwrap(), fake_points=True,
                         phase_records=self.phase_record_factory, output='GM', parameters=self.parameters.unwrap(),

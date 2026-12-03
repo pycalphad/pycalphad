@@ -23,5 +23,10 @@ INTERNAL_CONSTRAINT_SCALING = 1.0
 # This avoids running out of RAM
 MAX_ENDMEMBER_PAIRS = 5000 # ~100 endmembers
 MAX_EXTRA_POINTS = 90000
+# Starting grid of an equilibrium calculation: points between two endmembers of a phase (and per internal degree of
+# freedom), fewer where the lines between all pairs of its endmembers would have more points than this together
+MAX_STARTING_GRID_DENSITY = 60
+MIN_STARTING_GRID_DENSITY = 5
+MAX_STARTING_GRID_LINE_POINTS = 9000
 # Net charge (per formula unit) below which a constitution is treated as charge neutral
 ALLOWED_NET_CHARGE = 1e-10
