@@ -1358,6 +1358,22 @@ def _invariant_temperatures(strategy):
             for node in strategy.node_queue.nodes if len(node.stable_composition_sets) == 3]
 
 
+@select_database("AlCo-13Ste.tdb")
+def test_node_where_fixed_composition_set_crosses_its_miscibility_gap(load_database):
+    """
+    Al-Co B2+fcc going down to the monotectoid at 1141.66 K, where fcc splits: below it the fcc of the boundary is
+    the other one. The step that crosses it ends on that fcc, 0.02 in x(CO) from where the line leads
+    """
+    dbf = load_database()
+    conds = {v.P: 1e5, v.N: 1, v.T: (1100, 1200, 5), v.X("CO"): (0.5, 1, 0.01)}
+    strategy = TielineStrategy(dbf, ["AL", "CO", "VA"], ["B2_BCC", "FCC_A1"], conds)
+    strategy.add_nodes_from_conditions({v.P: 1e5, v.N: 1, v.T: 1160, v.X("CO"): 0.8}, Direction.NEGATIVE)
+    strategy.do_map()
+    invariants = _invariant_temperatures(strategy)
+    assert len(invariants) == 1 and invariants[0][1] == ["B2_BCC", "FCC_A1", "FCC_A1"]
+    np.testing.assert_allclose(invariants[0][0], 1141.663, atol=1e-2)
+
+
 @select_database("AmPu-93Oga.tdb")
 def test_node_just_before_the_end_of_a_region(load_database):
     """

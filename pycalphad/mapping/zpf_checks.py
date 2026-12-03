@@ -255,28 +255,50 @@ def _check_axis_values_by_distance(prev_point_vars: dict[v.StateVariable, float]
 
     return dist < dist_threshold
 
-def _leaves_the_line(zpf_line: ZPFLine, prev_point_vars: dict[v.StateVariable, float], new_point_vars: dict[v.StateVariable, float], axis_data: Mapping, **kwargs):
+def _leaves_the_line(zpf_line: ZPFLine, new_point: Point, axis_data: Mapping, **kwargs):
     """
     Returns True if the new point is more than a step away from where the line through the last two points leads,
-    and the step can still be reduced
+    in the potentials of the axes or in the composition of one of its composition sets
 
-    Something happens in between then, like a miscibility gap that a phase of the zpf line crossed: a smaller step
-    stays on the line, where the other composition shows up in the global minimum check
+    Something happens in between then, like a miscibility gap that a phase of the zpf line crossed. A step along
+    one axis has no line to leave: its composition sets slide from one field into the next
     """
-    axis_vars, axis_delta = axis_data["axis_vars"], axis_data["axis_delta"]
+    axis_vars = axis_data["axis_vars"]
     normalize_factor = kwargs.get("normalize_factor", {av: 1 for av in axis_vars})
-    min_delta = kwargs.get("min_delta_ratio", 0.1) * axis_delta[zpf_line.axis_var]
-    if len(zpf_line.points) < 2 or zpf_line.current_delta * kwargs.get("delta_scale", 0.5) < min_delta:
+    composition_steps = [normalize_factor[av] for av in axis_vars if isinstance(av, v.MoleFraction) and len(axis_vars) > 1]
+
+    def coordinates(point):
+        coords = [np.squeeze(point.get_property(av)) / normalize_factor[av] for av in axis_vars if not isinstance(av, v.MoleFraction)]
+        for cs in point.stable_composition_sets if len(composition_steps) > 0 else []:
+            coords.extend(np.asarray(cs.X) / min(composition_steps))
+        return np.array(coords, dtype=float)
+
+    if len(zpf_line.points) < 2:
         return False
-    before_vars = {av: zpf_line.points[-2].get_property(av) for av in axis_vars}
-    last_step = np.array([np.squeeze(prev_point_vars[av] - before_vars[av]) / normalize_factor[av] for av in axis_vars])
-    step = np.array([np.squeeze(new_point_vars[av] - prev_point_vars[av]) / normalize_factor[av] for av in axis_vars])
-    if np.linalg.norm(last_step) == 0:
+    before, prev, new = coordinates(zpf_line.points[-2]), coordinates(zpf_line.points[-1]), coordinates(new_point)
+    if not (len(before) == len(prev) == len(new)) or np.linalg.norm(prev - before) == 0:
         return False
-    deviation = np.linalg.norm(step - last_step * np.linalg.norm(step) / np.linalg.norm(last_step))
+    deviation = np.linalg.norm((new - prev) - (prev - before) * np.linalg.norm(new - prev) / np.linalg.norm(prev - before))
     if deviation > 1:
-        _log.info(f"New point is {deviation} steps from where the zpf line leads, reducing step size from {zpf_line.current_delta}")
+        _log.info(f"New point is {deviation} steps from where the zpf line leads")
     return deviation > 1
+
+def _node_where_composition_set_jumped(zpf_line: ZPFLine, new_point: Point, axis_vars: list[v.StateVariable]):
+    """
+    The node with the composition set that changed the most since the last point of the zpf line in both of its
+    states, before and after (a phase that crossed its miscibility gap), or None if there is no such node
+    """
+    prev_comp_sets = zpf_line.points[-1].stable_composition_sets
+    new_comp_sets = new_point.stable_composition_sets
+    if len(prev_comp_sets) != len(new_comp_sets):
+        return None
+    changes = [np.amax(np.abs(np.asarray(new_cs.X) - np.asarray(prev_cs.X))) for prev_cs, new_cs in zip(prev_comp_sets, new_comp_sets)]
+    before = prev_comp_sets[int(np.argmax(changes))]
+    cs = CompositionSet(before.phase_record)
+    num_sv = cs.phase_record.num_statevars
+    cs.update(before.dof[num_sv:], 1e-6, new_comp_sets[0].dof[:num_sv])
+    test_point = Point(new_point.global_conditions, new_point.chemical_potentials, new_point.fixed_composition_sets, new_point.free_composition_sets + [cs])
+    return zeq.create_node_from_different_points(test_point, new_comp_sets, axis_vars)
 
 def check_axis_values(zpf_line: ZPFLine, step_results: tuple[Point, list[CompositionSet]], axis_data: Mapping, **kwargs):
     """
@@ -313,10 +335,21 @@ def check_axis_values(zpf_line: ZPFLine, step_results: tuple[Point, list[Composi
     new_point_vars = {av: new_point.get_property(av) for av in axis_vars}
     prev_point_vars = {av: prev_point.get_property(av) for av in axis_vars}
 
-    if _leaves_the_line(zpf_line, prev_point_vars, new_point_vars, axis_data, **kwargs):
-        zpf_line.current_delta *= kwargs.get("delta_scale", 0.5)
-        zpf_line.status = ZPFState.ATTEMPT_NEW_STEP
-        return None
+    if _leaves_the_line(zpf_line, new_point, axis_data, **kwargs):
+        # A smaller step stays on the line, where the global minimum check shows what happens. Where even the
+        # smallest step leaves it, a composition set went to another composition: the node has both
+        delta_scale = kwargs.get("delta_scale", 0.5)
+        if zpf_line.current_delta * delta_scale >= kwargs.get("min_delta_ratio", 0.1) * axis_delta[zpf_line.axis_var]:
+            zpf_line.current_delta *= delta_scale
+            zpf_line.status = ZPFState.ATTEMPT_NEW_STEP
+            return None
+        new_node = _node_where_composition_set_jumped(zpf_line, new_point, axis_vars)
+        if new_node is not None:
+            new_node_vars = {av: new_node.get_property(av) for av in axis_vars}
+            if _check_axis_values_within_limit(new_node_vars, axis_data) and _check_axis_values_by_distance(new_point_vars, new_node_vars, axis_data, **kwargs):
+                _log.info(f"New node found where a composition set jumped. {new_node.global_conditions}, {new_node.fixed_phases}, {new_node.free_phases}")
+                zpf_line.status = ZPFState.NEW_NODE_FOUND
+                return new_node
 
     if not _check_axis_values_by_distance(prev_point_vars, new_point_vars, axis_data, **kwargs):
         _log.info("Variable more than distance threshold. Failing ZPF line")
