@@ -3,6 +3,7 @@ The lower_convex_hull module handles geometric calculations associated with
 equilibrium calculation.
 """
 from pycalphad.core.conditions import Conditions
+from pycalphad.core.constants import ABSENT_POTENTIAL, MIN_SITE_FRACTION
 from pycalphad.property_framework.computed_property import LinearCombination
 from .hyperplane import hyperplane
 from pycalphad.variables import ChemicalPotential, MassFraction, MoleFraction, IndependentPotential, SiteFraction, SystemMolesType
@@ -65,6 +66,20 @@ def condition_rows(conds, components, molar_masses, chemical_potentials):
             raise ValueError(f'Unsupported condition {cond_key}')
     return (np.array(coefs, dtype=np.float64).reshape(-1, num_comps), np.array(rhs_values, dtype=np.float64),
             np.array(fixed_chempot_indices, dtype=np.uintp))
+
+
+def candidate_energies(compositions, energies, chemical_potentials, fixed_chempot_indices):
+    """
+    The energies of the points for hyperplane(), infinite where a point holds a component that is absent (one with the
+    chemical potential ABSENT_POTENTIAL). That potential does not keep such a point out of a search that starts
+    from fictitious points with an energy a thousand times larger. The first points are those fictitious ones.
+    """
+    absent = [idx for idx in fixed_chempot_indices if chemical_potentials[idx] == ABSENT_POTENTIAL]
+    if len(absent) == 0:
+        return energies
+    holds_absent = compositions[:, absent].sum(axis=1) > 100 * MIN_SITE_FRACTION
+    holds_absent[:compositions.shape[1]] = False
+    return np.where(holds_absent, np.inf, energies)
 
 
 def lower_convex_hull(global_grid, state_variables, conds_keys, phase_record_factory, result_array):
@@ -148,7 +163,8 @@ def lower_convex_hull(global_grid, state_variables, conds_keys, phase_record_fac
         idx_result_array_points_values = result_array_points_values[it.multi_index]
 
         result_array_GM_values[it.multi_index] = \
-            hyperplane(idx_global_grid_X_values, idx_global_grid_GM_values,
+            hyperplane(idx_global_grid_X_values,
+                       candidate_energies(idx_global_grid_X_values, idx_global_grid_GM_values, idx_result_array_MU_values, idx_fixed_chempot_indices),
                        idx_result_array_MU_values, idx_fixed_chempot_indices, idx_fixed_lincomb_molefrac_coefs, idx_fixed_lincomb_molefrac_rhs,
                        idx_result_array_NP_values, idx_result_array_points_values)
         # Copy phase values out

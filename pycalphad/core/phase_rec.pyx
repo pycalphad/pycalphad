@@ -123,6 +123,15 @@ cdef double* alloc_dof_with_parameters_vectorized(double[:, ::1] dof, double[::1
     return dof_concat
 
 
+def _elements(species, components):
+    "The elements of a species. A constituent can be a species itself (name: Species), like the ions of a quadruplet."
+    elements = set()
+    for name in species.constituents:
+        constituent = components.get(name)
+        elements |= {name} if constituent is None or name in constituent.constituents else _elements(constituent, components)
+    return elements
+
+
 cdef public class PhaseRecord(object)[type PhaseRecordType, object PhaseRecordObject]:
     """
     This object exposes a common API to the solver so it doesn't need to know about the differences
@@ -144,7 +153,8 @@ cdef public class PhaseRecord(object)[type PhaseRecordType, object PhaseRecordOb
         self.parameters = phase_record_factory.param_values
         
         self.phase_dof = len(phase_record_factory.models[phase_name].site_fractions)
-        self.element_in_constituent = np.array([[element in variable.species.constituents for variable in self.variables]
+        species = {str(sp): sp for sp in self.components}
+        self.element_in_constituent = np.array([[element in _elements(variable.species, species) for variable in self.variables]
                                                 for element in self.nonvacant_elements], dtype=np.int32).reshape(-1, self.phase_dof)
         sublattices = sorted({variable.sublattice_index for variable in self.variables})
         self.vacancy_in_sublattice = np.array([[variable.sublattice_index == sublattice and variable.species.number_of_atoms == 0

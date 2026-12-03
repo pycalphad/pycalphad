@@ -1644,3 +1644,15 @@ def test_eq_constituents_at_the_lower_limit_that_should_rise(load_database):
     conds = {v.N: 1, v.P: 101325, v.T: 1800, v.X("I"): 5e-7, v.X("K"): 5e-7, v.X("NA"): 0.4999995}
     eq = equilibrium(dbf, ["CL", "I", "K", "NA"], ["MSCL"], conds)
     assert_allclose(eq.GM.values.squeeze(), -329155.6322, atol=1e-3)
+
+
+@pytest.mark.solver
+@select_database("2026-Dixon-Na-K-Cl-I.dat")
+def test_eq_quadruplets_of_absent_components(load_database):
+    "Molten NaCl in Na-K-Cl-I: the starting point and the solver leave out what holds the absent K and I."
+    dbf = load_database()
+    conds = {v.N: 1, v.P: 101325, v.T: 1200, v.X("I"): 0, v.X("K"): 0, v.X("NA"): 0.5}
+    eq = equilibrium(dbf, ["CL", "I", "K", "NA"], ["MSCL"], conds)
+    assert_allclose(eq.GM.values.squeeze(), -271497.3442, atol=1e-3)
+    # One composition: of the hyperplanes through it, the one with the least chemical potentials
+    assert_allclose(eq.MU.sel(component=["CL", "NA"]).values.squeeze(), [-271497.3442, -271497.3442], atol=1e-2)

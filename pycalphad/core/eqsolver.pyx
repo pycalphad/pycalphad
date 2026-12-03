@@ -6,7 +6,7 @@ cimport cython
 from libc.math cimport INFINITY
 from pycalphad.core.solver import Solver
 from pycalphad.core.hyperplane import hyperplane
-from pycalphad.core.lower_convex_hull import condition_rows
+from pycalphad.core.lower_convex_hull import candidate_energies, condition_rows
 from pycalphad.core.composition_set cimport CompositionSet
 from pycalphad.core.minimizer import CompsetState, refine
 from pycalphad.core.phase_rec cimport PhaseRecord
@@ -173,8 +173,9 @@ def lower_hull(list composition_sets, object conditions, object phase_records, o
         num_points = len(energies)
         fractions = np.zeros(num_comps + 1)
         simplex = np.zeros(num_comps + 1, dtype=np.int32)
-        hyperplane(np.concatenate([compositions, [np.asarray(compset.X) for compset in composition_sets]]),
-                   np.concatenate([energies, [compset.energy for compset in composition_sets]]),
+        compositions = np.concatenate([compositions, [np.asarray(compset.X) for compset in composition_sets]])
+        energies = np.concatenate([energies, [compset.energy for compset in composition_sets]])
+        hyperplane(compositions, candidate_energies(compositions, energies, chemical_potentials, fixed_chempot_indices),
                    chemical_potentials, fixed_chempot_indices, coefficients, rhs, fractions, simplex)
         simplex = simplex[:num_comps - len(fixed_chempot_indices)]
         fractions = fractions[:len(simplex)]
