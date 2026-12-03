@@ -1707,6 +1707,23 @@ def test_solver_fixed_phase_is_not_on_the_hyperplane_by_what_it_does_not_have(lo
             assert_allclose(result.chemical_potentials, [-37091.107, -134122.560, -230377.031], atol=1e-2)
 
 
+@select_database("crtiv_ghosh.tdb")
+def test_eq_composition_on_an_edge_is_the_subsystem(load_database):
+    "A mole fraction of one, or a dependent component left with nothing, gives the equilibrium of the subsystem (gh-279)."
+    dbf = load_database()
+    phases = ["BCC_A2", "LIQUID"]
+    state = {v.T: 1500, v.P: 101325, v.N: 1}
+    unary = equilibrium(dbf, ["CR", "VA"], phases, state)
+    corner = equilibrium(dbf, ["CR", "TI", "V", "VA"], phases, {**state, v.X("CR"): 1, v.X("TI"): 0})
+    assert_allclose(corner.GM.values.squeeze(), unary.GM.values.squeeze(), rtol=1e-12)
+    # The constituents of the absent components, at the lower limit of the site fractions, are within the tolerance
+    assert_allclose(corner.MU.sel(component="CR").values.squeeze(), unary.MU.values.squeeze(), atol=1e-6)
+    binary = equilibrium(dbf, ["CR", "TI", "VA"], phases, {**state, v.X("TI"): 0.5})
+    edge = equilibrium(dbf, ["CR", "TI", "V", "VA"], phases, {**state, v.X("CR"): 0.5, v.X("TI"): 0.5})
+    assert_allclose(edge.GM.values.squeeze(), binary.GM.values.squeeze(), rtol=1e-12)
+    assert_allclose(edge.MU.sel(component=["CR", "TI"]).values.squeeze(), binary.MU.values.squeeze(), atol=1e-6)
+
+
 @select_database("alcrni.tdb")
 def test_eq_orderings_on_equivalent_sublattices_are_one_state(load_database):
     "Mirror images of the B2 already there do not end the search for other B2: the NiAl with more Ni is found."
