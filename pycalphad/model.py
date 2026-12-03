@@ -792,7 +792,7 @@ class Model(object):
         return kohler_toop_xs
 
 
-    def redlich_kister_sum(self, phase, param_search, param_query):
+    def redlich_kister_sum(self, phase, param_search, param_query, extensive=False):
         """
         Construct parameter in Redlich-Kister polynomial basis, using
         the Muggianu ternary parameter extension.
@@ -802,28 +802,37 @@ class Model(object):
         Parameters of the disordered part match ``param_query`` as if they were
         parameters of the ordered phase. Physical models evaluated from these sums
         therefore use partitioned properties, see Section 5.8.6 of Lukas, Fries and Sundman.
+        Only ``extensive`` sums (e.g. G, V0) scale the disordered part to the formula unit of the ordered phase.
         """
         ordered = self._redlich_kister_terms(phase, param_search, param_search(param_query))
         part = getattr(self, '_partition', None)
         if part is None or phase.name != self.phase_name:
             return ordered
-        disordered_params = self._disordered_part_parameters(param_query)
+        disordered_params = self._disordered_part_parameters(param_search, param_query)
         disordered = self._redlich_kister_terms(part['disordered_phase'], param_search, disordered_params)
-        disordered = part['formula_units_ratio'] * disordered.xreplace(part['disordered_to_quasi'])
+        disordered = disordered.xreplace(part['disordered_to_quasi'])
+        if extensive:
+            disordered *= part['formula_units_ratio']
         if part['never_disorder']:
             # Lukas, Fries, Sundman Eq. 5.162
             return disordered + ordered
         return disordered + ordered - ordered.xreplace(part['ordered_to_quasi'])
 
-    def _disordered_part_parameters(self, param_query):
+    def _disordered_part_parameters(self, param_search, param_query):
         "Parameters of the disordered part that match a query for the ordered phase of a partitioned model."
         part = getattr(self, '_partition', None)
         if part is None:
             return []
         def as_ordered(array):
             return tuple(array[i] for i in part['ordered_to_disordered'] if i < len(array))
-        return [p for p in self._dbe.search(where('phase_name') == part['disordered_phase'].name)
+        return [p for p in param_search(where('phase_name') == part['disordered_phase'].name)
                 if param_query({**p, 'phase_name': self.phase_name, 'constituent_array': as_ordered(p['constituent_array'])})]
+
+    @property
+    def _disordered_formula_units(self):
+        "Formula units of the disordered part per formula unit of the phase."
+        part = getattr(self, '_partition', None)
+        return S.One if part is None else part['formula_units_ratio']
 
     def _redlich_kister_terms(self, phase, param_search, params):
         """
@@ -974,8 +983,7 @@ class Model(object):
         if phase.model_hints.get('ordered_phase', False):
             phase = _extend_ordered_if_subset_of_disorder(dbe, self.components, phase)
         param_search = dbe.search
-        pure_energy_term = self.redlich_kister_sum(phase, param_search,
-                                                   pure_param_query)
+        pure_energy_term = self.redlich_kister_sum(phase, param_search, pure_param_query, extensive=True)
         return pure_energy_term
 
     def ideal_mixing_energy(self, dbe):
@@ -1022,7 +1030,7 @@ class Model(object):
                  (where('parameter_type') == 'L')) & \
                 (where('constituent_array').test(self._interaction_test))
             )
-        excess_term = self.redlich_kister_sum(phase, param_search, param_query)
+        excess_term = self.redlich_kister_sum(phase, param_search, param_query, extensive=True)
         excess_term += self.kohler_toop_excess_sum(dbe)
         return excess_term
 
@@ -1107,7 +1115,7 @@ class Model(object):
                            ]
         g_term = Piecewise(*expr_cond_pairs)
 
-        return v.R * v.T * log(beta+1) * g_term
+        return self._disordered_formula_units * v.R * v.T * log(beta+1) * g_term
 
     def xiong_magnetic_energy(self, dbe):
         """
@@ -1188,7 +1196,7 @@ class Model(object):
         g_term = Piecewise(*expr_cond_pairs_curie) + Piecewise(*expr_cond_pairs_neel)
 
         # Negative magnetic moment gives no magnetic contribution
-        return v.R * v.T * log(Piecewise((beta, beta > 0), (0, True)) + 1) * g_term
+        return self._disordered_formula_units * v.R * v.T * log(Piecewise((beta, beta > 0), (0, True)) + 1) * g_term
 
     def twostate_energy(self, dbe):
         """
@@ -1247,7 +1255,7 @@ class Model(object):
                 (where('parameter_type').matches("LNTHETA[0-9]+")) & \
                 (where('constituent_array').test(self._array_validity))
             )
-        lntheta_parameters = sorted({x["parameter_type"] for x in param_search(lntheta_query) + self._disordered_part_parameters(lntheta_query)})
+        lntheta_parameters = sorted({x["parameter_type"] for x in param_search(lntheta_query) + self._disordered_part_parameters(param_search, lntheta_query)})
         for lntheta_param in lntheta_parameters:
             lntheta_i = self.redlich_kister_sum(phase, param_search, _query(lntheta_param))
             # add the matching weight
@@ -1511,7 +1519,7 @@ class Model(object):
         )
 
         # V0 is given in databases per mole of formula
-        V0 = self.symbol_replace(self.redlich_kister_sum(phase, param_search, V0_param_query), self._symbols)
+        V0 = self.symbol_replace(self.redlich_kister_sum(phase, param_search, V0_param_query, extensive=True), self._symbols)
         self.V0 = V0 / self._site_ratio_normalization
         # VA is a dimensionless integrated thermal expansion
         self.VA = VA = self.symbol_replace(self.redlich_kister_sum(phase, param_search, VA_param_query), self._symbols)

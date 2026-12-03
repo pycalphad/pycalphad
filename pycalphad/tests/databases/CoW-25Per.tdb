@@ -1,0 +1,254 @@
+$
+$ Database for Co-W from J.C. Pereira dos Santos et al. 2025
+$
+$ J.C. Pereira dos Santos, S. Griesemer, U.R. Kattner, C. Wolverton,
+$ C.E. Campbell, Calphad, 91, 102897(2025).
+$
+$ Dataset created 2025.12.17 by Bengt Hallstedt.
+$
+$ 19Wan (which is based on 17Wan) with an EBEF model for the mu-phase.
+$
+$ There are no parameters in the paper. They are included in a supplemental
+$ tdb.
+$
+$ The mu-phase is less stable than in 19Wan and this shifts all invariant
+$ equilibria to somewhat lower temperatures.
+$
+$ The atoms are jumping like crazy between the sublattices in the mu-phase for
+$ Co-rich compositions.
+$
+$ The atoms are jumping like crazy between the sublattices in the mu-phase for
+$ Co-rich compositions. At 500 K there is a (metastable) miscibility gap
+$ between 20 and 36 at.% W. At 1500 K entropy has done its work and things
+$ are looking somewhat less crazy (and there is no miscibility gap). The
+$ maximum of the miscibility gap is at 1450 K.
+$
+$ ------------------------------------------------------------------------------
+ TEMP-LIM 298.15 6000.00 !
+$
+$ELEMENT NAME  REF. STATE               ATOMIC MASS H298-H0    S298    !
+$
+ ELEMENT VA   VACUUM                      0.0          0.0      0.0    ! 
+ ELEMENT CO   HCP_A3                     58.9332    4765.567   30.0400 ! 
+ ELEMENT W    BCC_A2                    183.85      4970.0     32.6176 ! 
+$ ------------------------------------------------------------------------------
+$ Phase definitions
+$
+ PHASE LIQUID:L % 1 1 !
+ CONST LIQUID:L : CO W : !
+$
+$ Fcc (cF4, Fm-3m) and MeX (cF8, Fm-3m)
+$
+ PHASE FCC_A1 %A 2 1 1 !
+ CONST FCC_A1 : CO% W : VA : !
+$
+$ Disordered part of FCC_4SL, identical to FCC_A1
+$
+ PHASE A1_FCC %A 2 1 1 !
+ CONST A1_FCC : CO% W : VA : !
+$
+$ Prototype AuCu3 (cP4, Pm-3m, L1_2) and AuCu (tP4, P4/mmm, L1_0)
+$
+ PHASE FCC_4SL:F %AY 5 0.25 0.25 0.25 0.25 1 !
+ CONST FCC_4SL:F : CO W : CO W : CO W : CO W : VA : !
+$
+$ Bcc (cI2, Im-3m)
+$
+ PHASE BCC_A2 %B 2 1 3 !
+ CONST BCC_A2 : CO W% : VA : !
+$
+$ Hcp (hP2, P6_3/mmc) and Me2X (NiAs-type, hP4, P6_3/mmc, B8_1)
+$
+ PHASE HCP_A3 %A 2 1 0.5 !
+ CONST HCP_A3 : CO% W : VA : !
+$
+$ Prototype CdMg3 (hP8, P6_3/mmc)
+$
+ PHASE CO3W_D019 % 2 3 1 !
+ CONST CO3W_D019 : CO% W : CO W% : !
+$
+$ Disordered contribution to MU_D85
+$
+ PHASE DIS_MU %A 1 1 !
+ CONST DIS_MU : CO W : !
+$
+$ Prototype Fe7W6 (hR13, R-3m)
+$
+ PHASE MU_D85 %AP 5 1 2 2 2 6 !
+ CONST MU_D85 : CO W : CO W : CO W : CO W : CO W : !
+$ ------------------------------------------------------------------------------
+$ Defaults
+$
+ DEFINE-SYSTEM-DEFAULT ELEMENT 2 !
+ DEFAULT-COM DEFINE_SYSTEM_ELEMENT VA !
+ DEFAULT-COM REJECT-PHASE FCC_4SL A1_FCC !
+ TYPE-DEF % SEQ * !
+ TYPE-DEF A GES AMEND_PHASE_DESCRIPTION @ MAGNETIC -3 0.28 !
+ TYPE-DEF B GES AMEND_PHASE_DESCRIPTION @ MAGNETIC -1 0.4 !
+ TYPE-DEF P GES AMEND_PHASE_DESCRIPTION MU_D85 NEVER_DIS DIS_MU !
+ TYPE-DEF Y GES AMEND_PHASE_DESCRIPTION FCC_4SL DIS_PART A1_FCC !
+ FUNCTION ZERO      298.15  0;                                         6000 N !
+ FUNCTION UN_ASS    298.15  0;                                         6000 N !
+ FUNCTION R         298.15  +8.31451;                                  6000 N !
+$ ------------------------------------------------------------------------------
+$ Element data
+$ ------------------------------------------------------------------------------
+$ Co
+$
+ PAR  G(HCP_A3,CO:VA),,                 +GHSERCO;,,                   N 91Din !
+ PAR  TC(HCP_A3,CO:VA),,                 1396.00;,,                   N 91Din !
+ PAR  BMAG(HCP_A3,CO:VA),,                  1.35;,,                   N 91Din !
+ PAR  G(FCC_A1,CO:VA),,                 +GHSERCO
+             +427.591-0.615248*T;,,                                   N 91Din !
+ PAR  TC(FCC_A1,CO:VA),,                 1396.00;,,                   N 91Din !
+ PAR  BMAG(FCC_A1,CO:VA),,                  1.35;,,                   N 91Din !
+ PAR  G(A1_FCC,CO:VA),,                 +GHSERCO
+             +427.591-0.615248*T;,,                                   N 91Din !
+ PAR  TC(A1_FCC,CO:VA),,                 1396.00;,,                   N 91Din !
+ PAR  BMAG(A1_FCC,CO:VA),,                  1.35;,,                   N 91Din !
+ PAR  G(BCC_A2,CO:VA),,                 +GHSERCO+2938-0.7138*T;,,     N 91Din !
+ PAR  TC(BCC_A2,CO:VA),,                 1450.00;,,                   N 91Din !
+ PAR  BMAG(BCC_A2,CO:VA),,                  1.35;,,                   N 91Din !
+$PAR  G(CBCC_A12,CO:VA),,               +GHSERCO+4155;,,              N 91Din !
+$PAR  G(CUB_A13,CO:VA),,                +GHSERCO+3155;,,              N 91Din !
+ PAR  G(LIQUID,CO),,                    +GLIQCO;,,                    N 91Din !
+$
+ PAR  G(CO3W_D019,CO:CO),,              +4*GHSERCO+29108;,,           N 19Wan !
+ PAR  G(DIS_MU,CO),,                    +GHSERCO+11652.98-1.3*T;,,    N 25Per !
+ PAR  TC(DIS_MU,CO),,                   +1433.11;,,                   N 25Per !
+ PAR  BMAG(DIS_MU,CO),,                    +1.66;,,                   N 25Per !
+$
+ FUNCTION GHSERCO   298.15  +310.241+133.36601*T-25.0861*T*LN(T)
+       -0.002654739*T**2-1.7348E-07*T**3+72527*T**(-1);
+      1768.00  Y  -17197.666+253.28374*T-40.5*T*LN(T)+9.3488E+30*T**(-9);
+      6000.00  N !
+ FUNCTION GLIQCO    298.15  +15085.037-8.931932*T+GHSERCO-2.19801E-21*T**7;
+      1768.00  Y  -846.61+243.599944*T-40.5*T*LN(T);
+      6000.00  N !
+ FUNCTION GFCCCO    298.15  +GHSERCO+427.59-0.615248*T;                6000 N !
+ FUNCTION GBCCCO    298.15  +GHSERCO+2938-0.7138*T;                    6000 N !
+$ ------------------------------------------------------------------------------
+$ W
+$
+ PAR  G(BCC_A2,W:VA),,                  +GHSERWW;,,                   N 91Din !
+ PAR  G(FCC_A1,W:VA),,                  +GHSERWW+19300+0.63*T;,,      N 91Din !
+ PAR  G(A1_FCC,W:VA),,                  +GHSERWW+19300+0.63*T;,,      N 91Din !
+ PAR  G(HCP_A3,W:VA),,                  +GHSERWW+14750;,,             N 91Din !
+ PAR  G(LIQUID,W),,                     +GLIQWW;,,                    N 91Din !
+$
+ PAR  G(CO3W_D019,W:W),,                +4*GHSERWW+74274.8;,,         N 17Wan !
+ PAR  G(DIS_MU,W),,                     +GHSERWW+34549.72-0.1*T;,,    N 25Per !
+$
+ FUNCTION GHSERWW   298.15  -7646.311+130.4*T-24.1*T*LN(T)
+       -0.001936*T**2+2.07E-07*T**3+44500*T**(-1)-5.33E-11*T**4;
+      3695.00  Y  -82868.801+389.362335*T-54*T*LN(T)+1.528621E+33*T**(-9);
+      6000.00  N !
+ FUNCTION GLIQWW    298.15  +52160.584-14.10999*T+GHSERWW-2.713468E-24*T**7;
+      3695.00  Y  -30436.051+375.175*T-54*T*LN(T);
+      6000.00  N !
+ FUNCTION GFCCWW    298.15  +GHSERWW+19300+0.63*T;                     6000 N !
+$ ------------------------------------------------------------------------------
+$ Binary system
+$
+$ J.C. Pereira dos Santos, S. Griesemer, U.R. Kattner, C. Wolverton,
+$ C.E. Campbell, Calphad, 91, 102897(2025).
+$
+$ Checked against paper and author's tdb. Checked at 6000 K.
+$
+$ 19Wan (which is based on 17Wan) with an EBEF model for the mu-phase.
+$
+$ There are no parameters in the paper. They are included in a supplemental
+$ tdb.
+$
+$ The mu-phase is less stable than in 19Wan and this shifts all invariant
+$ equilibria to somewhat lower temperatures.
+$
+$ The atoms are jumping like crazy between the sublattices in the mu-phase for
+$ Co-rich compositions. At 500 K there is a (metastable) miscibility gap
+$ between 20 and 36 at.% W. At 1500 K entropy has done its work and things
+$ are looking somewhat less crazy (and there is no miscibility gap). The
+$ maximum of the miscibility gap is at 1450 K.
+$
+ PAR  L(LIQUID,CO,W;0),,                -62718.6+25.5108*T;,,         N 19Wan !
+ PAR  L(LIQUID,CO,W;1),,                +3901.1;,,                    N 19Wan !
+$
+ PAR  L(FCC_A1,CO,W:VA;0),,             -16432.7+11.3688*T;,,         N 19Wan !
+ PAR  L(FCC_A1,CO,W:VA;1),,             -22554.7+3.3885*T;,,          N 19Wan !
+ PAR  TC(FCC_A1,CO,W:VA;0),,            -8000;,,                      N 19Wan !
+ PAR  TC(FCC_A1,CO,W:VA;1),,            +2637.5;,,                    N 19Wan !
+ PAR  TC(FCC_A1,CO,W:VA;2),,            +1421.6;,,                    N 19Wan !
+ PAR  BMAG(FCC_A1,CO,W:VA;0),,             -4.92;,,                   N 17Wan !
+$
+ PAR  L(A1_FCC,CO,W:VA;0),,             -16432.7+11.3688*T;,,         N 19Wan !
+ PAR  L(A1_FCC,CO,W:VA;1),,             -22554.7+3.3885*T;,,          N 19Wan !
+ PAR  TC(A1_FCC,CO,W:VA;0),,            -8000;,,                      N 19Wan !
+ PAR  TC(A1_FCC,CO,W:VA;1),,            +2637.5;,,                    N 19Wan !
+ PAR  TC(A1_FCC,CO,W:VA;2),,            +1421.6;,,                    N 19Wan !
+ PAR  BMAG(A1_FCC,CO,W:VA;0),,             -4.92;,,                   N 17Wan !
+$
+ PAR  G(FCC_4SL,CO:CO:CO:W:VA),,        +GFCO3W;,,                    N 19Wan !
+ PAR  G(FCC_4SL,CO:CO:W:W:VA),,         +GFCO2W2;,,                   N 19Wan !
+ PAR  G(FCC_4SL,CO:W:W:W:VA),,          +GFCOW3;,,                    N 19Wan !
+$
+ PAR  L(BCC_A2,CO,W:VA;0),,             +60000;,,                     N 17Wan !
+ PAR  TC(BCC_A2,CO,W:VA;0),,            -3379;,,                      N 89Fer1 !
+ PAR  BMAG(BCC_A2,CO,W:VA;0),,             -3.146;,,                  N 89Fer1 !
+$
+ PAR  L(HCP_A3,CO,W:VA;0),,             +UN_ASS;,,                    N !
+ PAR  TC(HCP_A3,CO,W:VA;0),,            -2646.86;,,                   N 17Wan !
+ PAR  TC(HCP_A3,CO,W:VA;1),,            -1896.14;,,                   N 17Wan !
+ PAR  BMAG(HCP_A3,CO,W:VA;0),,             -5.11;,,                   N 17Wan !
+$
+ PAR  G(CO3W_D019,CO:W),,               +3*GHSERCO+GHSERWW
+             -56405.6+32.4*T;,,                                       N 25Per !
+ PAR  G(CO3W_D019,W:CO),,               +3*GHSERWW+GHSERCO+34866.8;,, N 19Wan !
+ PAR  L(CO3W_D019,CO:CO,W;0),,          -20498.4;,,                   N 19Wan !
+$
+ PAR  L(DIS_MU,CO,W;0),,                -75000+15*T;,,                N 25Per !
+$
+ PAR  G(MU_D85,CO:W:*:*:*),,            -21952.19;,,                  N 25Per !
+ PAR  G(MU_D85,CO:*:W:*:*),,            -77811.89;,,                  N 25Per !
+ PAR  G(MU_D85,CO:*:*:W:*),,            +1593.9404;,,                 N 25Per !
+ PAR  G(MU_D85,CO:*:*:*:W),,            +5147.2421;,,                 N 25Per !
+ PAR  G(MU_D85,*:CO:W:*:*),,            +91815.412;,,                 N 25Per !
+ PAR  G(MU_D85,*:CO:*:W:*),,            -21275.67;,,                  N 25Per !
+ PAR  G(MU_D85,*:CO:*:*:W),,            +51378.522;,,                 N 25Per !
+ PAR  G(MU_D85,*:*:CO:W:*),,            +66134.887;,,                 N 25Per !
+ PAR  G(MU_D85,*:*:CO:*:W),,            +71500.975;,,                 N 25Per !
+ PAR  G(MU_D85,*:*:*:CO:W),,            -110219.85;,,                 N 25Per !
+ PAR  G(MU_D85,W:CO:*:*:*),,            +38976.665;,,                 N 25Per !
+ PAR  G(MU_D85,W:*:CO:*:*),,            +71817.759;,,                 N 25Per !
+ PAR  G(MU_D85,W:*:*:CO:*),,            +33789.886;,,                 N 25Per !
+ PAR  G(MU_D85,W:*:*:*:CO),,            -85171.45;,,                  N 25Per !
+ PAR  G(MU_D85,*:W:CO:*:*),,            -49093.2;,,                   N 25Per !
+ PAR  G(MU_D85,*:W:*:CO:*),,            +139451.65;,,                 N 25Per !
+ PAR  G(MU_D85,*:W:*:*:CO),,            -59719.79;,,                  N 25Per !
+ PAR  G(MU_D85,*:*:W:CO:*),,            -51298.78;,,                  N 25Per !
+ PAR  G(MU_D85,*:*:W:*:CO),,            +7002.4266;,,                 N 25Per !
+ PAR  G(MU_D85,*:*:*:W:CO),,            -3125.07;,,                   N 25Per !
+$
+ FUNCTION U1FCOW    298.15  -4500+2.7*T;                               6000 N !
+ FUNCTION GFCO3W    298.15  +3*U1FCOW;                                 6000 N !
+ FUNCTION GFCO2W2   298.15  +14000;                                    6000 N !
+ FUNCTION GFCOW3    298.15  +24700;                                    6000 N !
+$ ------------------------------------------------------------------------------
+$
+ ASSESSED_SYSTEM
+  CO-W(TDB -* +LIQUID +HCP_A3 +FCC_A1 +BCC_A2 +MU_D85 +CO3W_D019
+  ;G5 MAJ:HCP_A3/CO:VA MAJ:BCC_A2/W:VA ;P3 TMM:300/4000 STP:.8/3000/-2) !
+$
+$
+ LIST-OF-REFERENCE
+ NUMBER  SOURCE
+  Null   'Unknown source'
+  Same   'Same or similar interaction as in the corresponding stable phase'
+  REFLAV 'Laves phase convention: G(LAVES,X:X)=+3*GHSERXX+15000'
+  89Fer1 'A. Fernandez Guillermet, Metall. Trans. A, 20A, 935-56(1989); Co-W'
+  91Din  'A.T. Dinsdale, Calphad, 15, 317-425(1991).'
+  17Wan  'P. Wang, W. Xiong, U.R. Kattner, C.E. Campbell, E.A. Lass,
+          O.Y. Kontsevoi, G.B. Olson, Calphad, 59, 112-30(2017); Co-W'
+  19Wan  'P. Wang, O.Y. Kontsevoi, G.B. Olson,
+          J. Mater. Sci., 54, 10261-69(2019); Co-W'
+  25Per  'J.C. Pereira dos Santos, S. Griesemer, U.R. Kattner, C. Wolverton,
+          C.E. Campbell, Calphad, 91, 102897(2025); Co-W'
+!

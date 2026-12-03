@@ -1,0 +1,345 @@
+$
+$ Database for Ga-Ni from L. Hao et al. 2025.
+$
+$ L. Hao, C. Shen, N.M. Fortunato, H. Zhang, W. Xiong,
+$ Calphad, 88, 102797(2025).
+$
+$ Dataset created 2025.09.05 by Bengt Hallstedt.
+$
+$ Third generation modelling. Four-sublattice order-disorder models for
+$ fcc and bcc.
+$
+$ Without the supplemetal tdb it would not have been possible to construct
+$ this tdb.
+$
+$ The FCC_4SL reciprocal is missing, i.e. the ordering diagram will not be ok.
+$
+$ There is a huge inverse bcc region. The minimum at 1670 K is only 200 K
+$ above the congruent melting temperature of GaNi. According to the paper
+$ this will be removed by the EET condition.
+$
+$ ------------------------------------------------------------------------------
+ TEMP-LIM 0.01 6000.00 !
+$
+$ELEMENT NAME  REF. STATE               ATOMIC MASS H298-H0    S298    !
+$
+ ELEMENT VA   VACUUM                      0.0          0.0      0.0    ! 
+ ELEMENT GA   ORTHORHOMBIC_A11           69.72      5572.0     40.7271 ! 
+ ELEMENT NI   FCC_A1                     58.69      4787.0     29.7955 ! 
+$ ------------------------------------------------------------------------------
+$ Phase definitions
+$
+ PHASE LIQUID:L % 1 1 !
+ CONST LIQUID:L : GA NI : !
+$
+$ Fcc (cF4, Fm-3m) and MeX (cF8, Fm-3m)
+$
+ PHASE FCC_A1 %A 2 1 1 !
+ CONST FCC_A1 : GA NI : VA : !
+$
+$ Disordered part of FCC_4SL, identical to FCC_A1
+$
+ PHASE A1_FCC %A 2 1 1 !
+ CONST A1_FCC : GA NI : VA : !
+$
+$ Prototype AuCu3 (cP4, Pm-3m)
+$
+ PHASE FCC_4SL:F %AY 5 0.25 0.25 0.25 0.25 1 !
+ CONST FCC_4SL:F : GA NI : GA NI : GA NI : GA NI : VA :  !
+$
+$ Bcc (cI2, Im-3m)
+$
+ PHASE BCC_A2 %B 2 1 3 !
+ CONST BCC_A2 : GA NI : VA : !
+$
+$ Disordered part of BCC_4SL, added 0.1 J/mol to BCC_A2
+$
+ PHASE A2_BCC %B 2 1 3 !
+ CONST A2_BCC : GA NI : VA : !
+$
+$ Prototype CsCl (B2, cP2, Pm-3m), NaTl (B32, cF16, Fd-3m),
+$ AlFe3 (D0_3, cF16, Fm-3m), AlCu2Mn (L2_1, cF16)
+$
+ PHASE BCC_4SL:B %BO 5 0.25 0.25 0.25 0.25 3 !
+ CONST BCC_4SL:B : GA NI : GA NI : GA NI : GA NI : VA : !
+$
+$ alpha-Ga (oC8, Cmce)
+$
+ PHASE ORTHORHOMBIC_A11 % 1 1 !
+ CONST ORTHORHOMBIC_A11 : GA : !
+$
+$ Prototype Ru3Sn7 (cI40, Im-3m)
+$
+ PHASE GA7NI3_D8F % 2 7 3 !
+ CONST GA7NI3_D8F : GA : NI : !
+$
+$ Prototype Al3Ni2 (hP5, P-3m1)
+$
+ PHASE GA3NI2_D513 % 2 3 2 !
+ CONST GA3NI2_D513 : GA : NI : !
+$
+$ Prototype Ga4Ni3 (cI112, Ia-3d)
+$
+ PHASE GA4NI3 % 2 4 3 !
+ CONST GA4NI3 : GA : NI : !
+$
+$ Prototype Ga9Ni13 (mC44, C2/m)
+$
+ PHASE GA9NI13 % 2 9 13 !
+ CONST GA9NI13 : GA : NI : !
+$
+$ Prototype InNi2 (hP6, P6_3/mmc, B8_2)
+$
+ PHASE GA2NI3_B82 % 3 1 1 1 !
+ CONST GA2NI3_B82 : GA : NI : NI VA : !
+$
+$ Prototype Ga3Pt5 (oC16, Cmmm)
+$
+ PHASE GA3NI5 % 2 3 5 !
+ CONST GA3NI5 : GA% NI : NI : !
+$ ------------------------------------------------------------------------------
+$ Defaults
+$
+ DEFINE-SYSTEM-DEFAULT ELEMENT 2 !
+ DEFAULT-COM DEFINE_SYSTEM_ELEMENT VA !
+ TYPE-DEF % SEQ * !
+ TYPE-DEF A GES AMEND_PHASE_DESCRIPTION @ MAGNETIC 0.0 0.25 !
+ TYPE-DEF B GES AMEND_PHASE_DESCRIPTION @ MAGNETIC 0.0 0.37 !
+ TYPE-DEF Y GES AMEND_PHASE_DESCRIPTION FCC_4SL DIS_PART A1_FCC !
+ TYPE-DEF O GES AMEND_PHASE_DESCRIPTION BCC_4SL DIS_PART A2_BCC !
+ FUNCTION ZERO      298.15  0;                                         6000 N !
+ FUNCTION UN_ASS    298.15  0;                                         6000 N !
+ FUNCTION R         298.15  +8.31451;                                  6000 N !
+$ ------------------------------------------------------------------------------
+$ Element data
+$ ------------------------------------------------------------------------------
+$ Ga
+$
+$ Third generation Ga from 25Hao. Reference is given in the paper to the
+$ PhD thesis from L. Hao from 2023, but this is not easily available.
+$
+ PAR  G(ORTHORHOMBIC_A11,GA),,          +G0SERGA;,,                   N 25Hao !
+ PAR  LNTHETA1(ORTHORHOMBIC_A11,GA),,   +1*LN(101.055801);,,          N 25Hao !
+ PAR  LNTHETA2(ORTHORHOMBIC_A11,GA),,   +1*LN(263.644063);,,          N 25Hao !
+ PAR  THETAF1(ORTHORHOMBIC_A11,GA),,    +0.46061;,,                   N 25Hao !
+ PAR  THETAF2(ORTHORHOMBIC_A11,GA),,    +0.53939;,,                   N 25Hao !
+$
+ PAR  G(FCC_A1,GA:VA),,                 +G0SERGA+3800;,,              N 25Hao !
+ PAR  LNTHETA1(FCC_A1,GA:VA),,          +1*LN(125);,,                 N 25Hao !
+ PAR  THETAF1(FCC_A1,GA:VA),,           +1;,,                         N 25Hao !
+$
+ PAR  G(A1_FCC,GA:VA),,                 +G0SERGA+3800;,,              N 25Hao !
+ PAR  LNTHETA1(A1_FCC,GA:VA),,          +1*LN(125);,,                 N 25Hao !
+ PAR  THETAF1(A1_FCC,GA:VA),,           +1;,,                         N 25Hao !
+$
+ PAR  G(BCC_A2,GA:VA),,                 +G0SERGA+4500;,,              N 25Hao !
+ PAR  LNTHETA1(BCC_A2,GA:VA),,          +1*LN(118);,,                 N 25Hao !
+ PAR  THETAF1(BCC_A2,GA:VA),,           +1;,,                         N 25Hao !
+$
+ PAR  G(A2_BCC,GA:VA),,                 +G0SERGA+4500+0.1;,,          N 25Hao !
+ PAR  LNTHETA1(A2_BCC,GA:VA),,          +1*LN(118);,,                 N 25Hao !
+ PAR  THETAF1(A2_BCC,GA:VA),,           +1;,,                         N 25Hao !
+$
+ PAR  G(LIQUID,GA),,                    +G0LIQGA;,,                   N 25Hao !
+ PAR  GD(LIQUID,GA),,                   +GDLIQGA;,,                   N 25Hao !
+ PAR  LNTHETA1(LIQUID,GA),,             +1*LN(151);,,                 N 25Hao !
+ PAR  THETAF1(LIQUID,GA),,              +1;,,                         N 25Hao !
+$
+ FUNCTION G0SERGA     0.01  -7980.66345-0.00118*T**2
+       -2.79362971E-6*T**3;
+      6000.00  N !
+ FUNCTION GTSERGA     0.01  -0.00118*T**2-2.79362971E-6*T**3;          6000 N !
+ FUNCTION G0LIQGA     0.01  -4250.95407-3.6E-4*T**2;                   6000 N !
+ FUNCTION GDLIQGA     0.01  +2820.68652-9.53940229*T
+       -1.11909662*T*LN(T);
+      6000.00  N !
+$ ------------------------------------------------------------------------------
+$ Ni
+$
+$ Third generation Ni from 25Hao. Reference is given in the paper to the
+$ PhD thesis from L. Hao from 2023, but this is not easily available.
+$
+$ There are two T**2 terms in G0SERNI (from 25Hao author tdb). Is this correct?
+$
+ PAR  G(FCC_A1,NI:VA),,                 +G0SERNI+MRSERNI;,,           N 25Hao !
+ PAR  LNTHETA1(FCC_A1,NI:VA),,          +1*LN(284);,,                 N 25Hao !
+ PAR  THETAF1(FCC_A1,NI:VA),,           +1;,,                         N 25Hao !
+ PAR  TC(FCC_A1,NI:VA),,                 +633.00;,,                   N 25Hao !
+ PAR  NT(FCC_A1,NI:VA),,                 -633.00;,,                   N 25Hao !
+ PAR  BMAG(FCC_A1,NI:VA),,                 +0.52;,,                   N 25Hao !
+$
+ PAR  G(A1_FCC,NI:VA),,                 +G0SERNI+MRSERNI;,,           N 25Hao !
+ PAR  LNTHETA1(A1_FCC,NI:VA),,          +1*LN(284);,,                 N 25Hao !
+ PAR  THETAF1(A1_FCC,NI:VA),,           +1;,,                         N 25Hao !
+ PAR  TC(A1_FCC,NI:VA),,                 +633.00;,,                   N 25Hao !
+ PAR  NT(A1_FCC,NI:VA),,                 -633.00;,,                   N 25Hao !
+ PAR  BMAG(A1_FCC,NI:VA),,                 +0.52;,,                   N 25Hao !
+$
+ PAR  G(BCC_A2,NI:VA),,                 +G0BCCNI+MRBCCNI;,,           N 25Hao !
+ PAR  LNTHETA1(BCC_A2,NI:VA),,          +1*LN(245);,,                 N 25Hao !
+ PAR  THETAF1(BCC_A2,NI:VA),,           +1;,,                         N 25Hao !
+ PAR  TC(BCC_A2,NI:VA),,                 +456.00;,,                   N 25Hao !
+ PAR  NT(BCC_A2,NI:VA),,                 -456.00;,,                   N 25Hao !
+ PAR  BMAG(BCC_A2,NI:VA),,               +0.52;,,                     N 25Hao !
+$
+ PAR  G(A2_BCC,NI:VA),,                 +G0BCCNI+MRBCCNI+0.1;,,       N 25Hao !
+ PAR  LNTHETA1(A2_BCC,NI:VA),,          +1*LN(245);,,                 N 25Hao !
+ PAR  THETAF1(A2_BCC,NI:VA),,           +1;,,                         N 25Hao !
+ PAR  TC(A2_BCC,NI:VA),,                 +456.00;,,                   N 25Hao !
+ PAR  NT(A2_BCC,NI:VA),,                 -456.00;,,                   N 25Hao !
+ PAR  BMAG(A2_BCC,NI:VA),,               +0.52;,,                     N 25Hao !
+$
+ PAR  G(LIQUID,NI),,                    +G0LIQNI;,,                   N 25Hao !
+ PAR  GD(LIQUID,NI),,                   +GDLIQNI;,,                   N 25Hao !
+ PAR  LNTHETA1(LIQUID,NI),,             +1*LN(207);,,                 N 25Hao !
+ PAR  THETAF1(LIQUID,NI),,              +1;,,                         N 25Hao !
+$
+ PAR  G(GA3NI5,NI:NI),,                 +8*GTSERNI+10000;,,           N 25Hao !
+ PAR  LNTHETA1(GA3NI5,NI:NI),,          +1*LN(284);,,                 N 25Hao !
+ PAR  THETAF1(GA3NI5,NI:NI),,           +1;,,                         N 25Hao !
+$
+ FUNCTION G0SERNI     0.01  -ZPENI-4823.5-0.0035275*T**2-4.6522E-5*T**2
+       -8.79995118E-15*T**5;
+      6000.00  N !
+ FUNCTION GTSERNI     0.01  -0.0035275*T**2-4.6522E-5*T**2
+     -8.79995118E-15*T**5;
+      6000.00  N !
+ FUNCTION ZPENI       0.01  +1.5*R*TESERNI;                            6000 N !
+ FUNCTION TESERNI     0.01  +284;                                      6000 N !
+ FUNCTION MRSERNI     0.01  +1857.39449-3.48137127*T;                  6000 N !
+ FUNCTION G0BCCNI     0.01  +G0SERNI+9175;                             6000 N !
+ FUNCTION MRBCCNI     0.01  +1397.5178-3.48137127*T;                   6000 N !
+ FUNCTION G0LIQNI     0.01  +3687-0.0025*T**2;                         6000 N !
+ FUNCTION GDLIQNI     0.01  +32547-13.199*T;                           6000 N !
+$ ------------------------------------------------------------------------------
+$ Binary system
+$
+$ L. Hao, C. Shen, N.M. Fortunato, H. Zhang, W. Xiong,
+$ Calphad, 88, 102797(2025).
+$
+$ Checked against paper and author's tdb. Checked at 6000 K.
+$
+$ Without the supplemetal tdb it would not have been possible to construct
+$ this tdb.
+$
+$ Third generation modelling. Four-sublattice order-disorder models for
+$ fcc and bcc.
+$
+$ The FCC_4SL reciprocal is missing, i.e. the ordering diagram will not be ok.
+$
+$ There is a huge inverse bcc region. The minimum at 1670 K is only 200 K
+$ above the congruent melting temperature of GaNi. According to the paper
+$ this will be removed by the EET condition.
+$
+ PAR  G(LIQUID,GA,NI;0),,               -139254;,,                    N 25Hao !
+ PAR  G(LIQUID,GA,NI;1),,               +35199;,,                     N 25Hao !
+ PAR  G(LIQUID,GA,NI;2),,               -1859;,,                      N 25Hao !
+ PAR  LNTHETA1(LIQUID,GA,NI;0),,        +1*LN(2.2199);,,              N 25Hao !
+ PAR  LNTHETA1(LIQUID,GA,NI;1),,        +1*LN(0.423385);,,            N 25Hao !
+ PAR  LNTHETA1(LIQUID,GA,NI;2),,        +1*LN(1.02071);,,             N 25Hao !
+$
+ PAR  L(FCC_A1,GA,NI:VA;0),,            -125956;,,                    N 25Hao !
+ PAR  L(FCC_A1,GA,NI:VA;1),,            +24014;,,                     N 25Hao !
+ PAR  LNTHETA1(FCC_A1,GA,NI:VA;0),,     +1*LN(1.96519);,,             N 25Hao !
+ PAR  LNTHETA1(FCC_A1,GA,NI:VA;1),,     +1*LN(0.510827);,,            N 25Hao !
+ PAR  TC(FCC_A1,GA,NI:VA;0),,           -2631.38;,,                   N 25Hao !
+ PAR  BMAG(FCC_A1,GA,NI:VA;0),,            -2.08;,,                   N 25Hao !
+$
+ PAR  L(A1_FCC,GA,NI:VA;0),,            -125956;,,                    N 25Hao !
+ PAR  L(A1_FCC,GA,NI:VA;1),,            +24014;,,                     N 25Hao !
+ PAR  LNTHETA1(A1_FCC,GA,NI:VA;0),,     +1*LN(1.96519);,,             N 25Hao !
+ PAR  LNTHETA1(A1_FCC,GA,NI:VA;1),,     +1*LN(0.510827);,,            N 25Hao !
+ PAR  TC(A1_FCC,GA,NI:VA;0),,           -2631.38;,,                   N 25Hao !
+ PAR  BMAG(A1_FCC,GA,NI:VA;0),,            -2.08;,,                   N 25Hao !
+$
+ PAR  G(FCC_4SL,GA:GA:GA:NI:VA),,       +GFGA3NI;,,                   N 25Hao !
+ PAR  G(FCC_4SL,GA:GA:NI:NI:VA),,       +GFGA2NI2;,,                  N 25Hao !
+ PAR  G(FCC_4SL,GA:NI:NI:NI:VA),,       +GFGANI3;,,                   N 25Hao !
+ PAR  L(FCC_4SL,*:*:*:GA,NI:VA;1),,     +L1FGANI;,,                   N 25Hao !
+$
+ PAR  L(BCC_A2,GA,NI:VA;0),,            +GD03GANI+GB32GANI+0.5*GB2GANI
+             +GD03NIGA+4*L0BGANI+0.5*S1BGANI+S2BGANI;,,               N 25Hao !
+ PAR  L(BCC_A2,GA,NI:VA;1),,            +2*GD03GANI-2*GD03NIGA;,,     N 25Hao !
+ PAR  L(BCC_A2,GA,NI:VA;2),,            +GD03GANI-GB32GANI-0.5*GB2GANI
+             +GD03NIGA-0.5*S1BGANI-S2BGANI;,,                         N 25Hao !
+ PAR  TC(BCC_A2,GA,NI:VA;0),,           -3053.16;,,                   N 25Hao !
+ PAR  BMAG(BCC_A2,GA,NI:VA;0),,           -11.95;,,                   N 25Hao !
+ PAR  BMAG(BCC_A2,GA,NI:VA;1),,           -12.18;,,                   N 25Hao !
+$
+ PAR  L(A2_BCC,GA,NI:VA;0),,            +GD03GANI+GB32GANI+0.5*GB2GANI
+             +GD03NIGA+4*L0BGANI+0.5*S1BGANI+S2BGANI;,,               N 25Hao !
+ PAR  L(A2_BCC,GA,NI:VA;1),,            +2*GD03GANI-2*GD03NIGA;,,     N 25Hao !
+ PAR  L(A2_BCC,GA,NI:VA;2),,            +GD03GANI-GB32GANI-0.5*GB2GANI
+             +GD03NIGA-0.5*S1BGANI-S2BGANI;,,                         N 25Hao !
+ PAR  TC(A2_BCC,GA,NI:VA;0),,           -3053.16;,,                   N 25Hao !
+ PAR  BMAG(A2_BCC,GA,NI:VA;0),,           -11.95;,,                   N 25Hao !
+ PAR  BMAG(A2_BCC,GA,NI:VA;1),,           -12.18;,,                   N 25Hao !
+$
+ PAR  G(BCC_4SL,GA:GA:GA:NI:VA),,       +GD03GANI;,,                  N 25Hao !
+ PAR  G(BCC_4SL,GA:GA:NI:NI:VA),,       +GB2GANI;,,                   N 25Hao !
+ PAR  G(BCC_4SL,GA:NI:GA:NI:VA),,       +GB32GANI;,,                  N 25Hao !
+ PAR  G(BCC_4SL,GA:NI:NI:NI:VA),,       +GD03NIGA;,,                  N 25Hao !
+ PAR  L(BCC_4SL,*:*:*:GA,NI:VA;0),,     +L0BGANI;,,                   N 25Hao !
+ PAR  L(BCC_4SL,*:*:GA,NI:GA,NI:VA;0),, +S1BGANI;,,                   N 25Hao !
+ PAR  L(BCC_4SL,*:GA,NI:*:GA,NI:VA;0),, +S2BGANI;,,                   N 25Hao !
+$
+ PAR  G(GA7NI3_D8F,GA:NI),,             +7*GTSERGA+3*GTSERNI
+             -417231;,,                                               N 25Hao !
+ PAR  LNTHETA1(GA7NI3_D8F,GA:NI),,      +1*LN(207.445);,,             N 25Hao !
+ PAR  THETAF1(GA7NI3_D8F,GA:NI),,       +1;,,                         N 25Hao !
+$
+ PAR  G(GA3NI2_D513,GA:NI),,            +3*GTSERGA+2*GTSERNI
+             -266082;,,                                               N 25Hao !
+ PAR  LNTHETA1(GA3NI2_D513,GA:NI),,     +1*LN(256.974);,,             N 25Hao !
+ PAR  THETAF1(GA3NI2_D513,GA:NI),,      +1;,,                         N 25Hao !
+$
+ PAR  G(GA4NI3,GA:NI),,                 +4*GTSERGA+3*GTSERNI
+             -370000;,,                                               N 25Hao !
+ PAR  LNTHETA1(GA4NI3,GA:NI),,          +1*LN(257.569);,,             N 25Hao !
+ PAR  THETAF1(GA4NI3,GA:NI),,           +1;,,                         N 25Hao !
+$
+ PAR  G(GA9NI13,GA:NI),,                +9*GTSERGA+13*GTSERNI
+             -1040000;,,                                              N 25Hao !
+ PAR  LNTHETA1(GA9NI13,GA:NI),,         +1*LN(245.593);,,             N 25Hao !
+ PAR  THETAF1(GA9NI13,GA:NI),,          +1;,,                         N 25Hao !
+$
+ PAR  G(GA2NI3_B82,GA:NI:NI),,          +GTSERGA+2*GTSERNI-121104;,,  N 25Hao !
+ PAR  LNTHETA1(GA2NI3_B82,GA:NI:NI),,   +1*LN(231.997);,,             N 25Hao !
+ PAR  THETAF1(GA2NI3_B82,GA:NI:NI),,    +1;,,                         N 25Hao !
+ PAR  G(GA2NI3_B82,GA:NI:VA),,          +GTSERGA+GTSERNI-99026;,,     N 25Hao !
+ PAR  LNTHETA1(GA2NI3_B82,GA:NI:VA),,   +1*LN(257.628);,,             N 25Hao !
+ PAR  THETAF1(GA2NI3_B82,GA:NI:VA),,    +1;,,                         N 25Hao !
+$
+ PAR  G(GA3NI5,GA:NI),,                 +3*GTSERGA+5*GTSERNI
+             -365000;,,                                               N 25Hao !
+ PAR  LNTHETA1(GA3NI5,GA:NI),,          +1*LN(250.038);,,             N 25Hao !
+ PAR  THETAF1(GA3NI5,GA:NI),,           +1;,,                         N 25Hao !
+ PAR  L(GA3NI5,GA,NI:NI;0),,            -105243;,,                    N 25Hao !
+$
+ FUNCTION UFGANI      0.01  -1403;                                     6000 N !
+ FUNCTION GFGA3NI     0.01  +3*UFGANI+10000;                           6000 N !
+ FUNCTION GFGA2NI2    0.01  +4*UFGANI;                                 6000 N !
+ FUNCTION GFGANI3     0.01  +3*UFGANI-8592;                            6000 N !
+ FUNCTION L1FGANI     0.01  +6724-4.3375*T;                            6000 N !
+$
+ FUNCTION UBGANI1     0.01  -12352+2.49224*T;                          6000 N !
+ FUNCTION UBGANI2     0.01  0.0;                                       6000 N !
+ FUNCTION GB2GANI     0.01  +4*UBGANI1;                                6000 N !
+ FUNCTION GB32GANI    0.01  +2*UBGANI1+3*UBGANI2;                      6000 N !
+ FUNCTION GD03GANI    0.01  +2*UBGANI1+1.5*UBGANI2+AD03GANI;           6000 N !
+ FUNCTION GD03NIGA    0.01  +2*UBGANI1+1.5*UBGANI2+AD03NIGA;           6000 N !
+ FUNCTION AD03GANI    0.01  +1000;                                     6000 N !
+ FUNCTION AD03NIGA    0.01  0.0;                                       6000 N !
+ FUNCTION L0BGANI     0.01  -10338;                                    6000 N !
+ FUNCTION S1BGANI     0.01  0.0;                                       6000 N !
+ FUNCTION S2BGANI     0.01  0.0;                                       6000 N !
+$ ------------------------------------------------------------------------------
+$
+$
+ LIST-OF-REFERENCE
+ NUMBER  SOURCE
+  Null   'Unknown source'
+  Same   'Same or similar interaction as in the corresponding stable phase'
+  25Hao  'L. Hao, C. Shen, N.M. Fortunato, H. Zhang, W. Xiong,
+          Calphad, 88, 102797(2025); Ga, Ni, Ga-Ni'
+!

@@ -1668,3 +1668,24 @@ def test_general_einstein_model_multiple_theta(load_database):
     mod = Model(dbf, ['W', 'C'], 'MC_SHP')
     dof = {v.T: 300, v.P: 101325, v.SiteFraction('MC_SHP', 0, 'W'): 1, v.SiteFraction('MC_SHP', 1, 'C'): 1}
     check_energy(mod, dof, -24881.965)  # Thermo-Calc checked
+
+
+@select_database("CoW-25Per.tdb")
+def test_never_disorder_magnetic_disordered_part(load_database):
+    """Never-disorder MU_D85 (13 sites) gets the magnetic energy of its 1-site disordered part (gh-318)."""
+    mod = Model(load_database(), ['CO', 'W'], 'MU_D85')
+    y_co = [0.98, 0.9, 0.95, 0.85, 0.99]
+    dof = {v.T: 800.0, **{v.Y('MU_D85', i, v.Species(sp)): (y if sp == 'CO' else 1 - y)
+                          for i, y in enumerate(y_co) for sp in ('CO', 'W')}}
+    check_output(mod, dof, 'TC', 1358.1473)
+    check_energy(mod, dof, -24257.164)
+
+
+@select_database("GaNi-25Hao-3g.tdb")
+def test_partitioned_einstein_energy_from_disordered_part(load_database):
+    """Ordered BCC_4SL gets the LNTHETA1/THETAF1 Einstein energy of its disordered part (gh-318)."""
+    mod = Model(load_database(), ['GA', 'NI', 'VA'], 'BCC_4SL')
+    y_ni = [0.9, 0.9, 0.1, 0.1]
+    dof = {v.T: 300.0, v.Y('BCC_4SL', 4, v.Species('VA')): 1.0,
+           **{v.Y('BCC_4SL', i, v.Species(sp)): (y if sp == 'NI' else 1 - y) for i, y in enumerate(y_ni) for sp in ('NI', 'GA')}}
+    check_energy(mod, dof, -48006.798)
