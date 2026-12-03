@@ -115,7 +115,7 @@ def test_exponents_of_negative_bases_can_be_built():
     PARAMETER G(LIQUID,C;0) 298.15 X**(2); 6000 N !
     """)
     mod = Model(dbf, ["C"], "LIQUID")
-    mod_vars = [v.N, v.P, v.T] + mod.site_fractions
+    mod_vars = [v.P, v.T] + mod.site_fractions
     int_cons = mod.get_internal_constraints()
 
     # lambdify uses real=True by default, which raises if the expression contains complex numbers
@@ -133,7 +133,7 @@ def test_complex_numbers_generated_in_complicated_models_can_be_built(load_datab
     # In this case, the base of an exponent expression in GPCL2C evaluates to a constant, negative number.
     dbf = load_database()
     mod = Model(dbf, ["C"], "LIQUID")
-    mod_vars = [v.N, v.P, v.T] + mod.site_fractions
+    mod_vars = [v.P, v.T] + mod.site_fractions
     int_cons = mod.get_internal_constraints()
 
     build_functions(mod.GM, mod_vars, include_obj=True, include_grad=True, include_hess=True)
@@ -143,10 +143,10 @@ def test_complex_numbers_generated_in_complicated_models_can_be_built(load_datab
 @select_database("crtiv_ghosh.tdb")
 def test_equal_energies_from_different_databases_compile_identically(load_database):
     "Equal energies written differently by two databases compile to identical functions."
-    points = np.array([[1, 101325, T, 1] for T in np.linspace(300, 3000, 100)])
+    points = np.array([[101325, T, 1] for T in np.linspace(300, 3000, 100)])
     out = []
     for dbf in (load_database(), Database(files(pycalphad.tests.databases).joinpath("CrFeNb_Jacob2016.tdb"))):
         mod = Model(dbf, ['CR'], 'LIQUID')
         build_functions.cache_clear()
-        out.append(build_functions(mod.GM, [v.N, v.P, v.T] + mod.site_fractions).func(points))
+        out.append(build_functions(mod.GM, [v.P, v.T] + mod.site_fractions).func(points))
     np.testing.assert_array_equal(out[0], out[1])

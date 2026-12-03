@@ -6,11 +6,11 @@ cimport cython
 from libc.math cimport INFINITY
 from pycalphad.core.solver import Solver
 from pycalphad.core.hyperplane import hyperplane
-from pycalphad.core.lower_convex_hull import candidate_energies, condition_rows
+from pycalphad.core.lower_convex_hull import candidate_energies
 from pycalphad.core.composition_set cimport CompositionSet
 from pycalphad.core.minimizer import CompsetState, refine
 from pycalphad.core.phase_rec cimport PhaseRecord
-from pycalphad.core.conditions import Conditions
+from pycalphad.core.conditions import Conditions, condition_rows
 from pycalphad.core.constants import COMP_DIFFERENCE_TOL, MIN_DRIVING_FORCE, MIN_PHASE_AMOUNT
 from pycalphad.variables import ChemicalPotential, MoleFraction
 
@@ -201,13 +201,15 @@ def lower_hull(list composition_sets, object conditions, object phase_records, o
     """
     cdef int num_comps = len(phase_records.nonvacant_elements)
     cdef double FICTITIOUS_ENERGY = 1e10
+    cdef double system_amount = float(conditions.get('N', 1.0))
     cdef int num_points, idx
     cdef CompositionSet compset
     if len(composition_sets) == 1:
         return True
     chemical_potentials = np.zeros(num_comps)
-    coefficients, rhs, fixed_chempot_indices = condition_rows(conditions, phase_records.nonvacant_elements,
-                                                              phase_records.molar_masses, chemical_potentials)
+    rows = condition_rows(conditions, phase_records, chemical_potentials)
+    coefficients, rhs = rows.of_mole_fractions()
+    fixed_chempot_indices = rows.fixed_chempot_indices.astype(np.uintp)
     # Like the grid, the points start with a fictitious one of each pure component, which are the first simplex
     other_points = [(np.eye(num_comps), np.full(num_comps, FICTITIOUS_ENERGY))]
     if grid is not None:
@@ -228,13 +230,14 @@ def lower_hull(list composition_sets, object conditions, object phase_records, o
             break
     else:
         return False
+    # The hull has fractions: other prescribed amounts than that of the system are for the solver to meet
     for idx, compset in enumerate(composition_sets):
-        compset.NP = max(fractions[simplex == num_points + idx].sum(), 0.0)
+        compset.NP = system_amount * max(fractions[simplex == num_points + idx].sum(), 0.0)
     for idx, fraction in zip(simplex, fractions):
         if num_comps <= idx < num_points:
             phase_name = str(grid.Phase[*current_idx, idx])
             compset = new_composition_set(phase_records[phase_name], grid.Y[*current_idx, idx, :phase_records[phase_name].phase_dof],
-                                          max(fraction, 0.0), state_variables, conditions, work)
+                                          system_amount * max(fraction, 0.0), state_variables, conditions, work)
             refine(compset, chemical_potentials, work[phase_name])
             composition_sets.append(compset)
     return True
@@ -267,7 +270,8 @@ def equilibrate(list composition_sets, object conditions, object solver, object 
             return result, result.converged
         if on_grid and len(potential_conditions) == 0:
             lower_hull(composition_sets, conditions, phase_records, grid, current_idx, state_variables, work)
-        if len(potential_conditions) == 1 and round_idx >= ROUNDS_BEFORE_COMPOSITION_SEARCH and not at_prescribed_potential(
+        if len(potential_conditions) == 1 and len(set(potential_conditions[0].species.constituents) - {'VA'}) == 1 \
+                and round_idx >= ROUNDS_BEFORE_COMPOSITION_SEARCH and not at_prescribed_potential(
                 composition_sets, conditions, potential_conditions[0], solver, phase_records, grid, current_idx,
                 state_variables, work, searched, verbose, on_grid):
             break
@@ -287,17 +291,21 @@ def at_prescribed_potential(list composition_sets, object conditions, object pot
     """
     cdef int MAX_STEPS = 50
     cdef double POTENTIAL_TOLERANCE = 1e-2  # J/mol
-    cdef int component_idx = phase_records.nonvacant_elements.index(str(potential.species))
-    cdef double target = float(conditions[potential])
+    # The component of the potential is one element, or a number of it (as O2)
+    (element, multiplicity), = [(el, amount) for el, amount in potential.species.constituents.items() if el != 'VA']
+    cdef int component_idx = phase_records.nonvacant_elements.index(element)
+    cdef double target = float(conditions[potential]) / multiplicity
     cdef double lower = MIN_COMPOSITION
     cdef double upper = 1 - MIN_COMPOSITION - sum(float(value) for key, value in conditions.items()
                                                   if isinstance(key, MoleFraction) and key.phase_name is None)
     cdef double mole_fraction, residual
     closed = OrderedDict((key, value) for key, value in conditions.items() if key is not potential)
-    mole_fractions = sum(compset.NP * np.asarray(compset.X) for compset in composition_sets)
-    mole_fraction = mole_fractions[component_idx] / mole_fractions.sum()
+    # Its mole fraction, as one of the components that the conditions are about
+    name = str(potential.species) if str(potential.species) in phase_records.basis_component_index else element
+    moles = np.asarray(phase_records.component_basis_inv_T) @ sum(compset.NP * np.asarray(compset.X) for compset in composition_sets)
+    mole_fraction = moles[phase_records.basis_component_index[name]] / moles.sum()
     for _ in range(MAX_STEPS):
-        closed[MoleFraction(potential.species)] = mole_fraction
+        closed[MoleFraction(name)] = mole_fraction
         if on_grid:
             # The composition sets were found at another composition
             lower_hull(composition_sets, closed, phase_records, grid, current_idx, state_variables, work)
@@ -343,7 +351,7 @@ def _solve_eq_at_conditions(properties, phase_records, grid, conds_keys, state_v
     properties : Dataset
         Modified with equilibrium values.
     """
-    cdef double indep_sum, phase_amt
+    cdef double indep_sum, phase_amt, system_amount
     cdef int phase_idx
     cdef bint converged
     cdef PhaseRecord phase_record
@@ -402,6 +410,8 @@ def _solve_eq_at_conditions(properties, phase_records, grid, conds_keys, state_v
             if phase_amt < MIN_PHASE_AMOUNT:
                 # The rounding error of an amount of zero: a grid point the starting hyperplane touches
                 phase_amt = 0
+            # The starting point has fractions (lower_hull)
+            phase_amt *= float(cur_conds.get('N', 1.0))
             compset = new_composition_set(phase_record, sfx, phase_amt, state_variable_values, cur_conds, work)
             if not iter_solver.ignore_convergence:
                 # The grid points of the starting point, each brought to its minimum at the starting chemical
@@ -424,7 +434,8 @@ def _solve_eq_at_conditions(properties, phase_records, grid, conds_keys, state_v
                                             len(str_state_variables) == len(state_variables))
             chemical_potentials[:] = result.chemical_potentials
         if converged:
-            composition_sets = [compset for compset in composition_sets if compset.NP > MIN_PHASE_AMOUNT]
+            system_amount = sum(compset.NP for compset in composition_sets)
+            composition_sets = [compset for compset in composition_sets if compset.NP > MIN_PHASE_AMOUNT * system_amount]
             if verbose:
                 print('Composition Sets', composition_sets)
             prop_MU_values[it.multi_index] = chemical_potentials
@@ -451,7 +462,7 @@ def _solve_eq_at_conditions(properties, phase_records, grid, conds_keys, state_v
                 prop_Y_values[it.multi_index + np.index_exp[phase_idx, :compset.phase_record.phase_dof]] = \
                     compset.dof[len(compset.phase_record.state_variables):]
                 prop_X_values[it.multi_index + np.index_exp[phase_idx, :]] = compset.X
-                prop_GM_values[it.multi_index] += compset.NP * compset.energy
+                prop_GM_values[it.multi_index] += compset.NP * compset.energy / system_amount
         else:
             prop_MU_values[it.multi_index] = np.nan
             prop_NP_values[it.multi_index] = np.nan

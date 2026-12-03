@@ -131,7 +131,7 @@ def test_dormant_phase_driving_force_from_partially_ordered_configuration(load_d
     conds = {v.N: 1, v.P: 101325, v.T: 600, v.X('NI'): 0.5}
     compset = CompositionSet(Workspace(dbf, ['NI', 'TI', 'VA'], ['BCC_B2'], conds).phase_record_factory['BCC_B2'])
     # (NI, TI) on each of the two equivalent sublattices, then VA: 0.05 more Ni on the first sublattice than disorder
-    compset.update(np.array([0.55, 0.45, 0.45, 0.55, 1.0]), 1.0, np.array([1.0, 101325.0, 600.0]))
+    compset.update(np.array([0.55, 0.45, 0.45, 0.55, 1.0]), 1.0, np.array([101325.0, 600.0]))
     wks = Workspace(dbf, ['NI', 'TI', 'VA'], ['BCC_A2'], conds)
     # Not 0 J/mol, the driving force of the disordered configuration (BCC_A2 itself)
     np.testing.assert_allclose(wks.get(DormantPhase(compset, None).driving_force), 12919.997, atol=0.01)
@@ -153,7 +153,7 @@ def test_cpf_reference_state(load_database):
     # small deviations in the endpoint will push the reference state around, for large step sizes
     x_re = np.linspace(0, 1, num=10, endpoint=True)
     wks = Workspace(load_database(), ["NB", "RE", "VA"], ["LIQUID_RENB"],
-                    {v.P: 101325, v.T: 2800, v.X("RE"): x_re})
+                    {v.P: 101325, v.N: 1, v.T: 2800, v.X("RE"): x_re})
 
     ref = ReferenceState([("LIQUID_RENB", {v.X("RE"): 0}),
                         ("LIQUID_RENB", {v.X("RE"): 1})
@@ -229,11 +229,11 @@ def test_jansson_derivative_zero_and_undefined(load_database):
     wks = Workspace(dbf, comps, conditions=conds)
 
     cs_liq = CompositionSet(wks.phase_record_factory['LIQUID'])
-    cs_liq.update(np.array([8.97729829e-01, 1.02270171e-01]), 0.0, np.array([1, 1e5, temp]))
+    cs_liq.update(np.array([8.97729829e-01, 1.02270171e-01]), 0.0, np.array([1e5, temp]))
     cs_liq.fixed = True
 
     cs_stoich = CompositionSet(wks.phase_record_factory['PT8AL21'])
-    cs_stoich.update(np.array([1., 1.]), 1.0, np.array([1, 1e5, temp]))
+    cs_stoich.update(np.array([1., 1.]), 1.0, np.array([1e5, temp]))
     cs_stoich.fixed = False
 
     comp_sets = [cs_liq, cs_stoich]
@@ -243,7 +243,8 @@ def test_jansson_derivative_zero_and_undefined(load_database):
     #   Since PT8AL21 is stoichiometric, everything should be undefined here since
     #   it would be impossible move the global composition while still having the NP(PT8AL21) = 1
     x_deltas = compute_deltas(comp_sets, conds, chem_pots, v.X('AL'), v.T)
-    assert np.isnan(x_deltas.delta_statevars[2])
+    # delta_statevars is ordered [P, T] (T is index 1)
+    assert np.isnan(x_deltas.delta_statevars[1])
     dtdx = v.T.jansson_derivative(comp_sets, conds, chem_pots, x_deltas)
     assert np.isnan(dtdx)
 
@@ -252,7 +253,7 @@ def test_jansson_derivative_zero_and_undefined(load_database):
     #     The delta composition for PT8AL21 should be 0, but it can change for the liquid phase
     #     But because the liquid phase is fixed at 0, the overall change in v.X('AL') should also be 0
     T_deltas = compute_deltas(comp_sets, conds, chem_pots, v.T, v.X('AL'))
-    np.testing.assert_allclose(T_deltas.delta_statevars[2], 1., atol=1e-8)
+    np.testing.assert_allclose(T_deltas.delta_statevars[1], 1., atol=1e-8)
     # Since we trace along PT8AL21, then X('PT8AL21', 'AL').T = X('AL').T = 0
     dxdt_phase = v.X('PT8AL21', 'AL').jansson_derivative(comp_sets, conds, chem_pots, T_deltas)
     dxdt = v.X('AL').jansson_derivative(comp_sets, conds, chem_pots, T_deltas)
@@ -276,7 +277,7 @@ def test_chemical_potentials_for_isolated_phases(load_database):
     """IsolatedPhase chemical potentials should correspond to the constrained, metastable composition set"""
     dbf = load_database()
     temperature = 100 # K
-    wks = Workspace(dbf, phases=["BCT_A5"], components=["PB", "SN", "VA"], conditions={v.T: temperature, v.P:101325, v.X("SN"): 0.6})
+    wks = Workspace(dbf, phases=["BCT_A5"], components=["PB", "SN", "VA"], conditions={v.T: temperature, v.P:101325, v.N: 1, v.X("SN"): 0.6})
 
     isolated_GM = wks.get(IsolatedPhase("BCT_A5",wks=wks)("GM"))
     # TODO: use X(*) and MU(*) when supported
@@ -337,7 +338,7 @@ def test_isolated_phase_of_line_compound_away_from_its_composition(load_database
     "IsolatedPhase of a line compound that cannot satisfy composition conditions is NaN"
     wks = Workspace(load_database(), ["CU", "MG", "VA"], ["CUMG2"], {v.N: 1, v.P: 101325, v.T: 600, v.X("MG"): 0.25})
     compset = CompositionSet(wks.phase_record_factory["CUMG2"])
-    compset.update(np.array([1.0, 1.0]), 1.0, np.array([1.0, 101325.0, 600.0]))
+    compset.update(np.array([1.0, 1.0]), 1.0, np.array([101325.0, 600.0]))
     assert np.all(np.isnan(wks.get(*[IsolatedPhase(compset, wks)(p) for p in ["GM(CUMG2)", "MU(MG)", "X(CUMG2,MG)"]])))
 
 

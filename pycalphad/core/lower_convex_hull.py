@@ -2,70 +2,48 @@
 The lower_convex_hull module handles geometric calculations associated with
 equilibrium calculation.
 """
-from pycalphad.core.conditions import Conditions
+from pycalphad.core.conditions import condition_rows
+from pycalphad.core.errors import ConditionError
 from pycalphad.core.constants import ABSENT_POTENTIAL, MIN_SITE_FRACTION
-from pycalphad.property_framework.computed_property import LinearCombination
 from .hyperplane import hyperplane
-from pycalphad.variables import ChemicalPotential, MassFraction, MoleFraction, IndependentPotential, SiteFraction, SystemMolesType
 import numpy as np
 
 
-def condition_rows(conds, components, molar_masses, chemical_potentials):
+def candidate_energies(compositions, energies, chemical_potentials, fixed_chempot_indices):
     """
-    The conditions on the composition at one point (property: value) as hyperplane() takes them: coefficients and
-    right-hand sides of the prescribed linear combinations of mole fractions, and the indices of the components with
-    a prescribed chemical potential, which is written to chemical_potentials.
+    The energies of the points for hyperplane(), infinite where a point holds a component that is absent (one with the
+    chemical potential ABSENT_POTENTIAL). That potential does not keep such a point out of a search that starts
+    from fictitious points with an energy a thousand times larger. The first points are those fictitious ones.
     """
-    num_comps = len(components)
-    coefs, rhs_values, fixed_chempot_indices = [], [], []
-    for cond_key, rhs in Conditions.without_absent_components(conds, components).items():
-        if isinstance(cond_key, (IndependentPotential, SiteFraction)) or getattr(cond_key, 'phase_name', None) is not None:
-            # State variables and phase-local conditions are in the construction of the grid
-            continue
-        elif isinstance(cond_key, ChemicalPotential):
-            component_idx = components.index(str(cond_key.species))
-            fixed_chempot_indices.append(component_idx)
-            chemical_potentials[component_idx] = rhs
-        elif isinstance(cond_key, MassFraction):
-            # wA = k -> (1-k)*MWA*xA - k*MWB*xB - k*MWC*xC = 0
-            coef_vector = np.full(num_comps, -float(rhs))
-            coef_vector[components.index(str(cond_key.species))] += 1
-            coefs.append(coef_vector * np.asarray(molar_masses))
-            rhs_values.append(0.)
-        elif isinstance(cond_key, MoleFraction):
-            coef_vector = np.zeros(num_comps)
-            coef_vector[components.index(str(cond_key.species))] = 1
-            coefs.append(coef_vector)
-            rhs_values.append(rhs)
-        elif isinstance(cond_key, SystemMolesType):
-            coefs.append(np.ones(num_comps))
-            rhs_values.append(rhs)
-        elif isinstance(cond_key, LinearCombination):
-            coef_vector = np.zeros(num_comps)
-            if cond_key.denominator == 1:
-                for symbol_idx, symbol in enumerate(cond_key.symbols):
-                    if symbol != 1:
-                        coef_vector[components.index(str(symbol.species))] = cond_key.coefs[symbol_idx]
-                    else:
-                        rhs_values.append(rhs-cond_key.coefs[symbol_idx])
-            else:
-                # This is a molar ratio
-                denominator_idx = cond_key.symbols.index(cond_key.denominator)
-                for symbol_idx, symbol in enumerate(cond_key.symbols):
-                    if symbol_idx == denominator_idx:
-                        coef_vector[components.index(str(symbol.species))] = cond_key.coefs[symbol_idx] - rhs
-                    elif symbol != 1:
-                        coef_vector[components.index(str(symbol.species))] = cond_key.coefs[symbol_idx]
-                    else:
-                        if cond_key.coefs[symbol_idx] != 0:
-                            # Constant term for molar ratio should be zero
-                            raise ValueError(f'Unsupported condition {cond_key}')
-                        rhs_values.append(-cond_key.coefs[symbol_idx])
-            coefs.append(coef_vector)
-        else:
-            raise ValueError(f'Unsupported condition {cond_key}')
-    return (np.array(coefs, dtype=np.float64).reshape(-1, num_comps), np.array(rhs_values, dtype=np.float64),
-            np.array(fixed_chempot_indices, dtype=np.uintp))
+    absent = [idx for idx in fixed_chempot_indices if chemical_potentials[idx] == ABSENT_POTENTIAL]
+    if len(absent) == 0:
+        return energies
+    holds_absent = compositions[:, absent].sum(axis=1) > 100 * MIN_SITE_FRACTION
+    holds_absent[:compositions.shape[1]] = False
+    return np.where(holds_absent, np.inf, energies)
+
+
+def potential_basis(rows, chemical_potentials):
+    """
+    A basis of the composition space (its rows over the elements) in which every prescribed chemical potential of
+    the ConditionRows is that of a basis vector: each prescribed combination of chemical potentials takes the place
+    of an element that it has and whose own chemical potential is not prescribed. Returns the basis, the potentials
+    in it (only the prescribed ones are set) and the indices of the prescribed ones.
+    """
+    num_elements = rows.chempot_coefficients.shape[1]
+    basis = np.eye(num_elements)
+    potentials = np.array(chemical_potentials, dtype=np.float64)
+    fixed = [int(idx) for idx in rows.fixed_chempot_indices]
+    for coefficients, rhs in zip(rows.chempot_coefficients, rows.chempot_rhs):
+        coordinates = coefficients @ np.linalg.inv(basis)
+        free = [idx for idx in range(num_elements) if idx not in fixed and abs(coordinates[idx]) > 1e-12]
+        if len(free) == 0:
+            raise ConditionError('A prescribed chemical potential follows from the others')
+        idx = max(free, key=lambda i: abs(coordinates[i]))
+        basis[idx] = coefficients
+        potentials[idx] = rhs
+        fixed.append(idx)
+    return basis, potentials, np.array(sorted(fixed), dtype=np.uintp)
 
 
 def candidate_energies(compositions, energies, chemical_potentials, fixed_chempot_indices):
@@ -132,6 +110,7 @@ def lower_convex_hull(global_grid, state_variables, conds_keys, phase_record_fac
     global_grid_Phase_values = global_grid.Phase
     num_comps = len(result_array.coords['component'])
 
+    basis_compositions = {}
     it = np.nditer(result_array_GM_values, flags=['multi_index'])
 
     while not it.finished:
@@ -156,17 +135,31 @@ def lower_convex_hull(global_grid, state_variables, conds_keys, phase_record_fac
         idx_result_array_MU_values[:] = 0
         point_conds = {conds_keys[str_conds_keys.index(str_cond_key)]: result_array.coords[str_cond_key][primary_index[coord_idx]]
                        for coord_idx, str_cond_key in enumerate(sorted(result_array.coords.keys())) if str_cond_key in str_conds_keys}
-        idx_fixed_lincomb_molefrac_coefs, idx_fixed_lincomb_molefrac_rhs, idx_fixed_chempot_indices = condition_rows(
-            point_conds, result_array.coords['component'], phase_record_factory.molar_masses, idx_result_array_MU_values)
+        rows = condition_rows(point_conds, phase_record_factory, idx_result_array_MU_values)
+        idx_fixed_lincomb_molefrac_coefs, idx_fixed_lincomb_molefrac_rhs = rows.of_mole_fractions()
+        idx_fixed_chempot_indices = rows.fixed_chempot_indices.astype(np.uintp)
+        idx_energies = candidate_energies(idx_global_grid_X_values, idx_global_grid_GM_values, idx_result_array_MU_values, idx_fixed_chempot_indices)
 
         idx_result_array_NP_values = result_array_NP_values[it.multi_index]
         idx_result_array_points_values = result_array_points_values[it.multi_index]
 
-        result_array_GM_values[it.multi_index] = \
-            hyperplane(idx_global_grid_X_values,
-                       candidate_energies(idx_global_grid_X_values, idx_global_grid_GM_values, idx_result_array_MU_values, idx_fixed_chempot_indices),
-                       idx_result_array_MU_values, idx_fixed_chempot_indices, idx_fixed_lincomb_molefrac_coefs, idx_fixed_lincomb_molefrac_rhs,
-                       idx_result_array_NP_values, idx_result_array_points_values)
+        if len(rows.chempot_rhs) > 0:
+            # hyperplane() fixes potentials along composition axes: in the basis of potential_basis every
+            # prescribed combination of chemical potentials is one. Compositions are x inv(basis) there, a
+            # condition c.x = rhs is (c basis.T).y = rhs, and the potentials are basis mu
+            basis, potentials, fixed = potential_basis(rows, idx_result_array_MU_values)
+            if grid_index not in basis_compositions:
+                basis_compositions[grid_index] = np.ascontiguousarray(idx_global_grid_X_values @ np.linalg.inv(basis))
+            result_array_GM_values[it.multi_index] = \
+                hyperplane(basis_compositions[grid_index], idx_energies, potentials, fixed,
+                           np.ascontiguousarray(idx_fixed_lincomb_molefrac_coefs @ basis.T), idx_fixed_lincomb_molefrac_rhs,
+                           idx_result_array_NP_values, idx_result_array_points_values)
+            idx_result_array_MU_values[:] = np.linalg.solve(basis, potentials)
+        else:
+            result_array_GM_values[it.multi_index] = \
+                hyperplane(idx_global_grid_X_values, idx_energies,
+                           idx_result_array_MU_values, idx_fixed_chempot_indices, idx_fixed_lincomb_molefrac_coefs, idx_fixed_lincomb_molefrac_rhs,
+                           idx_result_array_NP_values, idx_result_array_points_values)
         # Copy phase values out
         points = result_array_points_values[it.multi_index]
         result_array_Phase_values[it.multi_index][:num_comps] = global_grid_Phase_values[grid_index].take(points, axis=0)[:num_comps]

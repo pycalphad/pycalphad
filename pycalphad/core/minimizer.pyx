@@ -395,7 +395,10 @@ cdef void write_row_fixed_mole_amount(double[:] out_row, double* out_rhs, int co
                                       double[::1] chemical_potentials,
                                       double[:, ::1] mass_jac, double[:, ::1] c_component,
                                       double[:, ::1] c_statevars, double[::1] c_G, double[::1] masses,
-                                      double[::1] phase_amt, int idx):
+                                      double[::1] phase_amt, int idx, double prefactor):
+    # prefactor: the coefficient of this component in the prescribed amount (1 in the moles of the system)
+    if prefactor == 0.0:
+        return
     cdef int free_variable_column_offset = 0
     cdef int num_statevars = c_statevars.shape[1]
     cdef int i, j, chempot_idx, compset_idx, statevar_idx
@@ -403,7 +406,7 @@ cdef void write_row_fixed_mole_amount(double[:] out_row, double* out_rhs, int co
     for i in range(free_chemical_potential_indices.shape[0]):
         chempot_idx = free_chemical_potential_indices[i]
         for j in range(c_component.shape[1]):
-            out_row[free_variable_column_offset + i] += \
+            out_row[free_variable_column_offset + i] += prefactor * \
                 phase_amt[idx] * mass_jac[component_idx, num_statevars+j] * c_component[chempot_idx, j]
     free_variable_column_offset += free_chemical_potential_indices.shape[0]
     # 2a. This component row: free stable composition sets
@@ -411,23 +414,23 @@ cdef void write_row_fixed_mole_amount(double[:] out_row, double* out_rhs, int co
         compset_idx = free_stable_compset_indices[i]
         # Only fill this out if the current idx is equal to a free composition set
         if compset_idx == idx:
-            out_row[free_variable_column_offset + i] += masses[component_idx]
+            out_row[free_variable_column_offset + i] += prefactor * masses[component_idx]
     free_variable_column_offset += free_stable_compset_indices.shape[0]
     # 2a. This component row: free state variables
     for i in range(free_statevar_indices.shape[0]):
         statevar_idx = free_statevar_indices[i]
         for j in range(c_statevars.shape[0]):
-            out_row[free_variable_column_offset + i] += \
+            out_row[free_variable_column_offset + i] += prefactor * \
                 phase_amt[idx] * mass_jac[component_idx, num_statevars+j] * c_statevars[j, statevar_idx]
     # 3.
     for j in range(c_G.shape[0]):
-        out_rhs[0] += -phase_amt[idx] * mass_jac[component_idx, num_statevars+j] * c_G[j]
+        out_rhs[0] += -prefactor * phase_amt[idx] * mass_jac[component_idx, num_statevars+j] * c_G[j]
     # 4. Subtract fixed chemical potentials from each phase RHS
     for i in range(fixed_chemical_potential_indices.shape[0]):
         chempot_idx = fixed_chemical_potential_indices[i]
-        # 6. Subtract fixed chemical potentials from the N=1 row
+        # 6. Subtract fixed chemical potentials from the amount row
         for j in range(c_component.shape[1]):
-            out_rhs[0] -= phase_amt[idx] * chemical_potentials[
+            out_rhs[0] -= prefactor * phase_amt[idx] * chemical_potentials[
                 chempot_idx] * mass_jac[component_idx, num_statevars+j] * c_component[chempot_idx, j]
 
 
@@ -435,7 +438,7 @@ cdef void fill_equilibrium_system(double[::1,:] equilibrium_matrix, double[::1] 
                                   SystemSpecification spec, SystemState state,
                                   double[:, ::1] mole_fraction_coefficients, double[::1] mole_fraction_rhs):
     cdef int stable_idx, idx, component_row_offset, component_idx, fixed_idx, free_idx
-    cdef int fixed_component_idx, comp_idx, system_amount_index, fixed_molefrac_cond_idx
+    cdef int fixed_component_idx, comp_idx, system_amount_index, fixed_molefrac_cond_idx, amount_idx, row
     cdef CompositionSet compset
     cdef CompsetState csst
     cdef int num_components = state.chemical_potentials.shape[0]
@@ -485,15 +488,16 @@ cdef void fill_equilibrium_system(double[::1,:] equilibrium_matrix, double[::1] 
                                             csst.moles_normalization_grad, state.phase_amt, idx, prefactor)
 
         system_amount_index = component_row_offset + num_fixed_mole_fraction_conditions
-        # 2X. Also handle the N=1 row
-        for component_idx in range(num_components):
-            write_row_fixed_mole_amount(equilibrium_matrix[system_amount_index, :],
-                                        &equilibrium_rhs[system_amount_index], component_idx,
-                                        spec.free_chemical_potential_indices, state.free_stable_compset_indices,
-                                        spec.free_statevar_indices, spec.fixed_chemical_potential_indices,
-                                        state.chemical_potentials, csst.mass_jac, csst.c_component,
-                                        csst.c_statevars, csst.c_G, csst.masses,
-                                        state.phase_amt, idx)
+        # 2X. The rows of the prescribed amounts
+        for amount_idx in range(spec.prescribed_mole_amount_rhs.shape[0]):
+            for component_idx in range(num_components):
+                write_row_fixed_mole_amount(equilibrium_matrix[system_amount_index + amount_idx, :],
+                                            &equilibrium_rhs[system_amount_index + amount_idx], component_idx,
+                                            spec.free_chemical_potential_indices, state.free_stable_compset_indices,
+                                            spec.free_statevar_indices, spec.fixed_chemical_potential_indices,
+                                            state.chemical_potentials, csst.mass_jac, csst.c_component,
+                                            csst.c_statevars, csst.c_G, csst.masses,
+                                            state.phase_amt, idx, spec.prescribed_mole_amount_coefficients[amount_idx, component_idx])
 
     for fixed_idx in range(spec.fixed_stable_compset_indices.shape[0]):
         idx = spec.fixed_stable_compset_indices[fixed_idx]
@@ -516,15 +520,16 @@ cdef void fill_equilibrium_system(double[::1,:] equilibrium_matrix, double[::1] 
                                             csst.moles_normalization_grad, state.phase_amt, idx, prefactor)
 
         system_amount_index = component_row_offset + num_fixed_mole_fraction_conditions
-        # 2X. Also handle the N=1 row
-        for component_idx in range(num_components):
-            write_row_fixed_mole_amount(equilibrium_matrix[system_amount_index, :],
-                                        &equilibrium_rhs[system_amount_index], component_idx,
-                                        spec.free_chemical_potential_indices, state.free_stable_compset_indices,
-                                        spec.free_statevar_indices, spec.fixed_chemical_potential_indices,
-                                        state.chemical_potentials, csst.mass_jac, csst.c_component,
-                                        csst.c_statevars, csst.c_G, csst.masses,
-                                        state.phase_amt, idx)
+        # 2X. The rows of the prescribed amounts
+        for amount_idx in range(spec.prescribed_mole_amount_rhs.shape[0]):
+            for component_idx in range(num_components):
+                write_row_fixed_mole_amount(equilibrium_matrix[system_amount_index + amount_idx, :],
+                                            &equilibrium_rhs[system_amount_index + amount_idx], component_idx,
+                                            spec.free_chemical_potential_indices, state.free_stable_compset_indices,
+                                            spec.free_statevar_indices, spec.fixed_chemical_potential_indices,
+                                            state.chemical_potentials, csst.mass_jac, csst.c_component,
+                                            csst.c_statevars, csst.c_G, csst.masses,
+                                            state.phase_amt, idx, spec.prescribed_mole_amount_coefficients[amount_idx, component_idx])
 
 
     # Add mass residual to fixed component row RHS, plus N=1 row
@@ -536,16 +541,30 @@ cdef void fill_equilibrium_system(double[::1,:] equilibrium_matrix, double[::1] 
             component_residual += mole_fraction_coefficients[fixed_molefrac_cond_idx, comp_idx] * state.mole_fractions[comp_idx]
         component_residual -= mole_fraction_rhs[fixed_molefrac_cond_idx]
         equilibrium_rhs[component_row_offset + fixed_molefrac_cond_idx] -= component_residual
-    system_residual = state.system_amount - spec.prescribed_system_amount
-    equilibrium_rhs[system_amount_index] -= system_residual
+    for amount_idx in range(spec.prescribed_mole_amount_rhs.shape[0]):
+        system_residual = -spec.prescribed_mole_amount_rhs[amount_idx]
+        for comp_idx in range(num_components):
+            system_residual += spec.prescribed_mole_amount_coefficients[amount_idx, comp_idx] * state.mole_fractions[comp_idx] * state.system_amount
+        equilibrium_rhs[system_amount_index + amount_idx] -= system_residual
+    # A prescribed combination of chemical potentials (of a component of several elements): its row is about them
+    row = system_amount_index + spec.prescribed_mole_amount_rhs.shape[0]
+    for amount_idx in range(spec.fixed_chempot_rhs.shape[0]):
+        equilibrium_rhs[row + amount_idx] = spec.fixed_chempot_rhs[amount_idx]
+        for free_idx in range(spec.free_chemical_potential_indices.shape[0]):
+            equilibrium_matrix[row + amount_idx, free_idx] = spec.fixed_chempot_coefs[amount_idx, spec.free_chemical_potential_indices[free_idx]]
+        for fixed_idx in range(spec.fixed_chemical_potential_indices.shape[0]):
+            comp_idx = spec.fixed_chemical_potential_indices[fixed_idx]
+            equilibrium_rhs[row + amount_idx] -= spec.fixed_chempot_coefs[amount_idx, comp_idx] * state.chemical_potentials[comp_idx]
 
 
 cdef class SystemSpecification:
-    def __init__(self, int num_statevars, int num_components, double prescribed_system_amount,
+    def __init__(self, int num_statevars, int num_components,
+                   double[:, ::1] prescribed_mole_amount_coefficients, double[::1] prescribed_mole_amount_rhs,
                    double[::1] initial_chemical_potentials, double[:, ::1] prescribed_mole_fraction_coefficients,
                    double[::1] prescribed_mole_fraction_rhs, int[::1] free_chemical_potential_indices,
                    int[::1] free_statevar_indices, int[::1] fixed_chemical_potential_indices,
-                   int[::1] fixed_statevar_indices, int[::1] fixed_stable_compset_indices, bint debugging_output=False):
+                   int[::1] fixed_statevar_indices, int[::1] fixed_stable_compset_indices,
+                   double[:, ::1] fixed_chempot_coefs=None, double[::1] fixed_chempot_rhs=None, bint debugging_output=False):
         cdef int num_rows = prescribed_mole_fraction_rhs.shape[0]
         cdef int i, row, comp_idx
         cdef int dependent = -1
@@ -557,7 +576,12 @@ cdef class SystemSpecification:
         cdef bint mole_fractions = True
         self.num_statevars = num_statevars
         self.num_components = num_components
-        self.prescribed_system_amount = prescribed_system_amount
+        # Prescribed linear combinations of the moles of the components (of all of them: the moles of the system),
+        # and of their chemical potentials
+        self.prescribed_mole_amount_coefficients = prescribed_mole_amount_coefficients
+        self.prescribed_mole_amount_rhs = prescribed_mole_amount_rhs
+        self.fixed_chempot_coefs = np.zeros((0, num_components)) if fixed_chempot_coefs is None else fixed_chempot_coefs
+        self.fixed_chempot_rhs = np.zeros(0) if fixed_chempot_rhs is None else fixed_chempot_rhs
         self.initial_chemical_potentials = initial_chemical_potentials
         self.prescribed_mole_fraction_coefficients = prescribed_mole_fraction_coefficients
         self.prescribed_mole_fraction_rhs = prescribed_mole_fraction_rhs
@@ -567,7 +591,8 @@ cdef class SystemSpecification:
         self.fixed_statevar_indices = fixed_statevar_indices
         self.fixed_stable_compset_indices = fixed_stable_compset_indices
         # Gibbs phase rule: every stable composition set fixes one of the free potentials
-        self.max_num_free_stable_phases = len(free_chemical_potential_indices) + len(free_statevar_indices) - len(fixed_stable_compset_indices)
+        self.max_num_free_stable_phases = len(free_chemical_potential_indices) + len(free_statevar_indices) \
+            - len(fixed_stable_compset_indices) - self.fixed_chempot_rhs.shape[0]
         self.debugging_output = debugging_output
         # Mole fractions prescribed for all components but one: the Newton steps balance that one in place of the
         # largest, which then follows from the rest to the same relative precision. Its own balance would be the
@@ -602,11 +627,13 @@ cdef class SystemSpecification:
             self.balance_rhs[largest_row] = 1 - total
 
     def __getstate__(self):
-        return (self.num_statevars, self.num_components, self.prescribed_system_amount,
+        return (self.num_statevars, self.num_components,
+                np.array(self.prescribed_mole_amount_coefficients), np.array(self.prescribed_mole_amount_rhs),
                 np.array(self.initial_chemical_potentials), np.array(self.prescribed_mole_fraction_coefficients),
                 np.array(self.prescribed_mole_fraction_rhs), np.array(self.free_chemical_potential_indices),
                 np.array(self.free_statevar_indices), np.array(self.fixed_chemical_potential_indices),
-                np.array(self.fixed_statevar_indices), np.array(self.fixed_stable_compset_indices))
+                np.array(self.fixed_statevar_indices), np.array(self.fixed_stable_compset_indices),
+                np.array(self.fixed_chempot_coefs), np.array(self.fixed_chempot_rhs))
     def __setstate__(self, state):
         self.__init__(*state)
 
@@ -1171,7 +1198,8 @@ cdef int equilibrium_system_size(SystemSpecification spec, SystemState state, in
     num_fixed_mole_fraction_conditions = spec.prescribed_mole_fraction_rhs.shape[0]
     num_free_variables = spec.free_chemical_potential_indices.shape[0] + num_stable_phases + \
                          spec.free_statevar_indices.shape[0]
-    if num_stable_phases + num_fixed_phases + num_fixed_mole_fraction_conditions + num_reserved_rows + 1 != num_free_variables:
+    if num_stable_phases + num_fixed_phases + num_fixed_mole_fraction_conditions + num_reserved_rows \
+            + spec.prescribed_mole_amount_rhs.shape[0] + spec.fixed_chempot_rhs.shape[0] != num_free_variables:
         raise ValueError('Conditions do not obey Gibbs Phase Rule')
     return num_free_variables
 
@@ -1241,25 +1269,27 @@ cpdef state_variable_differential(SystemSpecification spec, SystemState state, i
 
 cpdef fixed_component_differential(SystemSpecification spec, SystemState state, int target_component_index):
     # Based on Sundman et al 2015, Eq. 74, with some modifications
-    cdef double[::1,:] equilibrium_matrix  # Fortran ordering required by call into lapack
-    cdef double[::1] equilibrium_soln, delta_chemical_potentials, delta_statevars, delta_phase_amounts
     cdef np.ndarray comparison_array = np.zeros(spec.prescribed_mole_fraction_coefficients.shape[1])
     comparison_array[target_component_index] = 1
-    cdef int num_stable_phases = state.free_stable_compset_indices.shape[0]
-    cdef int num_fixed_phases = spec.fixed_stable_compset_indices.shape[0]
-    cdef int num_fixed_mole_fraction_conditions = spec.prescribed_mole_fraction_rhs.shape[0]
-    cdef int chempot_idx, statevar_idx, cs_idx, i
-    cdef bint component_was_fixed = False
-
+    cdef int i
     for i in range(spec.prescribed_mole_fraction_coefficients.shape[0]):
         if np.all(np.asarray(spec.prescribed_mole_fraction_coefficients[i]) == comparison_array):
-            component_was_fixed = True
-    if not component_was_fixed:
-        if ABSENT_POTENTIAL in np.asarray(spec.initial_chemical_potentials)[spec.fixed_chemical_potential_indices]:
-            # A component is absent (Conditions.without_absent_components): on the edge of the composition space
-            # there is no derivative along a composition
-            return np.full(spec.num_components, np.nan), np.full(spec.num_statevars, np.nan), np.full(len(state.compsets), np.nan)
-        raise ValueError('Target component was not fixed in the present calculation')
+            return fixed_condition_row_differential(spec, state, i)
+    if ABSENT_POTENTIAL in np.asarray(spec.initial_chemical_potentials)[spec.fixed_chemical_potential_indices]:
+        # A component is absent (Conditions.without_absent_components): on the edge of the composition space
+        # there is no derivative along a composition
+        return np.full(spec.num_components, np.nan), np.full(spec.num_statevars, np.nan), np.full(len(state.compsets), np.nan)
+    raise ValueError('Target component was not fixed in the present calculation')
+
+cpdef fixed_condition_row_differential(SystemSpecification spec, SystemState state, int target_row_index):
+    "Differentials for a unit change of the right-hand side of a prescribed combination of mole fractions."
+    cdef double[::1,:] equilibrium_matrix  # Fortran ordering required by call into lapack
+    cdef double[::1] equilibrium_soln, delta_chemical_potentials, delta_statevars, delta_phase_amounts
+    cdef int num_stable_phases = state.free_stable_compset_indices.shape[0]
+    cdef int num_fixed_phases = spec.fixed_stable_compset_indices.shape[0]
+    cdef int chempot_idx, statevar_idx, cs_idx, i
+    if target_row_index < 0 or target_row_index >= spec.prescribed_mole_fraction_rhs.shape[0]:
+        raise ValueError('Target condition is not part of the present calculation')
 
     delta_chemical_potentials = np.zeros(spec.num_components)
     delta_statevars = np.zeros(spec.num_statevars)
@@ -1267,14 +1297,9 @@ cpdef fixed_component_differential(SystemSpecification spec, SystemState state, 
 
     equilibrium_matrix, equilibrium_soln = construct_equilibrium_system(spec, state, 0)
     equilibrium_soln[:] = 0
-
     # delta mole fractions must sum to zero; we have degrees of freedom to decide how to distribute
     # for now, specify one dependent component
-    for i in range(spec.prescribed_mole_fraction_coefficients.shape[0]):
-        if np.all(np.asarray(spec.prescribed_mole_fraction_coefficients[i]) == comparison_array):
-            equilibrium_soln[num_stable_phases + num_fixed_phases + i] = 1
-        else:
-            equilibrium_soln[num_stable_phases + num_fixed_phases + i] = 0
+    equilibrium_soln[num_stable_phases + num_fixed_phases + target_row_index] = 1
     lstsq_check_infeasible(equilibrium_matrix, equilibrium_soln, equilibrium_soln)
     for i in range(spec.free_chemical_potential_indices.shape[0]):
         chempot_idx = spec.free_chemical_potential_indices[i]
@@ -1288,6 +1313,14 @@ cpdef fixed_component_differential(SystemSpecification spec, SystemState state, 
                                                             state.free_stable_compset_indices.shape[0] + i]
     phase_amount_differentials_to_atoms(spec, state, delta_chemical_potentials, delta_statevars, delta_phase_amounts)
     return np.asarray(delta_chemical_potentials), np.asarray(delta_statevars), np.asarray(delta_phase_amounts)
+
+cpdef system_mole_fractions(SystemState state):
+    "Mole fractions of the elements in the system."
+    return np.array(state.mole_fractions)
+
+cpdef prescribed_mole_fraction_condition_rows(SystemSpecification spec):
+    "Coefficients and right-hand sides of the prescribed combinations of mole fractions."
+    return np.array(spec.prescribed_mole_fraction_coefficients), np.array(spec.prescribed_mole_fraction_rhs)
 
 cpdef chemical_potential_differential(SystemSpecification spec, SystemState state, int target_component_index):
     # Sundman et al 2015, Eq. 74
@@ -1460,6 +1493,9 @@ cpdef double[::1] solve_state(SystemSpecification spec, SystemState state):
     # The first rows are now the distances of the stable composition sets from the hyperplane
     state.largest_phase_residual = 0
     for row in range(num_phase_rows):
+        state.largest_phase_residual = fmax(state.largest_phase_residual, fabs(equilibrium_soln[row]))
+    # So are the last rows from the prescribed combinations of chemical potentials
+    for row in range(size - spec.fixed_chempot_rhs.shape[0], size):
         state.largest_phase_residual = fmax(state.largest_phase_residual, fabs(equilibrium_soln[row]))
 
     if spec.debugging_output:
@@ -1798,7 +1834,7 @@ cdef void take_last_step(SystemSpecification spec, SystemState state, double[::1
     cdef double[::1] chemical_potentials = np.array(state.chemical_potentials)
     compute_step(spec, state, equilibrium_soln)
     for i in range(state.free_stable_compset_indices.shape[0]):
-        largest = fmax(largest, fabs(equilibrium_soln[num_free_chempots + i]) / spec.prescribed_system_amount)
+        largest = fmax(largest, fabs(equilibrium_soln[num_free_chempots + i]) / state.system_amount)
     for i in range(spec.free_statevar_indices.shape[0]):
         idx = spec.free_statevar_indices[i]
         largest = fmax(largest, fabs(state.delta_statevars[idx]) / fmax(fabs(state.dof[0, idx]), 1))
@@ -1877,10 +1913,23 @@ cdef bint merge_composition_sets(SystemSpecification spec, SystemState state):
 
 @cython.boundscheck(False)
 cdef bint amounts_met(SystemSpecification spec, SystemState state) noexcept:
-    "Whether the system's amount and mole fractions (SystemState.sum_amounts) are the prescribed ones."
+    "Whether the system's amounts and mole fractions (SystemState.sum_amounts) are the prescribed ones."
     cdef int row_idx, comp_idx
     cdef double residual, scale, term
-    cdef bint met = fabs(state.system_amount - spec.prescribed_system_amount) < MASS_RESIDUAL_RTOL * spec.prescribed_system_amount
+    cdef double largest
+    cdef bint met = True
+    for row_idx in range(spec.prescribed_mole_amount_rhs.shape[0]):
+        residual = -spec.prescribed_mole_amount_rhs[row_idx]
+        scale = 0
+        largest = 0
+        for comp_idx in range(spec.num_components):
+            term = spec.prescribed_mole_amount_coefficients[row_idx, comp_idx] * state.mole_fractions[comp_idx] * state.system_amount
+            residual += term
+            scale += fabs(term)
+            largest = fmax(largest, fabs(spec.prescribed_mole_amount_coefficients[row_idx, comp_idx]))
+        # Mole fractions that are only what the lower limit of the site fractions leaves are zero (Conditions): an
+        # amount is not met by any amount of that
+        met = met and fabs(residual) < MASS_RESIDUAL_RTOL * scale and scale > 100 * MIN_SITE_FRACTION_LIMIT * largest * state.system_amount
     for row_idx in range(spec.prescribed_mole_fraction_rhs.shape[0]):
         residual = -spec.prescribed_mole_fraction_rhs[row_idx]
         scale = 0
@@ -1901,10 +1950,12 @@ cdef void release_unneeded_amounts(SystemSpecification spec, SystemState state):
     one composition, as the two ways to order a phase with equivalent sublattices). It stays in the equilibrium with
     no amount, where it holds the chemical potentials.
 
-    The prescribed amounts are linear in the amounts N of the composition sets, with their moles M per formula unit:
-    sum(N sum(M)) is the amount of the system, and sum(N (c.M - rhs sum(M))) = 0 where c.x = rhs is prescribed.
+    The conditions are linear in the amounts N of the composition sets, with their moles M per formula unit:
+    sum(N c.M) = rhs where c.n = rhs is prescribed of the moles n of the components (of all of them: the amount of
+    the system), and sum(N (c.M - rhs sum(M))) = 0 where c.x = rhs is prescribed of their mole fractions.
     """
-    cdef int num_rows = 1 + spec.prescribed_mole_fraction_rhs.shape[0]
+    cdef int num_amounts = spec.prescribed_mole_amount_rhs.shape[0]
+    cdef int num_rows = num_amounts + spec.prescribed_mole_fraction_rhs.shape[0]
     cdef int i, j, idx, row, comp_idx, least
     cdef double moles, term, scale
     cdef bint needed
@@ -1923,9 +1974,8 @@ cdef void release_unneeded_amounts(SystemSpecification spec, SystemState state):
             if state.phase_amt[idx] < state.phase_amt[least]:
                 least = idx
         others.remove(least)
-        amounts[0] = spec.prescribed_system_amount
-        for row in range(1, num_rows):
-            amounts[row] = 0
+        for row in range(num_rows):
+            amounts[row] = spec.prescribed_mole_amount_rhs[row] if row < num_amounts else 0
         # Columns of the others, and what the composition sets with fixed amounts take of the prescribed amounts
         for j, idx in enumerate(others + list(spec.fixed_stable_compset_indices)):
             csst = state.cs_states[idx]
@@ -1933,13 +1983,16 @@ cdef void release_unneeded_amounts(SystemSpecification spec, SystemState state):
             for comp_idx in range(spec.num_components):
                 moles += csst.masses[comp_idx]
             for row in range(num_rows):
-                term = moles
-                if row > 0:
-                    term *= -spec.prescribed_mole_fraction_rhs[row - 1]
+                term = 0
+                if row < num_amounts:
+                    for comp_idx in range(spec.num_components):
+                        term += spec.prescribed_mole_amount_coefficients[row, comp_idx] * csst.masses[comp_idx]
+                else:
+                    term = -spec.prescribed_mole_fraction_rhs[row - num_amounts] * moles
                     scale = fabs(term)
                     for comp_idx in range(spec.num_components):
-                        term += spec.prescribed_mole_fraction_coefficients[row - 1, comp_idx] * csst.masses[comp_idx]
-                        scale += fabs(spec.prescribed_mole_fraction_coefficients[row - 1, comp_idx] * csst.masses[comp_idx])
+                        term += spec.prescribed_mole_fraction_coefficients[row - num_amounts, comp_idx] * csst.masses[comp_idx]
+                        scale += fabs(spec.prescribed_mole_fraction_coefficients[row - num_amounts, comp_idx] * csst.masses[comp_idx])
                     if fabs(term) < 8 * DBL_EPSILON * scale:
                         # Cancelled to rounding error: a composition set at the prescribed composition
                         term = 0
@@ -1949,12 +2002,13 @@ cdef void release_unneeded_amounts(SystemSpecification spec, SystemState state):
                     amounts[row] -= state.phase_amt[idx] * term
         # In units of the terms of each condition, which is how they are judged to be met (amounts_met)
         for row in range(num_rows):
-            scale = spec.prescribed_system_amount
-            if row > 0:
-                scale = 0
-                for comp_idx in range(spec.num_components):
-                    scale += fabs(spec.prescribed_mole_fraction_coefficients[row - 1, comp_idx] * state.mole_fractions[comp_idx])
-                scale *= spec.prescribed_system_amount
+            scale = 0
+            for comp_idx in range(spec.num_components):
+                if row < num_amounts:
+                    scale += fabs(spec.prescribed_mole_amount_coefficients[row, comp_idx] * state.mole_fractions[comp_idx])
+                else:
+                    scale += fabs(spec.prescribed_mole_fraction_coefficients[row - num_amounts, comp_idx] * state.mole_fractions[comp_idx])
+            scale *= state.system_amount
             if scale > 0:
                 for j in range(len(others)):
                     matrix[row + j * num_rows] /= scale
@@ -1985,23 +2039,29 @@ cdef void release_unneeded_amounts(SystemSpecification spec, SystemState state):
 @cython.boundscheck(False)
 cdef void scale_to_system_amount(SystemSpecification spec, SystemState state):
     """
-    Scale the amounts of the free composition sets so that the system has its prescribed amount to rounding error.
-    Amounts are judged to half the digits (amounts_met) and the Newton step that gives the rest is not always taken
-    (take_last_step). The amount of the system is only a scale: nothing else changes with it.
+    Scale the amounts of the free composition sets so that the system has its prescribed amount to rounding error
+    (the first of the prescribed amounts). Amounts are judged to half the digits (amounts_met) and the Newton step
+    that gives the rest is not always taken (take_last_step). The amount of the system is only a scale: nothing else
+    changes with it.
     """
     cdef int i, idx, comp_idx
-    cdef double moles, factor
+    cdef double moles, factor, coefficient
     cdef double free_amount = 0
+    cdef double amount = 0
     cdef CompositionSet compset
     cdef CompsetState csst
-    for i in range(state.free_stable_compset_indices.shape[0]):
-        idx = state.free_stable_compset_indices[i]
-        csst = state.cs_states[idx]
-        for comp_idx in range(spec.num_components):
-            free_amount += state.phase_amt[idx] * csst.masses[comp_idx]
+    if spec.prescribed_mole_amount_rhs.shape[0] == 0:
+        return
+    for comp_idx in range(spec.num_components):
+        coefficient = spec.prescribed_mole_amount_coefficients[0, comp_idx]
+        amount += coefficient * state.mole_fractions[comp_idx] * state.system_amount
+        for i in range(state.free_stable_compset_indices.shape[0]):
+            idx = state.free_stable_compset_indices[i]
+            csst = state.cs_states[idx]
+            free_amount += coefficient * state.phase_amt[idx] * csst.masses[comp_idx]
     if not free_amount > 0:
         return
-    factor = (spec.prescribed_system_amount - (state.system_amount - free_amount)) / free_amount
+    factor = (spec.prescribed_mole_amount_rhs[0] - (amount - free_amount)) / free_amount
     for i in range(state.free_stable_compset_indices.shape[0]):
         idx = state.free_stable_compset_indices[i]
         compset = state.compsets[idx]

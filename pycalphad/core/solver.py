@@ -50,18 +50,13 @@ class Solver(SolverBase):
 
         """
         # Prevent circular import
-        from pycalphad.core.conditions import Conditions
-        from pycalphad.variables import ChemicalPotential, MassFraction, MoleFraction, \
-            SiteFraction
+        from pycalphad.core.conditions import condition_rows
         compsets = composition_sets
-        state_variables = compsets[0].phase_record.state_variables
-        nonvacant_elements = compsets[0].phase_record.nonvacant_elements
-        conditions = Conditions.without_absent_components(conditions, nonvacant_elements)
+        phase_record = compsets[0].phase_record
+        state_variables = phase_record.state_variables
         num_statevars = len(state_variables)
-        num_components = len(nonvacant_elements)
+        num_components = len(phase_record.nonvacant_elements)
         chemical_potentials = np.zeros(num_components)
-        prescribed_mole_fraction_coefficients = []
-        prescribed_mole_fraction_rhs = []
         local_conditions = {key: value for key, value in conditions.items()
                             if getattr(key, 'phase_name', None) is not None}
         for compset in compsets:
@@ -69,70 +64,20 @@ class Solver(SolverBase):
                                       if compset.phase_record.phase_name == key.phase_name}
             if len(phase_local_conditions) > 0:
                 compset.set_local_conditions(phase_local_conditions)
-        for cond, value in conditions.items():
-            # values should all be scalar floats
-            value = float(np.asarray(value).flat[0])
-            if isinstance(cond, MoleFraction) and cond.phase_name is None:
-                el = str(cond)[2:]
-                el_idx = list(nonvacant_elements).index(el)
-                prescribed_mole_fraction_rhs.append(value)
-                coefs = np.zeros(num_components)
-                coefs[el_idx] = 1.0
-                prescribed_mole_fraction_coefficients.append(coefs)
-            elif isinstance(cond, MoleFraction) and cond.phase_name is not None:
-                # phase-local condition; already handled
-                continue
-            elif isinstance(cond, SiteFraction):
-                # phase-local condition; already handled
-                continue
-            elif isinstance(cond, MassFraction):
-                # wA = k -> (1-k)*MWA*xA - k*MWB*xB - k*MWC*xC = 0
-                el = str(cond)[2:]
-                el_idx = list(nonvacant_elements).index(el)
-                coef_vector = np.zeros(num_components)
-                coef_vector -= value
-                coef_vector[el_idx] += 1
-                # multiply coef_vector times a vector of molecular weights
-                coef_vector = np.multiply(coef_vector, compsets[0].phase_record.molar_masses)
-                prescribed_mole_fraction_rhs.append(0.)
-                prescribed_mole_fraction_coefficients.append(coef_vector)
-            elif str(cond).startswith('LinComb_'):
-                coefs = np.zeros(num_components)
-                constant = 0.0
-                for symbol, coef in zip(cond.symbols, cond.coefs):
-                    if symbol == 1:
-                        constant = coef
-                        continue
-                    el_idx = list(nonvacant_elements).index(str(symbol.species))
-                    coefs[el_idx] = coef
-                if cond.denominator == 1:
-                    prescribed_mole_fraction_rhs.append(value - float(constant))
-                else:
-                    # Adjust coefficients to account for molar ratio
-                    prescribed_mole_fraction_rhs.append(-float(constant))
-                    denominator_idx = list(nonvacant_elements).index(str(cond.denominator.species))
-                    coefs[denominator_idx] -= value
-                prescribed_mole_fraction_coefficients.append(coefs)
-        prescribed_mole_fraction_coefficients = np.array(prescribed_mole_fraction_coefficients).reshape(-1, num_components)
-        prescribed_mole_fraction_rhs = np.array(prescribed_mole_fraction_rhs)
-        prescribed_system_amount = conditions.get('N', 1.0)
-        fixed_chemical_potential_indices = np.array([nonvacant_elements.index(str(key)[3:]) for key in conditions.keys() if str(key).startswith('MU_')], dtype=np.int32)
+        rows = condition_rows(conditions, phase_record, chemical_potentials)
+        fixed_chemical_potential_indices = np.sort(rows.fixed_chempot_indices)
         free_chemical_potential_indices = np.array(sorted(set(range(num_components)) - set(fixed_chemical_potential_indices)), dtype=np.int32)
-        for fixed_chempot_index in fixed_chemical_potential_indices:
-            el = nonvacant_elements[fixed_chempot_index]
-            chemical_potentials[fixed_chempot_index] = conditions.get(ChemicalPotential(el))
         condition_names = {str(key) for key in conditions}
         fixed_statevar_indices = [statevar_idx for statevar_idx, statevar in enumerate(state_variables)
                                   if str(statevar) in condition_names]
         free_statevar_indices = np.array(sorted(set(range(num_statevars)) - set(fixed_statevar_indices)), dtype=np.int32)
         fixed_statevar_indices = np.array(fixed_statevar_indices, dtype=np.int32)
         fixed_stable_compset_indices = np.array([i for i, compset in enumerate(compsets) if compset.fixed], dtype=np.int32)
-        spec = SystemSpecification(num_statevars, num_components, prescribed_system_amount,
-                                   chemical_potentials, prescribed_mole_fraction_coefficients,
-                                   prescribed_mole_fraction_rhs,
+        spec = SystemSpecification(num_statevars, num_components, rows.amount_coefficients, rows.amount_rhs,
+                                   chemical_potentials, rows.fraction_coefficients, rows.fraction_rhs,
                                    free_chemical_potential_indices, free_statevar_indices,
                                    fixed_chemical_potential_indices, fixed_statevar_indices,
-                                   fixed_stable_compset_indices,
+                                   fixed_stable_compset_indices, rows.chempot_coefficients, rows.chempot_rhs,
                                    debugging_output=self.options.get("debugging_output", False)
                                    )
         return spec
