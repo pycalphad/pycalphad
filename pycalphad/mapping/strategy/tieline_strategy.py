@@ -386,7 +386,7 @@ class TielineStrategy(MapStrategy):
                     # which CS to fix when finding an exit
                     free_point = map_utils._generate_point_with_free_cs(new_point)
 
-                    cs_result = zeq._find_global_min_cs(free_point, system_info=self.system_info, pdens=self.GLOBAL_MIN_PDENS, tol=self.GLOBAL_MIN_TOL, num_candidates=self.GLOBAL_MIN_NUM_CANDIDATES)
+                    cs_result = zeq._find_global_min_cs(free_point, system_info=self.system_info, pdens=self.GLOBAL_MIN_PDENS, tol=self.GLOBAL_MIN_TOL)
                     if cs_result is None:
                         new_node = self._create_node_from_point(free_point, None, None, None)
                         self.node_queue.add_node(new_node)
@@ -601,7 +601,7 @@ class TielineStrategy(MapStrategy):
         If it is, the zpf line is ended and the node is not added
         """
         _log.info("Checking if new node is metastable")
-        cs_result = zeq._find_global_min_cs(new_node, system_info=self.system_info, pdens=self.GLOBAL_MIN_PDENS, tol=self.GLOBAL_MIN_TOL, num_candidates=self.GLOBAL_MIN_NUM_CANDIDATES)
+        cs_result = zeq._find_global_min_cs(new_node, system_info=self.system_info, pdens=self.GLOBAL_MIN_PDENS, tol=self.GLOBAL_MIN_TOL)
         if cs_result is not None:
             if not zeq._detect_degenerate_phase(new_node, cs_result[0]):
                 cs_result = None

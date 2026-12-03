@@ -126,12 +126,11 @@ def simple_check_global_min(step_results: tuple[Point, list[CompositionSet]], **
     if step_results is None:
         return False
 
-    pdens = kwargs.get("pdens", 500)
+    pdens = kwargs.get("pdens", None)
     tol = kwargs.get("tol", 1e-4)
     system_info = kwargs.get("system_info", None)
-    num_candidates = kwargs.get("global_num_candidates", 1)
     new_point, orig_cs = step_results
-    global_test_point = zeq.find_global_min_point(new_point, system_info, pdens, tol, num_candidates)
+    global_test_point = zeq.find_global_min_point(new_point, system_info, pdens, tol)
 
     if global_test_point is not None:
         _log.info(f"Point is not global minimum. Current CS: {new_point.stable_phases}, new CS: {global_test_point.stable_phases}")
@@ -467,16 +466,15 @@ def check_global_min(zpf_line: ZPFLine, step_results: tuple[Point, list[Composit
 
     axis_vars, axis_delta, axis_lims = axis_data["axis_vars"], axis_data["axis_delta"], axis_data["axis_lims"]
     global_check_interval = kwargs.get("global_check_interval", 1)
-    pdens = kwargs.get("pdens", 500)
+    pdens = kwargs.get("pdens", None)
     tol = kwargs.get("tol", 1e-4)
-    num_candidates = kwargs.get("global_num_candidates", 1)
     system_info = kwargs.get("system_info", None)
     do_not_create_node = kwargs.get("do_not_create_node", False)    #For testing/debugging purposes
 
     new_point, orig_cs = step_results
     new_point_vars = {av: new_point.get_property(av) for av in axis_vars}
     if len(zpf_line.points) % global_check_interval == 0:
-        global_test_point = zeq.find_global_min_point(new_point, system_info, pdens, tol, num_candidates)
+        global_test_point = zeq.find_global_min_point(new_point, system_info, pdens, tol)
         if global_test_point is not None:
             _log.info(f"Global min detected. {new_point.stable_phases} -> {global_test_point.stable_phases}")
             # By default, assumed the zpf failed. When we successfully find a new node, then we change this
