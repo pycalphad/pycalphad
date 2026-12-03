@@ -1584,6 +1584,20 @@ def test_eq_ionic_liquid_with_few_cations_converges(load_database):
 
 
 @pytest.mark.solver
+@pytest.mark.filterwarnings("ignore:Type definitions using IF/THEN logic is not supported:UserWarning")
+@select_database("Al-Fe-O_Lindwall2015.tdb")
+def test_eq_oxide_melt_flat_cation_sublattice_converges(load_database):
+    "Al2O3-Fe2O3 melt: steps along its nearly empty cation sublattice that gain no energy do not block convergence."
+    dbf = load_database()
+    # Whether such a step shows up is a matter of rounding: millikelvins apart, about half of these did not converge
+    conds = {v.T: 2550 + 1e-3 * np.arange(-3, 4), v.P: 101325, v.N: 1, v.X("AL"): 0.22, v.X("O"): 0.6}
+    eq = equilibrium(dbf, ["AL", "FE", "O", "VA"], ["IONIC_LIQ"], conds)
+    assert_allclose(eq.GM.values.squeeze()[3], -381889.0016, atol=1e-3)
+    assert_allclose(np.diff(eq.GM.values.squeeze()), -0.08128, atol=1e-5)
+    assert_allclose(eq.NP.values.squeeze()[:, 0], 1, atol=1e-10)
+
+
+@pytest.mark.solver
 @select_database("cumg.tdb")
 def test_eq_stoichiometric_phase_at_a_composition_given_to_ten_digits(load_database):
     "CuMg2 at X(CU) = 0.3333333333 is CuMg2 alone, not with 1e-10 of the neighbour that the rounding points to."

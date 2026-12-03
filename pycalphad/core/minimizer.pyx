@@ -688,6 +688,7 @@ cdef class SystemSpecification:
                     converged = True
                     take_last_step(self, state, eq_soln)
                     release_unneeded_amounts(self, state)
+                    scale_to_system_amount(self, state)
                     break
             elif not (replace_unreachable_phase(self, state) or remove_depleted_phase(self, state, eq_soln)):
                 compute_step(self, state, eq_soln)
@@ -720,6 +721,7 @@ cdef class CompsetState:
     cdef double[::1] delta_y
     cdef int[::1] held
     cdef double[::1] gradient
+    cdef double[::1] gradient_scale
     cdef double[::1] limit_step
     cdef double[:, ::1] free_phase_matrix
     cdef double moles_normalization
@@ -762,6 +764,7 @@ cdef class CompsetState:
         self.delta_y = np.zeros(num_dof)
         self.held = np.zeros(num_dof, dtype=np.int32)
         self.gradient = np.zeros(num_dof)
+        self.gradient_scale = np.zeros(num_dof)
         self.limit_step = np.zeros(num_dof + num_cons)
         self.free_phase_matrix = np.zeros((num_dof + num_cons, num_dof + num_cons))
         self.cons_jac_tmp = np.zeros((num_internal_cons, num_statevars + num_dof))
@@ -869,11 +872,13 @@ cdef class CompsetState:
         self.evaluate_constraints(compset, x)
 
         compute_phase_matrix(self.phase_matrix, self.hess, self.cons_jac_tmp, self.phase_local_jac_tmp, self.mass_hess_tmp, compset, num_statevars, chemical_potentials, x)
-        # The gradient of G - mu.N in the site fractions (in c_G, which is filled below)
+        # The gradient of G - mu.N in the site fractions (in c_G, which is filled below), and the size of its terms
         for i in range(num_phase_dof):
             self.c_G[i] = self.grad[num_statevars + i]
+            self.gradient_scale[i] = fabs(self.grad[num_statevars + i])
             for comp_idx in range(num_components):
                 self.c_G[i] -= chemical_potentials[comp_idx] * self.mass_jac[comp_idx, num_statevars + i]
+                self.gradient_scale[i] += fabs(chemical_potentials[comp_idx] * self.mass_jac[comp_idx, num_statevars + i])
         # The constituents of an absent component (Conditions.without_absent_components) are no part of the phase:
         # they have no say in the steps of the others
         for i in range(num_phase_dof):
@@ -1412,7 +1417,7 @@ cpdef double[::1] solve_state(SystemSpecification spec, SystemState state):
         csst = state.cs_states[cs_idx]
         csst.newton_step(state.chemical_potentials, state.delta_statevars)
         state.largest_internal_step = fmax(state.largest_internal_step, largest_relative_step(
-            state.dof[cs_idx, spec.num_statevars:compset.dof.shape[0]], csst.delta_y))
+            csst, state.dof[cs_idx, spec.num_statevars:compset.dof.shape[0]]))
 
     if spec.debugging_output:
         for i in range(state.free_stable_compset_indices.shape[0]):
@@ -1605,7 +1610,7 @@ cdef double refine_site_fractions(CompsetState csst, CompositionSet compset, dou
                 gradient -= chemical_potentials[comp_idx] * csst.mass_jac[comp_idx, num_statevars + k]
             slope += gradient * csst.delta_y[k]
         descended = False
-        if largest_relative_step(y, csst.delta_y) > SITE_FRACTION_RTOL:
+        if largest_relative_step(csst, y) > SITE_FRACTION_RTOL:
             # Near the minimum the energy cannot resolve the decrease of a step: steps within its resolution pass
             step_size = 1
             while step_size > 1e-10 and not descended:
@@ -1660,15 +1665,29 @@ cpdef double refine(CompositionSet compset, double[::1] chemical_potentials, Com
 
 
 @cython.boundscheck(False)
-cdef double largest_relative_step(double[::1] y, double[::1] delta_y) noexcept nogil:
+cdef double largest_relative_step(CompsetState csst, double[::1] y) noexcept nogil:
     """
-    Largest step of a site fraction relative to its value. Steps count down to the resolution of the constraints
-    (MIN_SITE_FRACTION), so the noise of a dilute constituent that balances charge or mass does not.
+    Largest step of a site fraction (csst.delta_y) relative to its value. Steps count down to the resolution of the
+    constraints (MIN_SITE_FRACTION), so the noise of a dilute constituent that balances charge or mass does not.
+
+    A step within the rounding error of its own computation is not a step either. The step is the inverse phase
+    matrix times the gradient of G - mu.N, which is what is left of terms that cancel (Eq. 43 of Sundman 2015: what
+    the energy asks for against what the chemical potentials ask for). Along a nearly flat direction the inverse is
+    large, and so is its product with the rounding error of those terms: the cations of an ionic liquid whose cation
+    sublattice has almost no sites move by 1e-6 of their site fractions at every iteration, for no force at all.
     """
-    cdef int k
+    cdef int num_dof = y.shape[0]
+    cdef int j, k
     cdef double largest = 0
-    for k in range(y.shape[0]):
-        largest = fmax(largest, fabs(delta_y[k]) / (y[k] + MIN_SITE_FRACTION_LIMIT / SITE_FRACTION_RTOL))
+    cdef double step, rounding_error
+    for k in range(num_dof):
+        step = fabs(csst.delta_y[k]) / (y[k] + MIN_SITE_FRACTION_LIMIT / SITE_FRACTION_RTOL)
+        if step > largest:
+            rounding_error = 0
+            for j in range(num_dof):
+                rounding_error += fabs(csst.full_e_matrix[k, j]) * csst.gradient_scale[j]
+            if fabs(csst.delta_y[k]) > 100 * DBL_EPSILON * rounding_error:
+                largest = step
     return largest
 
 
@@ -1785,7 +1804,7 @@ cdef void take_last_step(SystemSpecification spec, SystemState state, double[::1
         idx = state.stable_compset_indices[i]
         compset = state.compsets[idx]
         csst = state.cs_states[idx]
-        largest = fmax(largest, largest_relative_step(state.dof[idx, num_statevars:compset.dof.shape[0]], csst.delta_y))
+        largest = fmax(largest, largest_relative_step(csst, state.dof[idx, num_statevars:compset.dof.shape[0]]))
     if state.step_size < 1 or not largest < SMALL_STEP:
         state.chemical_potentials[:] = chemical_potentials
         return
@@ -1959,6 +1978,38 @@ cdef void release_unneeded_amounts(SystemSpecification spec, SystemState state):
             compset.NP = state.phase_amt[idx] * moles
     free(matrix)
     free(amounts)
+
+
+@cython.boundscheck(False)
+cdef void scale_to_system_amount(SystemSpecification spec, SystemState state):
+    """
+    Scale the amounts of the free composition sets so that the system has its prescribed amount to rounding error.
+    Amounts are judged to half the digits (amounts_met) and the Newton step that gives the rest is not always taken
+    (take_last_step). The amount of the system is only a scale: nothing else changes with it.
+    """
+    cdef int i, idx, comp_idx
+    cdef double moles, factor
+    cdef double free_amount = 0
+    cdef CompositionSet compset
+    cdef CompsetState csst
+    for i in range(state.free_stable_compset_indices.shape[0]):
+        idx = state.free_stable_compset_indices[i]
+        csst = state.cs_states[idx]
+        for comp_idx in range(spec.num_components):
+            free_amount += state.phase_amt[idx] * csst.masses[comp_idx]
+    if not free_amount > 0:
+        return
+    factor = (spec.prescribed_system_amount - (state.system_amount - free_amount)) / free_amount
+    for i in range(state.free_stable_compset_indices.shape[0]):
+        idx = state.free_stable_compset_indices[i]
+        compset = state.compsets[idx]
+        csst = state.cs_states[idx]
+        state.phase_amt[idx] *= factor
+        moles = 0
+        for comp_idx in range(spec.num_components):
+            moles += csst.masses[comp_idx]
+        compset.NP = state.phase_amt[idx] * moles
+    state.sum_amounts()
 
 
 cdef int ratio_test(SystemSpecification spec, SystemState state, list stable, int entering_cs_idx):
