@@ -74,48 +74,26 @@ cdef int lstsq(double *A, int M, int N, double* x, double rcond, bint equilibrat
     return rank
 
 @cython.boundscheck(False)
-@cython.cdivision(True)
-cdef bint solve_small(double* A, int N, double* x, double rcond) noexcept nogil:
+cdef bint solve_positive_definite(double* A, int N, double* x, double* factor, double rcond) noexcept nogil:
     """
-    Solve A x = b in place of b (x) for up to four unknowns, by Gaussian elimination with partial pivoting (A in
-    Fortran order). Where a pivot is within rcond of zero it returns False and leaves A and b as they were, for a
-    solve that drops such directions (lstsq).
+    Solve A x = b in place of b (x) for a symmetric positive definite A, by its Cholesky factor (written to `factor`).
+    Where a pivot is within rcond of zero it returns False and leaves A and b as they were, for a solve that drops
+    such directions (lstsq).
     """
-    cdef double[16] a
-    cdef double[4] b
-    cdef int i, j, k, pivot
-    cdef double factor, swap
+    cdef int i, k
+    cdef int info = 0
+    cdef int NRHS = 1
     cdef double largest = 0
     for i in range(N * N):
-        a[i] = A[i]
+        factor[i] = A[i]
         largest = fmax(largest, fabs(A[i]))
-    for i in range(N):
-        b[i] = x[i]
-    for k in range(N):
-        pivot = k
-        for i in range(k + 1, N):
-            if fabs(a[i + k*N]) > fabs(a[pivot + k*N]):
-                pivot = i
-        if not fabs(a[pivot + k*N]) > rcond * largest:
-            return False
-        for j in range(N):
-            swap = a[k + j*N]
-            a[k + j*N] = a[pivot + j*N]
-            a[pivot + j*N] = swap
-        swap = b[k]
-        b[k] = b[pivot]
-        b[pivot] = swap
-        for i in range(k + 1, N):
-            factor = a[i + k*N] / a[k + k*N]
-            for j in range(k, N):
-                a[i + j*N] -= factor * a[k + j*N]
-            b[i] -= factor * b[k]
-    for k in range(N - 1, -1, -1):
-        for j in range(k + 1, N):
-            b[k] -= a[k + j*N] * b[j]
-        b[k] /= a[k + k*N]
-    for i in range(N):
-        x[i] = b[i]
+    cython_lapack.dpotrf(b'U', &N, factor, &N, &info)
+    for k in range(N if info == 0 else 0):
+        if not factor[k + k*N] * factor[k + k*N] > rcond * largest:
+            info = 1
+    if info != 0:
+        return False
+    cython_lapack.dpotrs(b'U', &N, &NRHS, factor, &N, x, &N, &info)
     return True
 
 cpdef void lstsq_check_infeasible(double[:,::] A, double[::] b, double[::] out_x):
@@ -735,6 +713,7 @@ cdef class CompsetState:
     cdef double[::1] negative_curvature_step
     cdef bint has_negative_curvature
     cdef double[::1, :] restoring_matrix
+    cdef double[::1, :] restoring_factor
     cdef double[:, ::1] constraint_basis
     cdef double[::1] restoring_multipliers
 
@@ -775,6 +754,7 @@ cdef class CompsetState:
         self.negative_curvature_step = np.zeros(num_dof)
         self.has_negative_curvature = False
         self.restoring_matrix = np.zeros((num_cons, num_cons), order='F')
+        self.restoring_factor = np.zeros((num_cons, num_cons), order='F')
         self.constraint_basis = np.zeros((num_cons, num_dof))
         self.restoring_multipliers = np.zeros(num_cons)
 
@@ -920,7 +900,7 @@ cdef class CompsetState:
                         self.c_G[i] = x[num_statevars + i] * log(MIN_SITE_FRACTION_LIMIT / x[num_statevars + i])
                         self.c_statevars[i, :] = 0
                         self.c_component[:, i] = 0
-        # A site fraction at its lower limit stays there if it is held (hold_at_lower_limit) or if its step with the
+        # A site fraction at its lower limit stays there if it is held (invert_with_lower_limits) or if its step with the
         # others would lower it: its step is only its response to a change of the chemical potentials.
         for i in range(num_phase_dof):
             if x[num_statevars + i] <= AT_LOWER_LIMIT:
@@ -1531,7 +1511,8 @@ cdef bint step_site_fractions(CompositionSet compset, CompsetState csst, double[
                 csst.restoring_matrix[i, j] = 0
                 for k in range(num_dof):
                     csst.restoring_matrix[i, j] += csst.phase_matrix[num_dof + i, k] * y[k] * csst.phase_matrix[num_dof + j, k]
-        if num_cons > 4 or not solve_small(&csst.restoring_matrix[0, 0], num_cons, &csst.restoring_multipliers[0], num_cons * DBL_EPSILON):
+        if not solve_positive_definite(&csst.restoring_matrix[0, 0], num_cons, &csst.restoring_multipliers[0],
+                                       &csst.restoring_factor[0, 0], num_cons * DBL_EPSILON):
             lstsq(&csst.restoring_matrix[0, 0], num_cons, num_cons, &csst.restoring_multipliers[0], num_cons * DBL_EPSILON)
         for k in range(num_dof):
             correction = 0
