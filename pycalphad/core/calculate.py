@@ -248,6 +248,9 @@ def _compute_phase_values(components, statevar_dict, str_phase_local_conditions,
     --------
     None yet.
     """
+    if len(statevar_dict) != phase_record.num_statevars:
+        raise ValueError(f'The functions of {phase_record.phase_name} take the state variables '
+                         f'{phase_record.state_variables}, got {list(statevar_dict)}')
     plc_shape = tuple(len(x) for x in str_phase_local_conditions.values())
     if points.size == 0:
         # np.atleast_2d makes a (1, N) array even if its size is zero: no points

@@ -59,6 +59,10 @@ cdef public class CompositionSet(object)[type CompositionSetType, object Composi
     @cython.wraparound(False)
     cpdef void update(self, const double[::1] site_fracs, double phase_amt, double[::1] state_variables):
         cdef int comp_idx
+        if state_variables.shape[0] + site_fracs.shape[0] != self.dof.shape[0]:
+            raise ValueError(f'{self.phase_record.phase_name} has {self.phase_record.num_statevars} state variables '
+                             f'{self.phase_record.state_variables} and {self.phase_record.phase_dof} site fractions, '
+                             f'got {state_variables.shape[0]} and {site_fracs.shape[0]}')
         for comp_idx in range(state_variables.shape[0]):
             self.dof[comp_idx] = state_variables[comp_idx]
         for comp_idx in range(site_fracs.shape[0]):
