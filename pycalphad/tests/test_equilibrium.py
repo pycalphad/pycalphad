@@ -1634,3 +1634,13 @@ def test_eq_steps_that_make_up_for_held_constituents_are_not_steps(load_database
     eq = equilibrium(dbf, ["TI", "V", "O", "VA"], ["HALITE_B1"], conds)
     assert_allclose(eq.GM.values.squeeze(), -31987.872, atol=1e-3)
     assert_allclose(np.sort(eq.NP.values.squeeze()[:2]), [0.0529156, 0.9470844], atol=1e-6)
+
+
+@pytest.mark.solver
+@select_database("2026-Dixon-Na-K-Cl-I.dat")
+def test_eq_constituents_at_the_lower_limit_that_should_rise(load_database):
+    "Molten NaCl with 5e-7 of K and I: their quadruplets come off the lower limit next to others that go below it."
+    dbf = load_database()
+    conds = {v.N: 1, v.P: 101325, v.T: 1800, v.X("I"): 5e-7, v.X("K"): 5e-7, v.X("NA"): 0.4999995}
+    eq = equilibrium(dbf, ["CL", "I", "K", "NA"], ["MSCL"], conds)
+    assert_allclose(eq.GM.values.squeeze(), -329155.6322, atol=1e-3)

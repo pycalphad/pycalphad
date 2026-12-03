@@ -10,6 +10,9 @@ from libc.math cimport isnan, sqrt, fabs, fmax, fmin, exp, log, frexp, ldexp, IN
 from libc.float cimport DBL_EPSILON
 
 cdef double MIN_SITE_FRACTION_LIMIT = MIN_SITE_FRACTION
+# A site fraction counts as at its lower limit while it has less left to give than the limit itself, which is the
+# resolution of the constraints: the response of a held constituent to the chemical potentials moves it within that
+cdef double AT_LOWER_LIMIT = 2 * MIN_SITE_FRACTION
 cdef double ABSENT_POTENTIAL_VALUE = ABSENT_POTENTIAL
 cdef double POTENTIAL_SCALE = 8192  # J/mol
 # Site fractions have converged when no Newton step is larger than this, relative to the site fraction
@@ -713,7 +716,10 @@ cdef class CompsetState:
     cdef double[:, ::1] c_statevars
     cdef double[:, ::1] c_component
     cdef double[::1] delta_y
-    cdef double[::1] unmet_steps
+    cdef int[::1] held
+    cdef double[::1] gradient
+    cdef double[::1] limit_step
+    cdef double[:, ::1] free_phase_matrix
     cdef double moles_normalization
     cdef double[::1] constraints
     cdef double[::1] moles_normalization_grad
@@ -752,7 +758,10 @@ cdef class CompsetState:
         self.moles_normalization_grad = np.zeros(num_statevars + num_dof)
         self.ipiv = np.empty(num_dof + num_cons, dtype=np.int32)
         self.delta_y = np.zeros(num_dof)
-        self.unmet_steps = np.zeros(num_dof)
+        self.held = np.zeros(num_dof, dtype=np.int32)
+        self.gradient = np.zeros(num_dof)
+        self.limit_step = np.zeros(num_dof + num_cons)
+        self.free_phase_matrix = np.zeros((num_dof + num_cons, num_dof + num_cons))
         self.cons_jac_tmp = np.zeros((num_internal_cons, num_statevars + num_dof))
         self.phase_local_jac_tmp = np.zeros((compset.num_phase_local_conditions, num_statevars + num_dof))
         self.mass_hess_tmp = np.zeros((0 if compset.phase_record.linear_moles else num_components,
@@ -842,11 +851,6 @@ cdef class CompsetState:
         cdef int comp_idx, i, j, statevar_idx
         cdef int num_constituents = num_phase_dof  # in the phase matrix
         cdef int num_constraints = self.phase_matrix.shape[0] - num_phase_dof
-        cdef int num_held = 0
-        cdef bint all_hold = True
-        cdef int* held
-        cdef double* forces
-        cdef double* responses
         cdef double step
         self.energy = 0
         self.mass_jac[:,:] = 0
@@ -879,11 +883,7 @@ cdef class CompsetState:
                     self.c_G[i] = 0
                     num_constituents -= 1
                     break
-        if num_constituents < num_phase_dof:
-            num_constraints = self.drop_dependent_constraints(num_phase_dof)
-        self.has_negative_curvature = invert_phase_matrix(self.full_e_matrix, self.phase_matrix, x[num_statevars:], &self.ipiv[0],
-                                                          curvature_correction, self.negative_curvature_step, self.c_G,
-                                                          num_constituents <= num_constraints)
+        self.invert_with_lower_limits(x[num_statevars:], num_constituents, curvature_correction)
 
         self.c_G[:] = 0
         self.c_statevars[:,:] = 0
@@ -913,49 +913,95 @@ cdef class CompsetState:
                         self.c_G[i] = x[num_statevars + i] * log(MIN_SITE_FRACTION_LIMIT / x[num_statevars + i])
                         self.c_statevars[i, :] = 0
                         self.c_component[:, i] = 0
-        # A site fraction at its lower limit that these chemical potentials would lower stays there: its step is
-        # only its response to their change, or the mass balance would count on a decrease that cannot happen.
-        #
-        # The steps of the other constituents still count on that decrease (the charge that it would have given up).
-        # Where the constraints take that back when the step is taken, a part of their steps never happens: their
-        # answer to the forces that the limit holds the constituents with (unmet_steps, for largest_relative_step).
-        # The forces cancel the steps of all held constituents together, since they answer to each other's. One that
-        # the constraints fix has no response of its own and no force.
-        self.unmet_steps[:] = 0
-        held = <int*>malloc(num_phase_dof * sizeof(int))
-        forces = <double*>malloc((num_phase_dof + num_phase_dof * num_phase_dof) * sizeof(double))
+        # A site fraction at its lower limit stays there if it is held (hold_at_lower_limit) or if its step with the
+        # others would lower it: its step is only its response to a change of the chemical potentials.
         for i in range(num_phase_dof):
-            if x[num_statevars + i] <= MIN_SITE_FRACTION_LIMIT * (1 + SITE_FRACTION_RTOL):
+            if x[num_statevars + i] <= AT_LOWER_LIMIT:
                 step = self.c_G[i]
                 for comp_idx in range(num_components):
                     step += self.c_component[comp_idx, i] * chemical_potentials[comp_idx]
                 for j in range(self.constraints.shape[0]):
                     step -= self.full_e_matrix[num_phase_dof + j, i] * self.constraints[j]
-                if step < 0:
+                if self.held[i] or step < 0:
                     self.c_G[i] -= step
-                    if self.full_e_matrix[i, i] * self.phase_matrix[i, i] > sqrt(DBL_EPSILON):
-                        held[num_held] = i
-                        # Scaled like the phase matrix: the response of a constituent goes with its site fraction
-                        forces[num_held] = step / sqrt(x[num_statevars + i])
-                        num_held += 1
-        if num_held > 0:
-            responses = forces + num_phase_dof
-            for i in range(num_held):
-                for j in range(num_held):
-                    responses[i + j * num_held] = self.full_e_matrix[held[i], held[j]] / sqrt(
-                        x[num_statevars + held[i]] * x[num_statevars + held[j]])
-            if num_held > 4 or not solve_small(responses, num_held, forces, num_held * DBL_EPSILON):
-                lstsq(responses, num_held, num_held, forces, num_held * DBL_EPSILON)
-            for i in range(num_held):
-                # A force that pushes down holds nothing: that constituent would rise with the others held
-                all_hold = all_hold and forces[i] <= 0
-            for i in range(num_held if all_hold else 0):
-                for j in range(num_phase_dof):
-                    # Not of a constituent at the limit: that the potentials would lower it does not move it
-                    if x[num_statevars + j] > MIN_SITE_FRACTION_LIMIT * (1 + SITE_FRACTION_RTOL):
-                        self.unmet_steps[j] += self.full_e_matrix[j, held[i]] * forces[i] / sqrt(x[num_statevars + held[i]])
-        free(held)
-        free(forces)
+
+    @cython.boundscheck(False)
+    cdef void invert_with_lower_limits(self, double[::1] y, int num_constituents, bint curvature_correction) noexcept nogil:
+        """
+        Invert the phase matrix (invert_phase_matrix) with the constituents taken out of it that are held at their
+        lower limit (`held`). c_G has the gradient of G - mu.N in the site fractions.
+
+        A constituent at the limit is held where the step of the others with it (at these chemical potentials) would
+        take it below: the others must not count on a decrease that cannot happen, like the charge that it would
+        give up. It keeps its own curvature, by which a change of the chemical potentials still moves it. A held
+        constituent comes back where its gradient, with the curvature and the multipliers of the step of the others,
+        is negative: next to constituents that would go far below the limit, one that should rise can have a step
+        that lowers it. Both are judged again after every change, up to once for every constituent at the limit.
+        """
+        cdef int num_dof = self.delta_y.shape[0]
+        cdef int size = self.phase_matrix.shape[0]
+        cdef int num_constraints = size - num_dof
+        cdef int i, j, k, attempt
+        cdef int num_held = 0
+        cdef int num_at_limit = 0
+        cdef double step, own_gradient
+        cdef bint changed
+        for k in range(num_dof):
+            self.held[k] = False
+            self.gradient[k] = self.c_G[k]
+            num_at_limit += y[k] <= AT_LOWER_LIMIT
+        if num_at_limit > 0:
+            self.free_phase_matrix[:, :] = self.phase_matrix
+        for attempt in range(2 * num_at_limit + 1):
+            if num_constituents < num_dof or num_held > 0:
+                num_constraints = self.drop_dependent_constraints(num_dof)
+            self.has_negative_curvature = invert_phase_matrix(
+                self.full_e_matrix, self.phase_matrix, y, &self.ipiv[0], curvature_correction, self.negative_curvature_step,
+                self.c_G, num_constituents - num_held <= num_constraints)
+            if num_at_limit == 0:
+                break
+            # The step at these chemical potentials, and the multipliers of the constraints with it
+            for i in range(size):
+                self.limit_step[i] = 0
+                for j in range(num_dof):
+                    self.limit_step[i] -= self.full_e_matrix[i, j] * self.c_G[j]
+                for j in range(size - num_dof):
+                    self.limit_step[i] -= self.full_e_matrix[i, num_dof + j] * self.constraints[j]
+            changed = False
+            for k in range(num_dof):
+                if y[k] <= AT_LOWER_LIMIT and not self.held[k] and self.free_phase_matrix[k, k] > 0 and self.limit_step[k] < 0:
+                    self.held[k] = 1
+                    changed = True
+            if not changed:
+                for k in range(num_dof):
+                    if self.held[k] == 1:
+                        own_gradient = self.gradient[k]
+                        for j in range(num_dof):
+                            if not self.held[j]:
+                                own_gradient += self.free_phase_matrix[k, j] * self.limit_step[j]
+                        for j in range(size - num_dof):
+                            own_gradient += self.free_phase_matrix[num_dof + j, k] * self.limit_step[num_dof + j]
+                        if own_gradient < 0:
+                            # Back in, and not held again in this evaluation
+                            self.held[k] = 2
+                            changed = True
+            if not changed:
+                break
+            self.phase_matrix[:, :] = self.free_phase_matrix
+            num_held = 0
+            for k in range(num_dof):
+                self.c_G[k] = self.gradient[k]
+                if self.held[k] == 1:
+                    self.phase_matrix[k, :] = 0
+                    self.phase_matrix[:, k] = 0
+                    self.phase_matrix[k, k] = self.free_phase_matrix[k, k]
+                    self.c_G[k] = 0
+                    num_held += 1
+        for k in range(num_dof):
+            if self.held[k] == 1:
+                self.full_e_matrix[k, k] = 1 / self.phase_matrix[k, k]
+            else:
+                self.held[k] = False
 
     @cython.boundscheck(False)
     cdef void newton_step(self, double[::1] chemical_potentials, double[::1] delta_statevars):
@@ -1304,7 +1350,7 @@ cpdef double[::1] solve_state(SystemSpecification spec, SystemState state):
         csst = state.cs_states[cs_idx]
         csst.newton_step(state.chemical_potentials, state.delta_statevars)
         state.largest_internal_step = fmax(state.largest_internal_step, largest_relative_step(
-            state.dof[cs_idx, spec.num_statevars:compset.dof.shape[0]], csst.delta_y, csst.unmet_steps))
+            state.dof[cs_idx, spec.num_statevars:compset.dof.shape[0]], csst.delta_y))
 
     if spec.debugging_output:
         for i in range(state.free_stable_compset_indices.shape[0]):
@@ -1487,7 +1533,7 @@ cdef double refine_site_fractions(CompsetState csst, CompositionSet compset, dou
                 gradient -= chemical_potentials[comp_idx] * csst.mass_jac[comp_idx, num_statevars + k]
             slope += gradient * csst.delta_y[k]
         descended = False
-        if largest_relative_step(y, csst.delta_y, csst.unmet_steps) > SITE_FRACTION_RTOL:
+        if largest_relative_step(y, csst.delta_y) > SITE_FRACTION_RTOL:
             # Near the minimum the energy cannot resolve the decrease of a step: steps within its resolution pass
             step_size = 1
             while step_size > 1e-10 and not descended:
@@ -1542,22 +1588,16 @@ cpdef double refine(CompositionSet compset, double[::1] chemical_potentials, Com
 
 
 @cython.boundscheck(False)
-cdef double largest_relative_step(double[::1] y, double[::1] delta_y, double[::1] unmet_steps) noexcept nogil:
+cdef double largest_relative_step(double[::1] y, double[::1] delta_y) noexcept nogil:
     """
     Largest step of a site fraction relative to its value. Steps count down to the resolution of the constraints
-    (MIN_SITE_FRACTION), so the noise of a dilute constituent that balances charge or mass does not. Nor does the
-    steps that only make up for constituents held at the lower limit (CompsetState.unmet_steps): the smaller of the
-    largest step with and without that part, since a constraint may take it back or let it happen.
+    (MIN_SITE_FRACTION), so the noise of a dilute constituent that balances charge or mass does not.
     """
     cdef int k
     cdef double largest = 0
-    cdef double largest_met = 0
-    cdef double resolution
     for k in range(y.shape[0]):
-        resolution = y[k] + MIN_SITE_FRACTION_LIMIT / SITE_FRACTION_RTOL
-        largest = fmax(largest, fabs(delta_y[k]) / resolution)
-        largest_met = fmax(largest_met, fabs(delta_y[k] - unmet_steps[k]) / resolution)
-    return fmin(largest, largest_met)
+        largest = fmax(largest, fabs(delta_y[k]) / (y[k] + MIN_SITE_FRACTION_LIMIT / SITE_FRACTION_RTOL))
+    return largest
 
 
 @cython.boundscheck(False)
@@ -1672,8 +1712,7 @@ cdef void take_last_step(SystemSpecification spec, SystemState state, double[::1
         idx = state.stable_compset_indices[i]
         compset = state.compsets[idx]
         csst = state.cs_states[idx]
-        largest = fmax(largest, largest_relative_step(state.dof[idx, num_statevars:compset.dof.shape[0]], csst.delta_y,
-                                                      csst.unmet_steps))
+        largest = fmax(largest, largest_relative_step(state.dof[idx, num_statevars:compset.dof.shape[0]], csst.delta_y))
     if state.step_size < 1 or not largest < SMALL_STEP:
         state.chemical_potentials[:] = chemical_potentials
         return
