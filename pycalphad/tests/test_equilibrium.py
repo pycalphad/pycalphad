@@ -1685,3 +1685,23 @@ def test_solver_melting_point_at_a_jump_of_the_energies(load_database):
         compsets[1].fixed = True
         assert Solver().solve(compsets, {v.N: 1, v.P: 101325}).converged
         assert_allclose(compsets[0].dof[2], 600.65, rtol=1e-8)
+
+
+@pytest.mark.solver
+@select_database("Al-Cu-Y.tdb")
+def test_solver_fixed_phase_is_not_on_the_hyperplane_by_what_it_does_not_have(load_database):
+    "Liquid and H_AL3Y with L_AL3Y at zero amount end on the Al-Y edge near 917 K: below it no potential of Cu gives such a state."
+    dbf = load_database()
+    comps = ["AL", "CU", "Y", "VA"]
+    prf = PhaseRecordFactory(dbf, comps, {v.N, v.P, v.T}, instantiate_models(dbf, comps, ["LIQUID", "H_AL3Y", "L_AL3Y"]))
+    for T, converges in ((918.7, True), (905.0, False)):
+        statevars = np.array([1.0, 101325.0, T])
+        compsets = [CompositionSet(prf[name]) for name in ("L_AL3Y", "LIQUID", "H_AL3Y")]
+        compsets[0].update(np.array([0.9999, 1e-4, 1.0]), 0.0, statevars)
+        compsets[0].fixed = True
+        compsets[1].update(np.array([0.968, 1e-3, 0.031]), 0.69, statevars)
+        compsets[2].update(np.array([1.0, 1.0]), 0.31, statevars)
+        result = Solver().solve(compsets, {v.N: 1, v.P: 101325, v.T: T, v.X("Y"): 0.1})
+        assert result.converged == converges
+        if converges:
+            assert_allclose(result.chemical_potentials, [-37091.107, -134122.560, -230377.031], atol=1e-2)

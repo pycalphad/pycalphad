@@ -619,16 +619,37 @@ cdef class SystemSpecification:
         determine a potential or an amount, the step is the rounding error of the solve and never becomes small.
         """
         cdef bint mass_residuals_converged = amounts_met(self, state)
+        cdef bint components_present = True
+        cdef CompsetState csst
+        cdef int idx, cs_idx, i, k
+        cdef double potential
+        # A site fraction at its lower limit stands for none of that constituent. What it adds to the energy of its
+        # composition set against the hyperplane, the limit times the potential of the constituent, must be below
+        # the phase residual: otherwise the set is on the hyperplane by what it does not have (held there by a
+        # potential of -1e13 J/mol times 1e-14). The potentials of the components along a combination that no
+        # constituent has (the charge of a salt) cancel in it.
+        for idx in range(state.stable_compset_indices.shape[0]):
+            cs_idx = state.stable_compset_indices[idx]
+            csst = state.cs_states[cs_idx]
+            for k in range(csst.mass_jac.shape[1] - self.num_statevars):
+                if state.dof[cs_idx, self.num_statevars + k] <= AT_LOWER_LIMIT:
+                    potential = 0
+                    for i in range(self.free_chemical_potential_indices.shape[0]):
+                        potential += state.chemical_potentials[self.free_chemical_potential_indices[i]] * \
+                            csst.mass_jac[self.free_chemical_potential_indices[i], self.num_statevars + k]
+                    components_present = components_present and \
+                        state.dof[cs_idx, self.num_statevars + k] * fabs(potential) < ALLOWED_PHASE_RESIDUAL
         if self.debugging_output:
             print(
                 f"largest internal site fraction step={state.largest_internal_step} (passing={state.largest_internal_step < SITE_FRACTION_RTOL})\n" \
                 f"largest phase residual             ={state.largest_phase_residual} (passing={state.largest_phase_residual < ALLOWED_PHASE_RESIDUAL})\n" \
-                f"mole fractions                     ={np.asarray(state.mole_fractions)} (passing={mass_residuals_converged})"
+                f"mole fractions                     ={np.asarray(state.mole_fractions)} (passing={mass_residuals_converged})\n" \
+                f"constituents at the lower limit add nothing: {components_present}"
                 )
         return (
             (state.largest_internal_step < SITE_FRACTION_RTOL) and
             (state.largest_phase_residual < ALLOWED_PHASE_RESIDUAL) and
-            mass_residuals_converged
+            mass_residuals_converged and components_present
         )
 
     cpdef bint pre_solve_hook(self, SystemState state):
