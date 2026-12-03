@@ -1705,3 +1705,19 @@ def test_solver_fixed_phase_is_not_on_the_hyperplane_by_what_it_does_not_have(lo
         assert result.converged == converges
         if converges:
             assert_allclose(result.chemical_potentials, [-37091.107, -134122.560, -230377.031], atol=1e-2)
+
+
+@select_database("alcrni.tdb")
+def test_eq_orderings_on_equivalent_sublattices_are_one_state(load_database):
+    "Mirror images of the B2 already there do not end the search for other B2: the NiAl with more Ni is found."
+    eq = equilibrium(load_database(), ["AL", "CR", "NI", "VA"], ["B2", "LIQUID"],
+                     {v.T: 1300, v.P: 101325, v.N: 1, v.X("CR"): 0.04, v.X("NI"): 0.32})
+    assert_allclose(eq.GM.values.squeeze(), -105923.6936, atol=1e-3)
+
+
+@select_database("TiN-08And-A.tdb")
+def test_eq_starts_at_the_images_of_a_state_are_not_other_starts(load_database):
+    "Titanium nitride with six equivalent nitrogen sublattices: the starts are not used up near the images of the state already there."
+    eq = equilibrium(load_database(), ["N", "TI", "VA"], ["FCC_7SL"], {v.T: 1087.1, v.P: 1e5, v.N: 1, v.X("TI"): 0.59},
+                     calc_opts={"pdens": 100})
+    assert_allclose(eq.GM.values.squeeze(), -183897.0479, atol=1e-3)

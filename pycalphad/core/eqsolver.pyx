@@ -16,37 +16,76 @@ from pycalphad.variables import ChemicalPotential, MoleFraction
 
 cdef double MIN_COMPOSITION = Conditions.minimum_composition
 cdef double SAME_SITE_FRACTIONS = COMP_DIFFERENCE_TOL
+cdef double SAME_COMPOSITION = COMP_DIFFERENCE_TOL
+cdef double SAME_DRIVING_FORCE = MIN_DRIVING_FORCE
 
 
 @cython.boundscheck(False)
-cdef int best_distinct_point(double[::1] driving_forces, const double[:, ::1] site_fractions, int start, int stop,
-                             int num_dof,
-                             list taken) noexcept:
+cdef int best_distinct_point(double[::1] driving_forces, const double[:, ::1] site_fractions,
+                             const double[:, ::1] compositions, int start, int stop, int num_dof, list taken):
     """
-    Index of the grid point in [start, stop) with the largest driving force that differs from each of the site
-    fraction arrays in `taken` by at least half in some site fraction, or -1. Points that close mostly lead to the
-    same minimum.
+    Index of the grid point in [start, stop) with the largest driving force that is at least half apart in some site
+    fraction from each of the grid points `taken`, or -1. Points that close mostly lead to the same minimum.
+
+    It is added to `taken`, and with it the grid points at its composition with its driving force: its images on
+    other, equivalent sublattices, which lead to the same state.
     """
     cdef double MIN_SITE_FRACTION_DISTANCE = 0.5
-    cdef int idx, k
+    cdef int idx, k, other
     cdef int best = -1
     cdef double distance
-    cdef const double[::1] other
     cdef bint distinct
+    cdef list ties = []
     for idx in range(start, stop):
         if best >= 0 and not (driving_forces[idx] > driving_forces[best]):
+            if driving_forces[best] - driving_forces[idx] < SAME_DRIVING_FORCE:
+                ties.append(idx)
             continue
         distinct = True
         for other in taken:
             distance = 0
             for k in range(num_dof):
-                distance = max(distance, abs(site_fractions[idx, k] - other[k]))
+                distance = max(distance, abs(site_fractions[idx, k] - site_fractions[other, k]))
             if distance < MIN_SITE_FRACTION_DISTANCE:
                 distinct = False
                 break
         if distinct and driving_forces[idx] == driving_forces[idx]:
+            if best >= 0 and driving_forces[idx] - driving_forces[best] < SAME_DRIVING_FORCE:
+                ties.append(best)
+            elif len(ties) > 0:
+                ties = []
             best = idx
+    if best >= 0:
+        taken.append(best)
+        for idx in ties:
+            distance = abs(driving_forces[best] - driving_forces[idx]) / SAME_DRIVING_FORCE
+            for k in range(compositions.shape[1]):
+                distance = max(distance, abs(compositions[best, k] - compositions[idx, k]) / SAME_COMPOSITION)
+            if distance < 1:
+                taken.append(idx)
     return best
+
+
+@cython.boundscheck(False)
+cdef bint same_state(CompositionSet compset, double driving_force, list others, double[::1] chemical_potentials):
+    """
+    Whether one of the other composition sets is the same phase at the same composition with the same driving force
+    at these chemical potentials: the same configuration, or one that is as good, like it on other, equivalent
+    sublattices.
+    """
+    cdef CompositionSet other
+    cdef int k
+    cdef double distance, other_driving_force
+    for other in others:
+        if compset.phase_record is other.phase_record:
+            other_driving_force = -other.energy
+            distance = 0
+            for k in range(compset.X.shape[0]):
+                other_driving_force += chemical_potentials[k] * other.X[k]
+                distance = max(distance, abs(compset.X[k] - other.X[k]))
+            if distance < SAME_COMPOSITION and abs(driving_force - other_driving_force) < SAME_DRIVING_FORCE:
+                return True
+    return False
 
 
 @cython.boundscheck(False)
@@ -89,8 +128,8 @@ def add_candidates(list composition_sets, object phase_records, object grid, obj
 
     A grid point only shows a phase near its minimum where the grid happens to be dense, so the grid points of every
     phase with the largest driving forces are minimized at the chemical potentials (refine), until two of them have
-    led to minima that composition_sets does not have. Any composition set with a driving force left after that proves
-    that composition_sets is not the equilibrium. Returns whether one was found.
+    led to states that composition_sets does not have (same_state). Any composition set with a driving force left
+    after that proves that composition_sets is not the equilibrium. Returns whether one was found.
 
     The driving force of a configuration, mu.x - G, rises by no more than the chemical potentials do. A phase is not
     searched again (`searched`: its largest driving force and the chemical potentials of that search, at the same
@@ -99,12 +138,13 @@ def add_candidates(list composition_sets, object phase_records, object grid, obj
     cdef int NUM_MINIMA = 2
     cdef int MAX_STARTS = 4
     cdef const double[:, ::1] current_grid_Y = grid.Y[*current_idx, ...]
+    cdef const double[:, ::1] current_grid_X = grid.X[*current_idx, ...]
     cdef double[::1] driving_forces = np.dot(grid.X[*current_idx, ...], chemical_potentials) - grid.GM[*current_idx, ...]
     cdef CompositionSet compset
     cdef PhaseRecord phase_record
-    cdef int idx, num_dof
+    cdef int idx, num_dof, num_starts
     cdef double driving_force, largest
-    cdef list starts, minima
+    cdef list taken, minima
     cdef bint added = False
     cdef dict rises = {}
     # Only these matter to a new composition set, and there are many starts
@@ -119,19 +159,22 @@ def add_candidates(list composition_sets, object phase_records, object grid, obj
         phase_indices = grid.attrs['phase_indices'].get(phase_name, slice(0, 0))
         phase_record = phase_records[phase_name]
         num_dof = phase_record.phase_dof
-        starts, minima = [], []
+        taken, minima = [], []
         largest = -INFINITY
-        while len(starts) < MAX_STARTS and len(minima) < NUM_MINIMA:
-            idx = best_distinct_point(driving_forces, current_grid_Y, phase_indices.start, phase_indices.stop, num_dof, starts)
+        for num_starts in range(MAX_STARTS):
+            if len(minima) == NUM_MINIMA:
+                break
+            idx = best_distinct_point(driving_forces, current_grid_Y, current_grid_X, phase_indices.start,
+                                      phase_indices.stop, num_dof, taken)
             if idx < 0:
                 break
-            starts.append(current_grid_Y[idx, :num_dof])
             compset = new_composition_set(phase_record, current_grid_Y[idx, :num_dof], 0.0, state_variables,
                                           phase_local_conditions, work)
             driving_force = refine(compset, chemical_potentials, work[phase_name])
             if driving_force > largest:
                 largest = driving_force
-            if same_configuration(compset, composition_sets) is not None or same_configuration(compset, minima) is not None:
+            if same_state(compset, driving_force, composition_sets, chemical_potentials) or \
+                    same_state(compset, driving_force, minima, chemical_potentials):
                 continue
             minima.append(compset)
             if driving_force > MIN_DRIVING_FORCE:
