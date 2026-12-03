@@ -145,6 +145,17 @@ def test_moles_construction_and_dispatch():
     assert v.Moles('AL') is v.Moles('AL')
 
 
+def test_mass_construction_and_dispatch():
+    "Mass() is the mass of the system (v.B); Mass(species) that of a component."
+    assert v.Mass() is v.B
+    assert isinstance(v.B, v.SystemMassType) and isinstance(v.B, v.Moles)
+    assert str(v.B) == 'B' and not hasattr(v.B, 'species')
+    assert str(v.Mass('AL')) == 'B_AL' and v.Mass('AL').species == v.Component('AL')
+    assert v.Mass('AL') is v.Mass('AL') and v.Mass('AL') != v.Moles('AL')
+    assert v.Mass('AL').implementation_units == 'g'
+    assert copy.deepcopy(v.Mass('AL')) == v.Mass('AL') and copy.copy(v.B) == v.B
+
+
 def test_moles_copy_and_reduce():
     """Moles instances survive copy.copy (cache-bypassing __new__) and pickling-style reduce."""
     n_al = v.Moles('AL')

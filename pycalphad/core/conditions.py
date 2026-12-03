@@ -83,7 +83,8 @@ def condition_rows(conds, phase_records, chemical_potentials):
     elements, or a basis of as many combinations of them (S, with one row of elements per component). The moles of
     the components are inv(S.T) . n, so every condition on them is one on the elements:
     N(c) = k is inv(S.T)[c] . n = k, X(c) = k is (inv(S.T)[c] - k sum(inv(S.T))) . x = 0,
-    W(c) = k is (M(c) inv(S.T)[c] - k M) . x = 0 with the molar masses M, and MU(c) = k is S[c] . mu = k.
+    W(c) = k is (M(c) inv(S.T)[c] - k M) . x = 0 with the molar masses M, B(c) = k is M(c) inv(S.T)[c] . n = k,
+    B = k is M . n = k, and MU(c) = k is S[c] . mu = k.
     """
     elements = list(phase_records.nonvacant_elements)
     molar_masses = np.asarray(phase_records.molar_masses)
@@ -121,6 +122,10 @@ def condition_rows(conds, phase_records, chemical_potentials):
                 fractions.append((moles_of[component(key.species)], value))
             else:
                 fractions.append((moles_of[component(key.species)] - value * moles_of_all, 0.0))
+        elif isinstance(key, v.Mass):
+            species = getattr(key, 'species', None)
+            amounts.append((molar_masses if species is None else
+                            phase_records.component_molar_masses[component(species)] * moles_of[component(species)], value))
         elif isinstance(key, v.Moles):
             species = getattr(key, 'species', None)
             amounts.append((np.ones(len(elements)) if species is None else moles_of[component(species)], value))

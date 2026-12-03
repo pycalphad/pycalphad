@@ -1136,6 +1136,7 @@ class Moles(StateVariable):
     """
     implementation_units = 'mol'
     display_units = 'mol'
+    _prefix = 'N'
 
     def __new__(cls, *args):
         # Dispatch the no-argument (total) form to the dedicated SystemMolesType so that
@@ -1153,13 +1154,13 @@ class Moles(StateVariable):
         species = None
         if len(args) == 1:
             species = Component(args[0])
-            varname = 'N_' + species.escaped_name.upper()
+            varname = self._prefix + '_' + species.escaped_name.upper()
         elif len(args) == 2:
             phase_name = args[0].upper()
             species = Component(args[1])
-            varname = 'N_' + phase_name + '_' + species.escaped_name.upper()
+            varname = self._prefix + '_' + phase_name + '_' + species.escaped_name.upper()
         else:
-            raise ValueError(f'Moles is not defined for arguments: {args!r}')
+            raise ValueError(f'{type(self).__name__} is not defined for arguments: {args!r}')
         super().__init__(varname)
         self.phase_name = phase_name
         self.species = species
@@ -1237,9 +1238,53 @@ class SystemMolesType(Moles):
     def __reduce__(self):
         return self.__class__, ()
 
+class Mass(Moles):
+    """
+    Mass of a component in the system, in grams: its moles times its molar mass (``Mass('AL')``, symbol ``B_AL``).
+    ``Mass()`` is the mass of the system (a ``SystemMassType``, ``v.B``).
+    """
+    implementation_units = 'g'
+    display_units = 'g'
+    _prefix = 'B'
+
+    def __new__(cls, *args):
+        if cls is Mass and len(args) == 0:
+            return SystemMassType()
+        return StateVariable.__new__(cls, *args)
+    __new__.__wrapped__ = StateVariable.__new__.__wrapped__
+
+    @property
+    def display_name(self):
+        return f'Mass {self.species}'
+
+    def compute_property(self, compsets, cur_conds, chemical_potentials):
+        result = super().compute_property(compsets, cur_conds, chemical_potentials)
+        if len(compsets) > 0:
+            prf = compsets[0].phase_record
+            result = result * prf.component_molar_masses[prf.basis_component_index[str(self.species)]]
+        return result
+
+
+class SystemMassType(Mass):
+    "Mass of the system in grams (the ``B`` condition). Like SystemMolesType, it has no species."
+    display_name = 'Mass'
+
+    def __init__(self):
+        StateVariable.__init__(self, 'B')
+
+    def compute_property(self, compsets, cur_conds, chemical_potentials):
+        if len(compsets) == 0:
+            return np.nan
+        return float(np.dot(_element_amounts(compsets), compsets[0].phase_record.molar_masses))
+
+    def __reduce__(self):
+        return self.__class__, ()
+
+
 temperature = T = TemperatureType()
 pressure = P = PressureType()
 moles = N = SystemMolesType()
+mass = B = SystemMassType()
 site_fraction = Y = SiteFraction
 X = MoleFraction
 W = MassFraction

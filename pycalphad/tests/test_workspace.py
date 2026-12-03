@@ -650,6 +650,31 @@ def test_per_component_moles_conditions_workspace(load_database):
 
 
 @select_database("alzn_mey.tdb")
+def test_mass_conditions_workspace(load_database):
+    "Mass of the system and of components (B, B(i)) give the equilibrium of the moles they amount to (gh-696)."
+    dbf = load_database()
+    comps = ['AL', 'ZN', 'VA']
+    phases = ['FCC_A1', 'HCP_A3', 'LIQUID']
+    state = {v.P: 1e5, v.T: 600.0}
+    mass = {el: dbf.refstates[el]['mass'] for el in ('AL', 'ZN')}
+    system_mass = 0.7 * mass['AL'] + 0.3 * mass['ZN']
+    ref = Workspace(dbf, comps, phases, {**state, v.N: 1.0, v.X('ZN'): 0.3})
+    assert_allclose(np.squeeze(ref.get(v.B)), system_mass)
+    assert_allclose(np.squeeze(ref.get(v.Mass('AL'))), 0.7 * mass['AL'])
+    for conditions, scale in (({v.B: system_mass, v.X('ZN'): 0.3}, 1),
+                              ({v.Mass('AL'): 0.7 * mass['AL'], v.Mass('ZN'): 0.3 * mass['ZN']}, 1),
+                              ({v.Mass('AL'): 0.7 * mass['AL'], v.Moles('ZN'): 0.3}, 1),
+                              ({v.B: 3 * system_mass, v.W('ZN'): 0.3 * mass['ZN'] / system_mass}, 3)):
+        wks = Workspace(dbf, comps, phases, {**state, **conditions})
+        assert_allclose(np.squeeze(wks.get('GM')), np.squeeze(ref.get('GM')), rtol=1e-10)
+        assert_allclose(np.squeeze(wks.get(v.N)), scale, rtol=1e-7)
+        assert_allclose(np.squeeze(wks.get(v.B)), scale * system_mass, rtol=1e-7)
+        assert_allclose(np.squeeze(wks.eq.NP), scale * np.squeeze(ref.eq.NP), rtol=1e-6)
+    with pytest.raises(ConditionError):
+        Workspace(dbf, comps, phases, {**state, v.B: -1.0, v.X('ZN'): 0.3})
+
+
+@select_database("alzn_mey.tdb")
 def test_intensive_only_conditions_raises(load_database):
     """Specifying only intensive conditions (no extensive system-size condition) raises."""
     dbf = load_database()
