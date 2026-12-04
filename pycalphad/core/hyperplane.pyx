@@ -7,9 +7,9 @@ cimport scipy.linalg.cython_lapack as cython_lapack
 from libc.math cimport fabs
 from pycalphad.core.constants import MIN_SITE_FRACTION
 
-# Amounts of the points of a simplex that differ by less are the same: what the lower limit of the site fractions
-# leaves of a component in a grid point is of this size
-cdef double SAME_FRACTION = 100 * MIN_SITE_FRACTION
+# Compositions that differ by less are the same: what the lower limit of the site fractions leaves of a component in
+# a grid point is of this size
+cdef double SAME_COMPOSITION = 100 * MIN_SITE_FRACTION
 
 
 @cython.boundscheck(False)
@@ -84,19 +84,20 @@ cdef void simplex_fractions(const double[:,::1] compositions, int[::1] trial_sim
     free(int_tmp)
 
 @cython.boundscheck(False)
-cdef double simplex_extent(const double[:,::1] compositions, int* simplex, int* free_chempot_indices, int simplex_size,
-                           double* matrix, int* ipiv) nogil:
-    "Volume of the simplex of the points, up to a factor, in the composition space of the free components."
-    cdef int i, j
-    cdef int info = 0
-    cdef double extent = 1
-    for i in range(simplex_size):
-        for j in range(simplex_size):
-            matrix[i + simplex_size*j] = compositions[simplex[i], free_chempot_indices[j]]
-    cython_lapack.dgetrf(&simplex_size, &simplex_size, matrix, &simplex_size, ipiv, &info)
-    for i in range(simplex_size):
-        extent *= fabs(matrix[i + simplex_size*i])
-    return extent
+cdef bint same_free_composition(const double[:,::1] compositions, int point, int other, int* free_chempot_indices,
+                                int num_free) nogil:
+    "Whether two points have the free components in the same proportions (the others are there for the taking)."
+    cdef int i
+    cdef double total = 0
+    cdef double other_total = 0
+    for i in range(num_free):
+        total += compositions[point, free_chempot_indices[i]]
+        other_total += compositions[other, free_chempot_indices[i]]
+    for i in range(num_free):
+        if fabs(compositions[point, free_chempot_indices[i]] * other_total
+                - compositions[other, free_chempot_indices[i]] * total) > SAME_COMPOSITION * fabs(total * other_total):
+            return False
+    return total != 0 and other_total != 0
 
 
 @cython.boundscheck(False)
@@ -160,14 +161,14 @@ cpdef double hyperplane(const double[:,::1] compositions,
     cdef Py_ssize_t simplex_size = num_components - num_fixed_chempots
     cdef Py_ssize_t fixed_index = 0
     cdef Py_ssize_t saved_trial = 0
-    cdef Py_ssize_t min_df
+    cdef Py_ssize_t min_df, same
     cdef int max_iterations = 1000
     cdef int iterations = 0
     cdef Py_ssize_t i, j, idx, ici, comp_idx, simplex_idx, trial_idx, chempot_idx
     cdef bint skip_index = False
     cdef double lowest_df = 0
     cdef double out_energy = 0
-    cdef double driving_force, largest_fraction, largest_extent, extent
+    cdef double driving_force
     # 1-D
     cdef int* best_guess_simplex = <int*>malloc(simplex_size * sizeof(int))
     for i in range(num_components):
@@ -214,21 +215,6 @@ cpdef double hyperplane(const double[:,::1] compositions,
         saved_trial = argmax(smallest_fractions, simplex_size)
         if smallest_fractions[saved_trial] < -simplex_size:
             break
-        # Simplices that have it in common (a point with no amount) differ by which point the new one replaced.
-        # The largest of them has it in place of the point nearest to it: next to another point at its own
-        # composition it would leave a simplex without extent, through which there is no hyperplane.
-        largest_fraction = smallest_fractions[saved_trial]
-        largest_extent = -1
-        for trial_idx in range(simplex_size):
-            if trial_idx != saved_trial and smallest_fractions[trial_idx] > largest_fraction - SAME_FRACTION:
-                largest_extent = 0
-        for trial_idx in range(simplex_size if largest_extent == 0 else 0):
-            if smallest_fractions[trial_idx] > largest_fraction - SAME_FRACTION:
-                extent = simplex_extent(compositions, &trial_simplices[trial_idx*simplex_size], free_chempot_indices,
-                                        simplex_size, f_candidate_tieline, int_tmp)
-                if extent > largest_extent:
-                    largest_extent = extent
-                    saved_trial = trial_idx
         # Should be exactly one candidate simplex
         for i in range(simplex_size):
             candidate_simplex[i] = trial_simplices[saved_trial*simplex_size + i]
@@ -268,8 +254,15 @@ cpdef double hyperplane(const double[:,::1] compositions,
         #     replaced by the trial point
         # Exactly one of those simplices will contain a given test point,
         #     excepting edge cases
+        # A point at the composition of a point of the simplex takes its place and no other: next to it the simplex
+        # would have no extent, and no hyperplane goes through it. The amounts do not tell where a potential is
+        # prescribed: the two can differ in that component, and so in what the conditions make of them.
+        same = -1
+        for i in range(simplex_size if lowest_df <= -1e-8 else 0):
+            if same_free_composition(compositions, min_df, best_guess_simplex[i], free_chempot_indices, simplex_size):
+                same = i
         for i in range(simplex_size):
-            trial_simplices[i*simplex_size + i] = min_df
+            trial_simplices[i*simplex_size + (i if same < 0 else same)] = min_df
         if lowest_df > -1e-8:
             break
     out_energy = 0
