@@ -171,7 +171,7 @@ class classproperty(object):
         return self.f(owner)
 
 class Model(object):
-    """
+    r"""
     Models use an abstract representation of the function
     for calculation of values under specified conditions.
 
@@ -213,6 +213,35 @@ class Model(object):
     referred to:
     Sundman, "Modification of the two-sublattice model for liquids",
     Calphad 15(2) (1991) 109-119 https://doi.org/d3jppb
+
+    In a partitioned order/disorder Gibbs energy model, the energy of the
+    ordered phase is the sum of the disordered phase's energy and the ordering
+    energy, :math:`G = G^\mathrm{dis} + \Delta G^\mathrm{ord}(y_i)`, where the
+    ordering energy is computed by equation (18) of Connetable *et al.* [1]_:
+    :math:`\Delta G^\mathrm{ord}(y_i) = G^\mathrm{ord}(y_i) - G^\mathrm{ord}(y_i = x_i)`
+
+    Physical properties are partitioned in the same way as the energy. See
+    Section 5.8.6 of Lukas, Fries and Sundman [2]_.
+
+    There is a variant of the partitioning model for phases that never
+    undergo disordering. See Section 5.8.5 of Lukas, Fries and
+    Sundman [2]_. In this variant, the entropy from the disordered phase
+    does not contribute to the energy and the ordering energies does not
+    have to go to zero, i.e.
+    :math:`\Delta G^\mathrm{ord}(y_i) = G^\mathrm{ord}(y_i)`.
+
+    The first sublattice of the disordered phase is assumed to be the
+    substitutional sublattice and all other sublattices are interstitial.
+    In the ordered phase, all sublattices with constituents that match the
+    disordered substitutional sublattice will be treated as disordered (with
+    site fractions replaced by quasi mole fractions in the ordered
+    sublattices) and the interstitial sublattices will not have any site
+    fractions substituted.
+
+    References
+    ----------
+    .. [1] Connetable et al., Calphad 2008, 32 (2), 361–370. doi: 10.1016/j.calphad.2008.01.002
+    .. [2] Lukas, Fries, and Sundman, Computational Thermodynamics: the Calphad Method, Cambridge University Press (2007).
 
 
     """
@@ -493,7 +522,6 @@ class Model(object):
     # Can be defined as a list of pre-computed first derivatives
     gradient = None
 
-    # Note: In order-disorder phases, TC will always be the *disordered* value of TC
     curie_temperature = TC = S.Zero
     beta = BMAG = S.Zero
     neel_temperature = NT = S.Zero
@@ -902,7 +930,7 @@ class Model(object):
                         # We have a reciprocal parameter
                         # Similar to the ternary case, the parameter order has a special meaning for reciprocal parameters.
                         # We only multiply by (y_A - y_B) if the sublattice corresponds to a specific parameter order
-                        # See Eq 5.99 in Section 5.8.1 of Lukas, Fries and Sundman [2].
+                        # See Eq 5.99 in Section 5.8.1 of Lukas, Fries and Sundman.
                         # Testing with Thermo-Calc indicates that that L1 corresponds to the second sublattice
                         # with mixing and L2 corresponds to the first sublattice with mixing.
                         if param['parameter_order'] > 2:  # L0 case doesn't have a (yA - yB) term
