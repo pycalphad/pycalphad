@@ -46,20 +46,6 @@ def potential_basis(rows, chemical_potentials):
     return basis, potentials, np.array(sorted(fixed), dtype=np.uintp)
 
 
-def candidate_energies(compositions, energies, chemical_potentials, fixed_chempot_indices):
-    """
-    The energies of the points for hyperplane(), infinite where a point holds a component that is absent (one with the
-    chemical potential ABSENT_POTENTIAL). That potential does not keep such a point out of a search that starts
-    from fictitious points with an energy a thousand times larger. The first points are those fictitious ones.
-    """
-    absent = [idx for idx in fixed_chempot_indices if chemical_potentials[idx] == ABSENT_POTENTIAL]
-    if len(absent) == 0:
-        return energies
-    holds_absent = compositions[:, absent].sum(axis=1) > 100 * MIN_SITE_FRACTION
-    holds_absent[:compositions.shape[1]] = False
-    return np.where(holds_absent, np.inf, energies)
-
-
 def lower_convex_hull(global_grid, state_variables, conds_keys, phase_record_factory, result_array):
     """
     Find the simplices on the lower convex hull satisfying the specified
