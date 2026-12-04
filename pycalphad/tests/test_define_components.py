@@ -521,3 +521,14 @@ def test_component_with_no_amount_takes_its_own_elements_along(load_database):
         wks = Workspace(dbf, [AO2, B2O3, O2, 'VA'], phases, {**state, **conds, v.X(O2): 0})
         _assert_props_match(wks, binary, ['GM'], atol=1e-6)
 
+
+@select_database("ao2_b2o3_fictitious.tdb")
+def test_fixed_potential_with_the_fraction_of_either_oxide(load_database):
+    "At a prescribed MU(O2) the join is the same whichever of its oxides has its fraction prescribed."
+    dbf = load_database()
+    (AO2, B2O3, O2), phases = _oxide_join(dbf)
+    base = {v.T: 1300, v.P: 1e5, v.N: 1, v.MU(O2): -600000}
+    ref = Workspace(dbf, [AO2, B2O3, O2, 'VA'], phases, {**base, v.X(AO2): 0.7})
+    wks = Workspace(dbf, [AO2, B2O3, O2, 'VA'], phases, {**base, v.X(B2O3): 0.3})
+    assert sorted(cs.phase_record.phase_name for cs in wks.get_composition_sets()) == ['ALPHA', 'BETA']
+    _assert_props_match(wks, ref, ['GM', v.MU(AO2), v.MU(B2O3), v.X(O2), v.NP('ALPHA')], atol=1e-6)

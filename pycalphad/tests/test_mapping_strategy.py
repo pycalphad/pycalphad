@@ -1389,3 +1389,23 @@ def test_node_just_before_the_end_of_a_region(load_database):
     invariants = _invariant_temperatures(strategy)
     assert len(invariants) == 1 and invariants[0][1] == ["BCC_A2", "FCC_A1", "TETRAGONAL_A6"]
     np.testing.assert_allclose(invariants[0][0], 755.102, atol=1e-2)
+
+
+@select_database("ao2_b2o3_fictitious.tdb")
+def test_pseudobinary_of_an_oxide_join(load_database):
+    """
+    The AO2-B2O3 join mapped as a binary of its oxides, with no oxygen beyond them or at a prescribed MU(O2): the
+    eutectic of the two solid solutions at 1415.2 K, and no line with the gas (gh-438)
+    """
+    dbf = load_database()
+    AO2, B2O3, O2 = v.Component("AO2", {"A": 1, "O": 2}), v.Component("B2O3", {"B": 2, "O": 3}), v.Component("O2", {"O": 2})
+    for oxygen in ({v.X(O2): 0}, {v.MU(O2): -600000}):
+        conds = {v.P: 1e5, v.N: 1, v.T: (1300, 1500, 10), v.X(B2O3): (0, 1, 0.02), **oxygen}
+        strategy = TielineStrategy(dbf, [AO2, B2O3, O2, "VA"], ["GAS", "LIQUID", "ALPHA", "BETA"], conds)
+        strategy.add_nodes_from_conditions({v.P: 1e5, v.N: 1, v.T: 1350, v.X(B2O3): 0.5, **oxygen}, Direction.POSITIVE)
+        strategy.do_map()
+        invariants = [node for node in strategy.node_queue.nodes if len(node.stable_composition_sets) == 3]
+        assert len(invariants) == 1 and sorted(invariants[0].stable_phases) == ["ALPHA", "BETA", "LIQUID"]
+        np.testing.assert_allclose(invariants[0].get_property(v.T), 1415.2, atol=0.1)
+        np.testing.assert_allclose(invariants[0].get_property(v.X("LIQUID", B2O3)), 0.6736, atol=1e-3)
+        assert {phase for line in strategy.zpf_lines for phase in line.fixed_phases + line.free_phases} == {"ALPHA", "BETA", "LIQUID"}
