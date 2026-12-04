@@ -97,8 +97,19 @@ def condition_rows(conds, phase_records, chemical_potentials):
             raise ConditionError(f"{str(species)!r} is not one of the components {list(phase_records.basis_component_index)}")
         return phase_records.basis_component_index[str(species)]
 
-    if phase_records.basis_is_trivial:
-        conds = Conditions.without_absent_components(conds, elements)
+    conds, absent = Conditions.without_absent_components(conds, list(phase_records.basis_component_index))
+    # A component with no amount takes with it the elements that only such components have: those are absent, with
+    # the chemical potential ABSENT_POTENTIAL. One whose elements the other components have too is not: that it
+    # has no amount is a condition like any other (the oxygen beyond the oxides of a join).
+    basis = np.asarray(phase_records.component_basis)
+    present = [idx for name, idx in phase_records.basis_component_index.items() if name not in absent]
+    for idx in (phase_records.basis_component_index[name] for name in absent):
+        own = [el for el in np.flatnonzero(basis[idx]) if not np.any(basis[present, el])]
+        if len(own) == 0:
+            fractions.append((moles_of[idx], 0.0))
+        for el in own:
+            fixed_chempot_indices.append(int(el))
+            chemical_potentials[el] = ABSENT_POTENTIAL
     for key, value in conds.items():
         if isinstance(key, str):
             # A Solver can be given the names of conditions
@@ -164,20 +175,21 @@ class Conditions:
     @staticmethod
     def without_absent_components(conds, components):
         """
-        The conditions at one point (property: value) with the components that have no amount taken out of the mass
-        balance (in a copy, if there are any): each gets the chemical potential ABSENT_POTENTIAL instead. These are
-        the components with a mole or mass fraction of zero, and the dependent component when the fractions of the
-        others add up to one (the largest of them then depends on the rest).
+        The conditions at one point (property: value) without those of the components that have no amount (in a
+        copy, if there are any), and the names of those components. These are the components with a mole or mass
+        fraction of zero, and the dependent component when the fractions of the others add up to one (the largest
+        of them then depends on the rest).
 
         A component with no amount is absent, not dilute. At the minimum composition it would still dissolve or
         form trace amounts of other phases, and its mass balance would be the difference of all the others.
         """
+        absent = []
         for kind in (v.MoleFraction, v.MassFraction):
             fractions = [(key, float(np.asarray(value).flat[0])) for key, value in conds.items()
                          if isinstance(key, kind) and key.phase_name is None]
             present = [(key, value) for key, value in fractions if value > 0]
             removed = [key for key, value in fractions if not value > 0]
-            absent = [str(key.species) for key in removed]
+            absent.extend(str(key.species) for key in removed)
             if len(fractions) == len(components) - 1 and 1 - sum(value for _, value in present) < MIN_SITE_FRACTION:
                 absent.extend(set(map(str, components)) - {str(key.species) for key, _ in fractions})
                 removed.append(max(present, key=lambda fraction: fraction[1])[0])
@@ -185,9 +197,7 @@ class Conditions:
                 conds = type(conds)(conds)
             for key in removed:
                 del conds[key]
-            for component in absent:
-                conds[v.MU(component)] = ABSENT_POTENTIAL
-        return conds
+        return conds, absent
 
     @classmethod
     def from_dict(cls, d):

@@ -500,3 +500,24 @@ def test_fixed_mu_f2_two_compounds_kf_nif2(load_database):
     np_values = {cs.phase_record.phase_name: cs.NP for cs in wks.get_composition_sets()}
     assert sorted(np_values) == ['NIF2_S1(S)', 'NIKF3_S1(S)']
     np.testing.assert_allclose(np_values['NIKF3_S1(S)'], 5 / 9, atol=1e-8)
+
+
+def _oxide_join(dbf):
+    "The components and phases of the fictitious AO2-B2O3 join, with oxygen beyond the oxides as O2."
+    components = [v.Component('AO2', {'A': 1, 'O': 2}), v.Component('B2O3', {'B': 2, 'O': 3}), v.Component('O2', {'O': 2})]
+    return components, ['GAS', 'LIQUID', 'ALPHA', 'BETA']
+
+
+@select_database("ao2_b2o3_fictitious.tdb")
+def test_component_with_no_amount_takes_its_own_elements_along(load_database):
+    "At an end of the join the other oxide is absent, with the element that only it has: the oxide of the binary."
+    dbf = load_database()
+    (AO2, B2O3, O2), phases = _oxide_join(dbf)
+    state = {v.T: 1300, v.P: 1e5, v.N: 1}
+    ao2 = Workspace(dbf, ['A', 'O', 'VA'], phases, {**state, v.X('O'): 2 / 3})
+    b2o3 = Workspace(dbf, ['B', 'O', 'VA'], phases, {**state, v.X('O'): 3 / 5})
+    # A fraction of zero, and the fraction of one that leaves the other oxide with nothing
+    for conds, binary in (({v.X(B2O3): 0}, ao2), ({v.X(AO2): 1}, ao2), ({v.X(B2O3): 1}, b2o3), ({v.X(AO2): 0}, b2o3)):
+        wks = Workspace(dbf, [AO2, B2O3, O2, 'VA'], phases, {**state, **conds, v.X(O2): 0})
+        _assert_props_match(wks, binary, ['GM'], atol=1e-6)
+
