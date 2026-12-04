@@ -1730,3 +1730,17 @@ def test_eq_starts_at_the_images_of_a_state_are_not_other_starts(load_database):
     "Titanium nitride with six equivalent nitrogen sublattices: the starts are not used up near the images of the state already there."
     eq = equilibrium(load_database(), ["N", "TI", "VA"], ["FCC_7SL", "TI2N_C4"], {v.T: 1085.1, v.P: 1e5, v.N: 1, v.X("TI"): 0.59})
     assert_allclose(eq.GM.values.squeeze(), -183794.2238, atol=1e-3)
+
+
+@pytest.mark.solver
+@select_database("Al-Cu-Y.tdb")
+def test_eq_fraction_that_the_formula_fixes_says_nothing_about_the_potentials(load_database):
+    "(Al,Cu)3Y with X(Y) = 0.25 given: no configuration changes it, and its row does not move the chemical potentials."
+    eq = equilibrium(load_database(), ["AL", "CU", "Y", "VA"], ["L_AL3Y"],
+                     {v.T: 800, v.P: 101325, v.N: 1, v.X("CU"): [0.3, 0.305], v.X("Y"): 0.25})
+    potentials = eq.MU.values.reshape(2, 3)
+    # The exchange of Al and Cu determines one difference, the energy one sum
+    assert_allclose(potentials[:, 1] - potentials[:, 0], [19730.0488, 20634.3154], atol=1e-3)
+    assert_allclose(eq.GM.values.squeeze(), [-81845.3278, -81744.4165], atol=1e-3)
+    # Nothing determines the potentials along (1, 1, -3): they have no part there, where rounding errors had 1e5 J/mol
+    assert_allclose(potentials @ [1, 1, -3], 0, atol=1e-3)
