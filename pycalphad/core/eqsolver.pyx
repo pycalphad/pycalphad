@@ -12,7 +12,7 @@ from pycalphad.core.minimizer import CompsetState, refine
 from pycalphad.core.phase_rec cimport PhaseRecord
 from pycalphad.core.conditions import Conditions, condition_rows
 from pycalphad.core.constants import COMP_DIFFERENCE_TOL, MIN_DRIVING_FORCE, MIN_PHASE_AMOUNT
-from pycalphad.variables import ChemicalPotential, MoleFraction
+from pycalphad.variables import ChemicalPotential, MoleFraction, SystemMolesType
 
 cdef double MIN_COMPOSITION = Conditions.minimum_composition
 cdef double SAME_SITE_FRACTIONS = COMP_DIFFERENCE_TOL
@@ -201,7 +201,7 @@ def lower_hull(list composition_sets, object conditions, object phase_records, o
     """
     cdef int num_comps = len(phase_records.nonvacant_elements)
     cdef double FICTITIOUS_ENERGY = 1e10
-    cdef double system_amount = float(conditions.get('N', 1.0))
+    cdef double system_amount = float(conditions.get(SystemMolesType(), 1.0))
     cdef int num_points, idx
     cdef CompositionSet compset
     if len(composition_sets) == 1:
@@ -410,7 +410,7 @@ def _solve_eq_at_conditions(properties, phase_records, grid, conds_keys, state_v
                 # The rounding error of an amount of zero: a grid point the starting hyperplane touches
                 phase_amt = 0
             # The starting point has fractions (lower_hull)
-            phase_amt *= float(cur_conds.get('N', 1.0))
+            phase_amt *= float(cur_conds.get(SystemMolesType(), 1.0))
             compset = new_composition_set(phase_record, sfx, phase_amt, state_variable_values, cur_conds, work)
             if not iter_solver.ignore_convergence:
                 # The grid points of the starting point, each brought to its minimum at the starting chemical

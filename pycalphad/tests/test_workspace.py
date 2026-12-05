@@ -3,6 +3,7 @@ import numpy as np
 from pycalphad import Database, Workspace, variables as v
 from pycalphad.core.conditions import ConditionError
 from pycalphad.core.composition_set import CompositionSet
+from pycalphad.core.eqsolver import lower_hull
 from pycalphad.core.solver import Solver
 from pycalphad.property_framework import as_property, ComputableProperty, JanssonDerivative, T0, IsolatedPhase, DormantPhase
 from pycalphad.property_framework.units import Q_, unit_conversion_context
@@ -683,6 +684,20 @@ def test_intensive_only_conditions_raises(load_database):
     wks = Workspace(dbf, ['AL', 'ZN', 'VA'], ['FCC_A1'], {v.X('AL'): 0.3, v.P: 1e5, v.T: 600.0})
     with pytest.raises(ConditionError):
         wks.get('GM')
+
+
+@select_database("alzn_mey.tdb")
+def test_starting_amounts_add_up_to_the_moles_of_the_system(load_database):
+    "The hull of the composition sets gives them the amounts of the system (N), not of one mole: the solve starts where it ends."
+    dbf = load_database()
+    conds = {v.T: 600, v.P: 1e5, v.N: 2, v.X('ZN'): 0.3}
+    wks = Workspace(dbf, ['AL', 'ZN', 'VA'], ['FCC_A1', 'HCP_A3', 'LIQUID'], conds)
+    compsets = wks.get_composition_sets()
+    amounts = [compset.NP for compset in compsets]
+    for compset in compsets:
+        compset.NP = 0.5
+    assert lower_hull(compsets, conds, wks.phase_record_factory, None, (), np.array([1e5, 600.0]), {})
+    assert_allclose([compset.NP for compset in compsets], amounts)
 
 
 @select_database("alzn_mey.tdb")
