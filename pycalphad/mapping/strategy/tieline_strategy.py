@@ -210,12 +210,20 @@ class TielineStrategy(MapStrategy):
     """
     def __init__(self, dbf: Database, components: list[str], phases: list[str], conditions: dict[v.StateVariable, Union[float, tuple[float]]], **kwargs):
         super().__init__(dbf, components, phases, conditions, **kwargs)
+        # The tie-lines are in the plane of the axes: a composition set off it, without the prescribed fraction of a
+        # component (a gas over a section of chlorides that has no chlorine beyond them), could have no amount there.
+        # It can be below a hyperplane all the same, as the conditions leave the potential of that component free.
+        self.system_info["plane"] = {key: value for key, value in self.conditions.items()
+                                     if isinstance(key, (v.MoleFraction, v.MassFraction)) and key not in self.axis_vars}
         if self.num_potential_condition == 0:
-            # Dependent composition variable
-            axis_species = {str(av.species) for av in self.axis_vars}
-            mu_species = {str(key.species) for key in self.conditions if isinstance(key, v.ChemicalPotential)}
-            unlisted_components = [c for c in self.components if str(c) not in {'VA'} | axis_species | mu_species]
+            # Dependent composition variable: of the component that no condition is about
+            listed = {str(key.species) for key in self.conditions if getattr(key, 'species', None) is not None}
+            unlisted_components = [c for c in self.components if str(c) not in {'VA'} | listed]
             self.all_vars = self.axis_vars + [v.X(unlisted_components[0])]
+
+    def _constant_kwargs(self):
+        "With the plane of the tie-lines, which the step maps along the edges of the section are in too."
+        return {**super()._constant_kwargs(), "plane": self.system_info["plane"]}
 
     def generate_automatic_starting_points(self):
         """
@@ -386,7 +394,7 @@ class TielineStrategy(MapStrategy):
                     # which CS to fix when finding an exit
                     free_point = map_utils._generate_point_with_free_cs(new_point)
 
-                    cs_result = zeq._find_global_min_cs(free_point, system_info=self.system_info, pdens=self.GLOBAL_MIN_PDENS, tol=self.GLOBAL_MIN_TOL, num_candidates=self.GLOBAL_MIN_NUM_CANDIDATES)
+                    cs_result = zeq._find_global_min_cs(free_point, system_info=self.system_info, pdens=self.GLOBAL_MIN_PDENS, tol=self.GLOBAL_MIN_TOL)
                     if cs_result is None:
                         new_node = self._create_node_from_point(free_point, None, None, None)
                         self.node_queue.add_node(new_node)
@@ -605,7 +613,7 @@ class TielineStrategy(MapStrategy):
         If it is, the zpf line is ended and the node is not added
         """
         _log.info("Checking if new node is metastable")
-        cs_result = zeq._find_global_min_cs(new_node, system_info=self.system_info, pdens=self.GLOBAL_MIN_PDENS, tol=self.GLOBAL_MIN_TOL, num_candidates=self.GLOBAL_MIN_NUM_CANDIDATES)
+        cs_result = zeq._find_global_min_cs(new_node, system_info=self.system_info, pdens=self.GLOBAL_MIN_PDENS, tol=self.GLOBAL_MIN_TOL)
         if cs_result is not None:
             if not zeq._detect_degenerate_phase(new_node, cs_result[0]):
                 cs_result = None
