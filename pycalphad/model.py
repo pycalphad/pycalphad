@@ -856,12 +856,6 @@ class Model(object):
         return [p for p in param_search(where('phase_name') == part['disordered_phase'].name)
                 if param_query({**p, 'phase_name': self.phase_name, 'constituent_array': as_ordered(p['constituent_array'])})]
 
-    @property
-    def _disordered_formula_units(self):
-        "Formula units of the disordered part per formula unit of the phase."
-        part = getattr(self, '_partition', None)
-        return S.One if part is None else part['formula_units_ratio']
-
     def _redlich_kister_terms(self, phase, param_search, params):
         """
         Redlich-Kister sum of the given parameters of the phase.
@@ -1143,7 +1137,9 @@ class Model(object):
                            ]
         g_term = Piecewise(*expr_cond_pairs)
 
-        return self._disordered_formula_units * v.R * v.T * log(beta+1) * g_term
+        # Per formula unit of the disordered part of a partitioned phase
+        formula_units = S.One if self._partition is None else self._partition['formula_units_ratio']
+        return formula_units * v.R * v.T * log(beta+1) * g_term
 
     def xiong_magnetic_energy(self, dbe):
         """
@@ -1223,8 +1219,10 @@ class Model(object):
                                ]
         g_term = Piecewise(*expr_cond_pairs_curie) + Piecewise(*expr_cond_pairs_neel)
 
+        # Per formula unit of the disordered part of a partitioned phase
+        formula_units = S.One if self._partition is None else self._partition['formula_units_ratio']
         # Negative magnetic moment gives no magnetic contribution
-        return self._disordered_formula_units * v.R * v.T * log(Piecewise((beta, beta > 0), (0, True)) + 1) * g_term
+        return formula_units * v.R * v.T * log(Piecewise((beta, beta > 0), (0, True)) + 1) * g_term
 
     def twostate_energy(self, dbe):
         """
