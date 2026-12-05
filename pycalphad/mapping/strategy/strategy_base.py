@@ -92,7 +92,9 @@ class MapStrategy:
             "comps": self.components,
             "phases": self.phases,
             "models": self.models,
-            "phase_records": self.phase_records
+            "phase_records": self.phase_records,
+            # Fractions that every composition set of the map has by itself (TielineStrategy)
+            "plane": kwargs.get("plane", {}),
         }
 
         self.zpf_lines: list[ZPFLine] = []

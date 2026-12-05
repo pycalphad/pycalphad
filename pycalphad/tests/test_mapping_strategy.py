@@ -1424,3 +1424,22 @@ def test_pseudoternary_of_a_salt(load_database):
     assert len(invariants) > 0 and all(sorted(node.stable_phases) == ["IONIC_LIQUID", "K2NDCL5", "K3NDCL6"] for node in invariants)
     liquid = [v.X("IONIC_LIQUID", component) for component in (LICL, NDCL3)]
     np.testing.assert_allclose([invariants[0].get_property(x) for x in liquid], [0.2964, 0.1628], atol=1e-3)
+
+
+@select_database("KLiNdCl.tdb")
+def test_composition_set_off_the_plane_of_the_tie_lines_is_no_candidate(load_database):
+    "The potential of Cl2 is free on a section with no chlorine beyond the chlorides: the gas can be below a hyperplane there, but could have no amount."
+    dbf = load_database()
+    KCL, LICL, NDCL3, CL2 = (v.Component(name, constituents) for name, constituents in (
+        ("KCL", {"K": 1, "CL": 1}), ("LICL", {"LI": 1, "CL": 1}), ("NDCL3", {"ND": 1, "CL": 3}), ("CL2", {"CL": 2})))
+    state = {v.T: 800, v.P: 1e5, v.N: 1, v.X(CL2): 0}
+    strategy = TielineStrategy(dbf, [KCL, LICL, NDCL3, CL2, "VA"], ["GAS", "IONIC_LIQUID", "K2NDCL5"],
+                               {**state, v.X(LICL): (0, 1, 0.1), v.X(NDCL3): (0, 1, 0.1)})
+    point = point_from_equilibrium(dbf, strategy.components, strategy.phases, {**state, v.X(LICL): 0.2, v.X(NDCL3): 0.33},
+                                   models=strategy.models, phase_record_factory=strategy.phase_records)
+    assert sorted(point.stable_phases) == ["IONIC_LIQUID", "K2NDCL5"]
+    # Another hyperplane of the same equilibrium, with the potential of Cl2 far above that of the gas: the two
+    # differ only by what nothing on the section has (Cl, K, Li, Nd)
+    off_the_section = 3e5 * np.array([1, -1, -1, -3])
+    point = Point(point.global_conditions, point.chemical_potentials + off_the_section, point.fixed_composition_sets, point.free_composition_sets)
+    assert find_global_min_point(point, strategy.system_info) is None

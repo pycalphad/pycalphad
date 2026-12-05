@@ -81,7 +81,8 @@ def _find_global_min_cs(point: Point, system_info: dict, pdens = None, tol = 1e-
     point : Point
         Point to check global min
     system_info : dict
-        Dictionary containing information for pycalphad.calculate
+        Dictionary containing information for pycalphad.calculate. With "plane" (fractions and their values),
+        composition sets without those fractions are left out.
     pdens : int
         Sampling density. By default that of the starting grid of an equilibrium calculation.
     tol : float
@@ -106,9 +107,14 @@ def _find_global_min_cs(point: Point, system_info: dict, pdens = None, tol = 1e-
     composition_sets = list(point.stable_composition_sets)
     add_candidates(composition_sets, phase_records, grid, (0,) * (grid.GM.ndim - 1), chemical_potentials,
                    map_utils.get_statevars_array(point.global_conditions, phase_records.state_variables), {}, {}, {}, False)
+    # The prescribed fractions that every composition set of the map has by itself (TielineStrategy)
+    plane = [(*key.coefficients(phase_records), value) for key, value in system_info.get("plane", {}).items()]
     cs = None
     dG = 0
     for test_cs in composition_sets[len(point.stable_composition_sets):]:
+        if any(abs(numerator @ test_cs.X / (denominator @ test_cs.X) - value) > COMP_DIFFERENCE_TOL
+               for numerator, denominator, value in plane):
+            continue
         test_dg = np.dot(test_cs.X, chemical_potentials) - test_cs.energy
         _log.debug(f"Testing phase {test_cs.phase_record.phase_name} with dG={test_dg} for global min.")
         if test_dg > dG:
