@@ -10,7 +10,7 @@ from importlib.resources import files
 from symengine import Symbol
 from numpy.testing import assert_allclose
 import numpy as np
-from pycalphad import Database, Model, calculate, equilibrium, EquilibriumError, ConditionError
+from pycalphad import Database, Model, Workspace, calculate, equilibrium, EquilibriumError, ConditionError
 from pycalphad.codegen.phase_record_factory import PhaseRecordFactory
 from pycalphad.core.composition_set import CompositionSet
 from pycalphad.core.solver import SolverBase, Solver
@@ -1472,7 +1472,6 @@ def test_eq_charged_phase_negative_phase_amount_zero_division(load_database):
     write_row_fixed_mole_fraction raised ZeroDivisionError dividing by the
     system amount.
     """
-    from pycalphad import Workspace
     dbf = load_database()
     comps = ["TI", "V", "O", "VA"]
     conds = {v.T: 873.15, v.P: 101325, v.N: 1, v.X("O"): 0.25, v.X("TI"): 0.375}
@@ -1698,6 +1697,26 @@ def test_solver_fixed_phase_is_not_on_the_hyperplane_by_what_it_does_not_have(lo
         assert result.converged == converges
         if converges:
             assert_allclose(result.chemical_potentials, [-37091.107, -134122.560, -230377.031], atol=1e-2)
+
+
+@pytest.mark.solver
+@select_database("KLiNdCl.tdb")
+def test_solver_starts_from_the_chemical_potentials_of_its_composition_sets(load_database):
+    "A step along the K2NdCl5 liquidus stays on its branch: the liquid and the compound alone do not tell the hyperplane of four components, their gradients do."
+    dbf = load_database()
+    state = {v.T: 800, v.P: 1e5, v.N: 1}
+    wks = Workspace(dbf, ["CL", "K", "LI", "ND", "VA"], ["IONIC_LIQUID", "K2NDCL5"],
+                    {**state, v.X("K"): 0.175, v.X("LI"): 0.084, v.X("ND"): 0.1205})
+    liquid, compound = sorted(wks.get_composition_sets(), key=lambda compset: compset.phase_record.phase_name)
+    assert_allclose(liquid.X, [0.61960, 0.15994, 0.10087, 0.11960], atol=1e-5)
+    # As a map steps along the liquidus: the compound at zero amount, more lithium in the liquid
+    compound.fixed = True
+    compound.NP, liquid.NP = 0.0, 1.0
+    result = Solver().solve([compound, liquid], {**state, v.MU("CL"): -200000, v.X("LI"): liquid.X[2] + 0.01})
+    assert result.converged
+    # The liquidus has this much lithium at two compositions. The other one has X(ND) = 0.068.
+    assert_allclose(liquid.X, [0.61318, 0.16277, 0.11087, 0.11318], atol=1e-5)
+    assert_allclose(result.chemical_potentials, [-200000, -334107.923, -277522.651, -610744.673], atol=1e-2)
 
 
 @select_database("crtiv_ghosh.tdb")
