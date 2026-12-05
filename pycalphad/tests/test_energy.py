@@ -104,17 +104,22 @@ def test_degenerate_ordered(load_database):
 
 
 @select_database("alcrni.tdb")
-def test_degenerate_zero_ordering(load_database):
-    "Degenerate sublattice configuration has zero ordering energy."
+def test_disordering_substitutions_give_disordered_phase(load_database):
+    "Ordered phase with its disordering substitutions has the energy of the disordered phase."
     dbf = load_database()
-    mod = Model(dbf, ['CR', 'NI'], 'L12_FCC')
-    sub_dict = {v.T: 500, v.SiteFraction('L12_FCC', 0, 'CR'): 0.33,
-                v.SiteFraction('L12_FCC', 0, 'NI'): 0.67,
-                v.SiteFraction('L12_FCC', 1, 'CR'): 0.33,
-                v.SiteFraction('L12_FCC', 1, 'NI'): 0.67}
-    #print({x: mod.models[x].subs(sub_dict) for x in mod.models})
-    desired = mod.models['ord'].xreplace(sub_dict).n(real=True)
-    assert abs(desired - 0) < 1e-5, "%r != %r" % (desired, 0)
+    mod_l12 = Model(dbf, ['CR', 'NI'], 'L12_FCC')
+    mod_a1 = Model(dbf, ['CR', 'NI'], 'FCC_A1')
+    l12_subs = {v.T: 500, v.SiteFraction('L12_FCC', 0, 'CR'): 0.2,
+                v.SiteFraction('L12_FCC', 0, 'NI'): 0.8,
+                v.SiteFraction('L12_FCC', 1, 'CR'): 0.6,
+                v.SiteFraction('L12_FCC', 1, 'NI'): 0.4}
+    # x(CR) = 0.75*0.2 + 0.25*0.6
+    a1_subs = {v.T: 500, v.SiteFraction('FCC_A1', 0, 'CR'): 0.3,
+               v.SiteFraction('FCC_A1', 0, 'NI'): 0.7}
+    l12_energy = mod_l12.energy.xreplace(mod_l12.disordering_substitutions).xreplace(l12_subs).n(real=True)
+    a1_energy = mod_a1.energy.xreplace(a1_subs).n(real=True)
+    np.testing.assert_almost_equal(l12_energy, a1_energy)
+    assert mod_a1.disordering_substitutions == {}
 
 
 @select_database("alfe.tdb")
@@ -430,7 +435,7 @@ def test_magnetic_endmember_mixing_energy_is_zero(load_database):
     check_output(m, statevars, 'GM_MIX', 0.0)
 
 
-@pytest.mark.filterwarnings("ignore:B2_BCC is a partitioned model with an ordering energy contribution*:UserWarning")
+@pytest.mark.filterwarnings("ignore:B2_BCC is the ordered phase of a partitioned model*:UserWarning")
 @select_database("alfe.tdb")
 def test_order_disorder_mixing_energy_is_nan(load_database):
     """The endmember-referenced mixing energy is undefined and the energy should be NaN."""
@@ -951,8 +956,6 @@ def test_order_disorder_interstitial_sublattice():
     check_energy(mod_VA_B, ord_subs_dict, -10297.421, mode='sympy')
 
 
-@pytest.mark.skip("Skip until partitioned physical properties are supported "
-                  "in the disordered energy contribution.")
 @select_database("alcfe_b2.tdb")
 def test_order_disorder_magnetic_ordering(load_database):
     """Test partitioned order-disorder models with magnetic ordering contributions"""
@@ -1668,3 +1671,43 @@ def test_general_einstein_model_multiple_theta(load_database):
     mod = Model(dbf, ['W', 'C'], 'MC_SHP')
     dof = {v.T: 300, v.P: 101325, v.SiteFraction('MC_SHP', 0, 'W'): 1, v.SiteFraction('MC_SHP', 1, 'C'): 1}
     check_energy(mod, dof, -24881.965)  # Thermo-Calc checked
+
+
+@select_database("CoW-25Per.tdb")
+def test_never_disorder_magnetic_disordered_part(load_database):
+    """Never-disorder MU_D85 (13 sites) gets the magnetic energy of its 1-site disordered part (gh-318)."""
+    mod = Model(load_database(), ['CO', 'W'], 'MU_D85')
+    y_co = [0.98, 0.9, 0.95, 0.85, 0.99]
+    dof = {v.T: 800.0, **{v.Y('MU_D85', i, v.Species(sp)): (y if sp == 'CO' else 1 - y)
+                          for i, y in enumerate(y_co) for sp in ('CO', 'W')}}
+    check_output(mod, dof, 'TC', 1358.1473)
+    check_energy(mod, dof, -24257.164)
+
+
+@select_database("GaNi-25Hao-3g.tdb")
+def test_partitioned_einstein_energy_from_disordered_part(load_database):
+    """Ordered BCC_4SL gets the LNTHETA1/THETAF1 Einstein energy of its disordered part (gh-318)."""
+    mod = Model(load_database(), ['GA', 'NI', 'VA'], 'BCC_4SL')
+    y_ni = [0.9, 0.9, 0.1, 0.1]
+    dof = {v.T: 300.0, v.Y('BCC_4SL', 4, v.Species('VA')): 1.0,
+           **{v.Y('BCC_4SL', i, v.Species(sp)): (y if sp == 'NI' else 1 - y) for i, y in enumerate(y_ni) for sp in ('NI', 'GA')}}
+    check_energy(mod, dof, -48006.798)
+
+
+def test_kohler_toop_parameters_of_disordered_part():
+    "Kohler-Toop (QKT) parameters of the disordered part count in the ordered phase of a partitioned model."
+    dbf = Database()
+    dbf.elements = {'A', 'B'}
+    dbf.species = {v.Species('A'), v.Species('B')}
+    hints = {'ordered_phase': 'ORD', 'disordered_phase': 'DIS'}
+    dbf.add_phase('DIS', {**hints, 'chemical_groups': {v.Species('A'): 1, v.Species('B'): 1}}, [1])
+    dbf.add_phase_constituents('DIS', [['A', 'B']])
+    dbf.add_phase('ORD', dict(hints), [0.5, 0.5])
+    dbf.add_phase_constituents('ORD', [['A', 'B'], ['A', 'B']])
+    # Binary Kohler-Toop term with exponents (1, 0): x_A*x_B*Q*(1 + x_A - x_B)/2 = Q*x_A**2*x_B
+    dbf.add_parameter('QKT', 'DIS', [['A', 'B']], None, -10000, exponents=[1, 0])
+    # Fully ordered A:B has x_A = x_B = 1/2, so the excess energy is -10000*(1/2)**2*(1/2) = -1250
+    ordered = {v.Y('ORD', 0, 'A'): 1, v.Y('ORD', 0, 'B'): 0, v.Y('ORD', 1, 'A'): 0, v.Y('ORD', 1, 'B'): 1}
+    assert np.isclose(float(Model(dbf, ['A', 'B'], 'ORD').models['xsmix'].xreplace(ordered)), -1250)
+    disordered = {v.Y('DIS', 0, 'A'): 0.5, v.Y('DIS', 0, 'B'): 0.5}
+    assert np.isclose(float(Model(dbf, ['A', 'B'], 'DIS').models['xsmix'].xreplace(disordered)), -1250)
