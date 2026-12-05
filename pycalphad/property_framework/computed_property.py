@@ -228,6 +228,8 @@ class LinearCombination:
             else:
                 sym_val = symbol.compute_property(compsets, cur_conds, chemical_potentials)
                 result += coef*sym_val
+        if self.denominator != S.One:
+            result = result / self.denominator.compute_property(compsets, cur_conds, chemical_potentials)
         return result
 
 def as_property(inp: Union[str, Basic, ComputableProperty]) -> ComputableProperty:

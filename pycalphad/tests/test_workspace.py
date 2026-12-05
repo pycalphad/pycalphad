@@ -286,6 +286,8 @@ def test_lincomb_ratio_binary_condition(load_database):
                     conditions={v.T: 300, v.P: 1e5, v.N: 1, v.X('AL')/v.X('ZN'): [0.25, 1, 1.5]})
     result = wks.get('X(AL)') / wks.get('X(ZN)')
     np.testing.assert_almost_equal(result, [0.25, 1, 1.5], decimal=8)
+    # The value of the condition is the ratio too
+    np.testing.assert_almost_equal(wks.get(v.X('AL')/v.X('ZN')), [0.25, 1, 1.5], decimal=8)
 
 @select_database("alcrni.tdb")
 def test_lincomb_ratio_ternary_condition(load_database):
