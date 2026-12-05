@@ -302,8 +302,7 @@ def at_prescribed_potential(list composition_sets, object conditions, object pot
     closed = OrderedDict((key, value) for key, value in conditions.items() if key is not potential)
     # Its mole fraction, as one of the components that the conditions are about
     name = str(potential.species) if str(potential.species) in phase_records.basis_component_index else element
-    moles = np.asarray(phase_records.component_basis_inv_T) @ sum(compset.NP * np.asarray(compset.X) for compset in composition_sets)
-    mole_fraction = moles[phase_records.basis_component_index[name]] / moles.sum()
+    mole_fraction = MoleFraction(name).compute_property(composition_sets, conditions, None)[0]
     for _ in range(MAX_STEPS):
         closed[MoleFraction(name)] = mole_fraction
         if on_grid:

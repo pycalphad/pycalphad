@@ -4,7 +4,7 @@ from pycalphad import Database, Workspace, variables as v
 from pycalphad.core.conditions import ConditionError
 from pycalphad.core.composition_set import CompositionSet
 from pycalphad.core.solver import Solver
-from pycalphad.property_framework import as_property, ComputableProperty, T0, IsolatedPhase, DormantPhase
+from pycalphad.property_framework import as_property, ComputableProperty, JanssonDerivative, T0, IsolatedPhase, DormantPhase
 from pycalphad.property_framework.units import Q_, unit_conversion_context
 from pycalphad.tests.fixtures import load_database, select_database, ConvergenceFailureSolver
 import pytest
@@ -683,6 +683,19 @@ def test_intensive_only_conditions_raises(load_database):
     wks = Workspace(dbf, ['AL', 'ZN', 'VA'], ['FCC_A1'], {v.X('AL'): 0.3, v.P: 1e5, v.T: 600.0})
     with pytest.raises(ConditionError):
         wks.get('GM')
+
+
+@select_database("alzn_mey.tdb")
+def test_jansson_derivatives_with_the_moles_of_a_component_prescribed(load_database):
+    "The moles of the system then change with a fraction of the other component: the derivatives of fractions and amounts are the finite differences."
+    dbf = load_database()
+    properties = [v.X('AL'), v.W('AL'), v.N, v.B, v.NP('FCC_A1')]
+    for fraction, value in ((v.X('ZN'), 0.3), (v.W('ZN'), 0.5)):
+        def values(props, step=0.0):
+            conds = {v.T: 600, v.P: 1e5, v.Moles('AL'): 0.7, fraction: value + step}
+            return np.squeeze(Workspace(dbf, ['AL', 'ZN', 'VA'], ['FCC_A1', 'HCP_A3', 'LIQUID'], conds).get(*props))
+        finite_differences = (values(properties, 1e-5) - values(properties, -1e-5)) / 2e-5
+        assert_allclose(values([JanssonDerivative(prop, fraction) for prop in properties]), finite_differences, rtol=1e-5)
 
 
 @select_database("alzn_mey.tdb")

@@ -57,62 +57,43 @@ class PhaseRecordFactory(object):
         expanded by ``unpack_species`` in ``calculate``); those are not redefined bases
         and fall back to the trivial element basis without error.
         """
-        # Charged species (e.g. F and F-1.0) share the same neutral elemental composition
-        # and are redundant for a basis over neutral elements; collapse them.
-        components_by_composition = {}
+        elements = self.nonvacant_elements
+        # Charged species (e.g. F and F-1.0) share the same neutral elemental composition and are redundant for a
+        # basis over neutral elements; collapse them. Vacancies are not components of the basis.
+        by_composition = {}
         for c in v.unpack_components(comps, dbf):
-            if c.number_of_atoms == 0:
-                continue  # vacancies are not components of the basis
-            composition_key = frozenset((el, amt) for el, amt in c.constituents.items() if el != 'VA')
-            if composition_key not in components_by_composition:
-                components_by_composition[composition_key] = c
-        basis_components = sorted(components_by_composition.values(), key=str)
-        nonvacant_elements = self.nonvacant_elements
-        n_elements = len(nonvacant_elements)
-        n_components = len(basis_components)
-        element_index = {el: j for j, el in enumerate(nonvacant_elements)}
-
-        def _use_trivial_basis():
-            "Element basis: S = I. Preserves all existing element-basis behavior."
-            self.basis_components = [v.Component(el, {el: 1.0}) for el in nonvacant_elements]
-            self.basis_component_index = {el: j for j, el in enumerate(nonvacant_elements)}
-            self.component_basis = np.eye(n_elements)
-            self.component_basis_inv_T = np.eye(n_elements)
-            self.component_molar_masses = np.asarray(self.molar_masses, dtype=float).copy()
-            self.basis_is_trivial = True
-
-        if n_components == 0 or n_components > n_elements:
-            # Empty system, or an over-determined (normal/expanded/ionic) component list:
-            # not a redefined basis.
-            _use_trivial_basis()
-            return
-        if n_components < n_elements:
+            if c.number_of_atoms > 0:
+                by_composition.setdefault(frozenset((el, amt) for el, amt in c.constituents.items() if el != 'VA'), c)
+        components = sorted(by_composition.values(), key=str)
+        S = np.array([[c.constituents.get(el, 0.0) for el in elements] for c in components], dtype=float)
+        if 0 < len(components) < len(elements):
             raise ConditionError(
-                f"Component basis is incomplete: {n_components} component(s) "
-                f"{[str(c) for c in basis_components]} cannot span {n_elements} non-vacant "
-                f"element(s) {nonvacant_elements}. Provide exactly one component per non-vacant "
+                f"Component basis is incomplete: {len(components)} component(s) "
+                f"{[str(c) for c in components]} cannot span {len(elements)} non-vacant "
+                f"element(s) {elements}. Provide exactly one component per non-vacant "
                 f"element to redefine the basis.")
-        # Square: build S and require it to be invertible.
-        S = np.zeros((n_elements, n_elements))
-        for i, comp in enumerate(basis_components):
-            for el, amount in comp.constituents.items():
-                if el == 'VA':
-                    continue
-                S[i, element_index[el]] = amount
-        if np.linalg.matrix_rank(S) < n_components:
+        # An empty system, or more components than elements (an ordinary list of species, charged or expanded by
+        # unpack_species), is not a redefined basis: the components are the elements
+        self.basis_is_trivial = len(components) != len(elements) or np.allclose(S, np.eye(len(elements)))
+        if self.basis_is_trivial:
+            components, S = [v.Component(el, {el: 1.0}) for el in elements], np.eye(len(elements))
+        elif np.linalg.matrix_rank(S) < len(components):
             raise ConditionError(
                 f"Component basis is linearly dependent (rank {np.linalg.matrix_rank(S)} < "
-                f"{n_components}); components {[str(c) for c in basis_components]} do not "
-                f"independently span the non-vacant element space {nonvacant_elements}.")
-        if np.allclose(S, np.eye(n_elements)):
-            _use_trivial_basis()
-            return
-        self.basis_components = basis_components
-        self.basis_component_index = {str(c): i for i, c in enumerate(basis_components)}
+                f"{len(components)}); components {[str(c) for c in components]} do not "
+                f"independently span the non-vacant element space {elements}.")
+        self.basis_components = components
+        self.basis_component_index = {str(c): i for i, c in enumerate(components)}
         self.component_basis = S
         self.component_basis_inv_T = np.linalg.inv(S.T)
-        self.component_molar_masses = S @ np.asarray(self.molar_masses, dtype=float)
-        self.basis_is_trivial = False
+        self.component_molar_masses = S @ self.molar_masses
+        # Over the elements: the coefficients of the moles of a component, those of the moles that it is a fraction
+        # of, and its molar mass. An element that is not a component is a fraction of the atoms.
+        moles_of_all = self.component_basis_inv_T.sum(axis=0)
+        self.component_rows = {el: (row, np.ones(len(elements)), mass)
+                               for el, row, mass in zip(elements, np.eye(len(elements)), self.molar_masses)}
+        self.component_rows.update({str(c): (row, moles_of_all, mass) for c, row, mass in
+                                    zip(components, self.component_basis_inv_T, self.component_molar_masses)})
 
     def update_parameters(self, parameters):
         new_param_symbols, new_param_values = extract_parameters(parameters)

@@ -6,7 +6,7 @@ from pycalphad.property_framework.computed_property import LinearCombination
 from pycalphad.property_framework.units import Q_
 import pycalphad.variables as v
 from collections.abc import Iterable
-from typing import cast, List, NamedTuple, Optional, TYPE_CHECKING
+from typing import List, NamedTuple, Optional, TYPE_CHECKING
 import warnings
 import os
 
@@ -59,6 +59,7 @@ class ConditionRows(NamedTuple):
     fixed_chempot_indices: np.ndarray  # elements with a prescribed chemical potential
     chempot_coefficients: np.ndarray  # of the chemical potentials mu of the elements: coefficients . mu = rhs
     chempot_rhs: np.ndarray
+    fraction_names: tuple = ()  # the conditions that the rows of the fractions are of
 
     def of_mole_fractions(self):
         """
@@ -80,33 +81,27 @@ def condition_rows(conds, phase_records, chemical_potentials):
     are written to chemical_potentials. State variables and phase-local conditions are not part of them.
 
     `phase_records` (a PhaseRecordFactory or PhaseRecord) has the components that the conditions are about: the
-    elements, or a basis of as many combinations of them (S, with one row of elements per component). The moles of
-    the components are inv(S.T) . n, so every condition on them is one on the elements:
-    N(c) = k is inv(S.T)[c] . n = k, X(c) = k is (inv(S.T)[c] - k sum(inv(S.T))) . x = 0,
-    W(c) = k is (M(c) inv(S.T)[c] - k M) . x = 0 with the molar masses M, B(c) = k is M(c) inv(S.T)[c] . n = k,
-    B = k is M . n = k, and MU(c) = k is S[c] . mu = k.
+    elements, or a basis of as many combinations of them (S, with one row of elements per component). The moles,
+    the mass or a fraction of components is a linear combination of the moles of the elements or the ratio of two
+    (the `coefficients` of the property): numerator . n = value, or (numerator - value * denominator) . x = 0.
+    MU(c) = k is S[c] . mu = k.
     """
+    phase_records = getattr(phase_records, 'phase_record_factory', phase_records)
     elements = list(phase_records.nonvacant_elements)
-    molar_masses = np.asarray(phase_records.molar_masses)
-    moles_of = np.asarray(phase_records.component_basis_inv_T)
-    moles_of_all = moles_of.sum(axis=0)
-    fractions, amounts, chempots, fixed_chempot_indices = [], [], [], []
+    components = phase_records.basis_component_index
+    fractions, amounts, chempots, fixed_chempot_indices, names = [], [], [], [], []
 
-    def component(species):
-        if str(species) not in phase_records.basis_component_index:
-            raise ConditionError(f"{str(species)!r} is not one of the components {list(phase_records.basis_component_index)}")
-        return phase_records.basis_component_index[str(species)]
-
-    conds, absent = Conditions.without_absent_components(conds, list(phase_records.basis_component_index))
+    conds, absent = Conditions.without_absent_components(conds, list(components))
     # A component with no amount takes with it the elements that only such components have: those are absent, with
     # the chemical potential ABSENT_POTENTIAL. One whose elements the other components have too is not: that it
     # has no amount is a condition like any other (the oxygen beyond the oxides of a join).
     basis = np.asarray(phase_records.component_basis)
-    present = [idx for name, idx in phase_records.basis_component_index.items() if name not in absent]
-    for idx in (phase_records.basis_component_index[name] for name in absent):
-        own = [el for el in np.flatnonzero(basis[idx]) if not np.any(basis[present, el])]
+    present = [idx for name, idx in components.items() if name not in absent]
+    for name in absent:
+        own = [el for el in np.flatnonzero(basis[components[name]]) if not np.any(basis[present, el])]
         if len(own) == 0:
-            fractions.append((moles_of[idx], 0.0))
+            fractions.append((phase_records.component_rows[name][0], 0.0))
+            names.append(str(v.X(name)))
         for el in own:
             fixed_chempot_indices.append(int(el))
             chemical_potentials[el] = ABSENT_POTENTIAL
@@ -117,7 +112,7 @@ def condition_rows(conds, phase_records, chemical_potentials):
         value = float(np.asarray(value).flat[0])
         if isinstance(key, (str, v.IndependentPotential, v.SiteFraction)) or getattr(key, 'phase_name', None) is not None:
             continue
-        elif isinstance(key, v.ChemicalPotential):
+        if isinstance(key, v.ChemicalPotential):
             constituents = {el: amount for el, amount in key.species.constituents.items() if el != 'VA'}
             if len(constituents) == 1:
                 (el, amount), = constituents.items()
@@ -125,41 +120,27 @@ def condition_rows(conds, phase_records, chemical_potentials):
                 chemical_potentials[elements.index(el)] = value / amount
             else:
                 chempots.append(([constituents.get(el, 0.0) for el in elements], value))
-        elif isinstance(key, v.MassFraction):
-            idx = component(key.species)
-            fractions.append((phase_records.component_molar_masses[idx] * moles_of[idx] - value * molar_masses, 0.0))
-        elif isinstance(key, v.MoleFraction):
-            if phase_records.basis_is_trivial:
-                fractions.append((moles_of[component(key.species)], value))
-            else:
-                fractions.append((moles_of[component(key.species)] - value * moles_of_all, 0.0))
-        elif isinstance(key, v.Mass):
-            species = getattr(key, 'species', None)
-            amounts.append((molar_masses if species is None else
-                            phase_records.component_molar_masses[component(species)] * moles_of[component(species)], value))
-        elif isinstance(key, v.Moles):
-            species = getattr(key, 'species', None)
-            amounts.append((np.ones(len(elements)) if species is None else moles_of[component(species)], value))
-        elif isinstance(key, LinearCombination):
-            # sum(a X(c)) + constant = value, or (sum(a X(c)) + constant) / X(d) = value, times the moles of all
-            coefficients = np.zeros(len(elements))
-            constant = 0.0
-            for symbol, coefficient in zip(key.symbols, key.coefs):
-                if symbol == 1:
-                    constant = float(coefficient)
-                else:
-                    coefficients = coefficients + float(coefficient) * moles_of[component(symbol.species)]
-            if key.denominator == 1:
-                fractions.append((coefficients - (value - constant) * moles_of_all, 0.0))
-            else:
-                fractions.append((coefficients + constant * moles_of_all - value * moles_of[component(key.denominator.species)], 0.0))
-        else:
+            continue
+        if not hasattr(key, 'coefficients'):
             raise ValueError(f'Unsupported condition {key}')
+        for symbol in getattr(key, 'symbols', [key]):
+            if getattr(symbol, 'species', None) is not None and str(symbol.species) not in components:
+                raise ConditionError(f"{str(symbol.species)!r} is not one of the components {list(components)}")
+        numerator, denominator = key.coefficients(phase_records)
+        if denominator is None:
+            amounts.append((numerator, value))
+        else:
+            # The mole fraction of an element stays numerator . x = value: the solver balances the dependent
+            # element in place of the largest of them (SystemSpecification)
+            plain = phase_records.basis_is_trivial and isinstance(key, v.MoleFraction)
+            fractions.append((numerator, value) if plain else (numerator - value * denominator, 0.0))
+            names.append(str(key))
 
     def rows(pairs):
         return (np.array([coefficients for coefficients, _ in pairs], dtype=np.float64).reshape(-1, len(elements)),
                 np.array([rhs for _, rhs in pairs], dtype=np.float64))
-    return ConditionRows(*rows(fractions), *rows(amounts), np.array(fixed_chempot_indices, dtype=np.int32), *rows(chempots))
+    return ConditionRows(*rows(fractions), *rows(amounts), np.array(fixed_chempot_indices, dtype=np.int32),
+                         *rows(chempots), tuple(names))
 
 
 class Conditions:
@@ -259,6 +240,30 @@ class Conditions:
             warnings.warn(f"Some specified compositions are below the minimum allowed composition of {minimum}.")
         return within
 
+    def _check(self, prop, value):
+        "Raise a ConditionError for a condition on what the system does not have, or with a value that it cannot have."
+        components = self._wks.components
+        symbols = [symbol for symbol in prop.symbols if symbol != 1] if isinstance(prop, LinearCombination) else [prop]
+        for symbol in symbols:
+            species = getattr(symbol, 'species', None)
+            phase_name = getattr(symbol, 'phase_name', None)
+            if isinstance(symbol, v.SiteFraction):
+                if symbol not in self._wks.models[phase_name].variables:
+                    raise ConditionError(f'{symbol} refers to non-existent constituent')
+            elif phase_name is not None and (symbol is not prop or isinstance(symbol, v.Moles)):
+                raise ConditionError(f'{symbol} is of one phase: moles, masses and the terms of a linear combination can only be of the system')
+            elif species is not None and species.number_of_atoms == 0:
+                raise ConditionError(f'{symbol}: pure vacancy components cannot be conditions')
+            elif isinstance(symbol, v.ChemicalPotential):
+                # Of any combination of the elements of the components, not only of a component
+                missing = set(species.constituents) - {'VA'} - {el for component in components for el in component.constituents}
+                if missing:
+                    raise ConditionError(f'{symbol} refers to non-existent elements {sorted(missing)}')
+            elif species is not None and species not in components:
+                raise ConditionError(f'{symbol} refers to non-existent component')
+        if isinstance(prop, v.Moles) and np.any(np.asarray(value.magnitude) <= 0):
+            raise ConditionError(f'{prop} must be positive, got {value}')
+
     def __setitem__(self, item, value):
         prop = as_property(item)
         if isinstance(prop, (v.MoleFraction, v.MassFraction, v.SiteFraction)):
@@ -274,44 +279,7 @@ class Conditions:
 
         value = as_quantity(prop, value).to(prop.implementation_units)
 
-        if isinstance(prop, (v.MoleFraction, v.MassFraction)) and prop.species not in self._wks.components:
-            raise ConditionError('{} refers to non-existent component'.format(prop))
-        if isinstance(prop, v.ChemicalPotential) and prop.species not in self._wks.components:
-            # MU(component) is well-defined for any component over the system's elements
-            # (a fixed linear combination of element chemical potentials), even if the
-            # component is not part of the (possibly redefined) component basis.
-            active_elements = set()
-            for comp in self._wks.components:
-                active_elements.update(comp.constituents.keys())
-            missing = set(prop.species.constituents.keys()) - {'VA'} - active_elements
-            if missing:
-                raise ConditionError(f'{prop} refers to non-existent elements {sorted(missing)}')
-
-        if isinstance(prop, LinearCombination):
-            for symbol in prop.symbols:
-                if symbol == 1:
-                    continue
-                if symbol.phase_name is not None:
-                    raise ConditionError(f'{symbol} in {item} is phase-local; linear combination conditions only support overall mole fractions')
-                if symbol.species not in self._wks.components:
-                    raise ConditionError(f'{symbol} in {item} refers to non-existent component')
-
-        if isinstance(prop, v.Moles) and getattr(prop, "phase_name", None) is not None:
-            raise ConditionError(f"{prop}: phase-local moles conditions are not supported")
-
-        if isinstance(prop, (v.Moles, v.MassFraction, v.MoleFraction, v.ChemicalPotential)) and getattr(prop, "species", None) is not None:
-            if prop.species.number_of_atoms == 0:
-                raise ConditionError(f"{prop}: pure vacancy components cannot be conditions")
-            # ChemicalPotential of a non-basis component is allowed (validated above)
-            if not isinstance(prop, v.ChemicalPotential) and prop.species not in self._wks.components:
-                raise ConditionError(f"{prop} refers to non-existent component")
-
-        if isinstance(prop, v.SiteFraction) and prop not in self._wks.models[prop.phase_name].variables:
-            raise ConditionError('{} refers to non-existent constituent'.format(prop))
-
-        if isinstance(prop, v.Moles) and np.any(np.asarray(value.magnitude) <= 0):
-            raise ConditionError('{} must be positive, got {}'.format(prop, value))
-
+        self._check(prop, value)
         entry = ConditionsEntry(prop=prop, value=value)
 
         idx = self._find_matching_index(prop)

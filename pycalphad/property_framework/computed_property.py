@@ -220,6 +220,16 @@ class LinearCombination:
     def shape(self):
         return tuple()
 
+    def coefficients(self, phase_record):
+        "Coefficients of the numerator and of the denominator over the nonvacant elements (v.MolesRatio.coefficients)."
+        numerator = 0.0
+        for symbol, coef in zip(self.symbols[:-1], self.coefs[:-1]):
+            moles, moles_of_all = symbol.coefficients(phase_record)
+            numerator = numerator + coef * moles
+        # The constant is of the mole fractions, which add up to one
+        numerator = numerator + self.coefs[-1] * moles_of_all
+        return numerator, moles_of_all if self.denominator == S.One else self.denominator.coefficients(phase_record)[0]
+
     def compute_property(self, compsets: List[CompositionSet], cur_conds: Dict[str, float], chemical_potentials: npt.ArrayLike) -> npt.ArrayLike:
         result = 0.0
         for symbol, coef in zip(self.symbols, self.coefs):

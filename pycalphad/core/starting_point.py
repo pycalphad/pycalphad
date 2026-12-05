@@ -29,12 +29,7 @@ def global_min_is_possible(conditions, state_variables):
     global_min = True
     for cond in conditions.keys():
         if cond in state_variables or \
-           isinstance(cond, v.MoleFraction) or \
-           isinstance(cond, v.MassFraction) or \
-           isinstance(cond, v.SiteFraction) or \
-           isinstance(cond, LinearCombination) or \
-           isinstance(cond, v.ChemicalPotential) or \
-           isinstance(cond, v.Moles):
+           isinstance(cond, (v.MolesRatio, v.SiteFraction, LinearCombination, v.ChemicalPotential)):
             continue
         global_min = False
     return global_min
@@ -73,23 +68,15 @@ def starting_point(conditions, state_variables, phase_records, grid):
         len(nonvacant_elements) + 1)  # +1 is to accommodate the degenerate degree of freedom at the invariant reactions
     coord_dict['component'] = nonvacant_elements
     conds_as_strings = [str(k) for k in conditions.keys()]
-    # At least one condition must be extensive, otherwise the intensive set is rank-deficient
-    number_dof = len(nonvacant_elements)
-    num_extensive = 0
-    for cond in conditions.keys():
-        if getattr(cond, 'phase_name', None) is not None:
-            # Phase-local conditions do not reduce the total (global) degrees of freedom
-            continue
-        if isinstance(cond, (v.MoleFraction, v.MassFraction, v.ChemicalPotential, LinearCombination)):
-            number_dof -= 1
-        elif isinstance(cond, v.Moles):  # extensive: total N or component N(i) (future B/B(i))
-            number_dof -= 1
-            num_extensive += 1
-    if num_extensive < 1:
+    # The conditions on the system (not those on one phase) determine the amounts of the elements: one for each of
+    # them, of which at least one on an amount or a mass, as fractions and potentials do not tell its size
+    of_system = [cond for cond in conditions if getattr(cond, 'phase_name', None) is None
+                 and isinstance(cond, (v.MolesRatio, v.ChemicalPotential, LinearCombination))]
+    if not any(isinstance(cond, v.Moles) for cond in of_system):
         raise ConditionError(
             'At least one extensive condition fixing the system size must be specified '
             '(e.g. v.N or v.Moles(component)); only intensive conditions were given.')
-    if number_dof != 0:
+    if len(of_system) != len(nonvacant_elements):
         raise ValueError('Number of degrees of freedom is not zero')
 
     ds_vars = {'NP':     (conds_as_strings + ['vertex'], np.empty(grid_shape + (len(nonvacant_elements)+1,))),

@@ -2,7 +2,7 @@ import math
 import warnings
 from collections import OrderedDict, Counter, defaultdict
 from copy import copy
-from typing import Optional, Tuple, Type, TypeVar, Union
+from typing import Optional, TypeVar, Union
 
 import numpy as np
 from symengine import Basic

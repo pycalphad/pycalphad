@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 from pycalphad import Workspace, variables as v
 from pycalphad.core.errors import ConditionError
+from pycalphad.property_framework import as_property, JanssonDerivative
 from pycalphad.tests.fixtures import select_database, load_database
 
 
@@ -520,6 +521,8 @@ def test_component_with_no_amount_takes_its_own_elements_along(load_database):
     for conds, binary in (({v.X(B2O3): 0}, ao2), ({v.X(AO2): 1}, ao2), ({v.X(B2O3): 1}, b2o3), ({v.X(AO2): 0}, b2o3)):
         wks = Workspace(dbf, [AO2, B2O3, O2, 'VA'], phases, {**state, **conds, v.X(O2): 0})
         _assert_props_match(wks, binary, ['GM'], atol=1e-6)
+        # As on an edge of the composition space of the elements, there is no derivative along the fraction
+        assert np.isnan(wks.get(JanssonDerivative(as_property('GM'), next(iter(conds)))))
 
 
 @select_database("ao2_b2o3_fictitious.tdb")
