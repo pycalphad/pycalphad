@@ -1684,6 +1684,17 @@ def test_never_disorder_magnetic_disordered_part(load_database):
     check_energy(mod, dof, -24257.164)
 
 
+@select_database("AlFe-09Sun.tdb")
+def test_ordered_magnetic_parameters_with_magnetic_type_of_disordered_part(load_database):
+    """Magnetic parameters of ordered BCC_4SL count with the magnetic type of its disordered part A2_4SL (gh-318)."""
+    mod = Model(load_database(), ['AL', 'FE', 'VA'], 'BCC_4SL')
+    y_fe = [0.95, 0.95, 0.9, 0.15]
+    dof = {v.T: 300.0, v.Y('BCC_4SL', 4, v.Species('VA')): 1.0,
+           **{v.Y('BCC_4SL', i, v.Species(sp)): (y if sp == 'FE' else 1 - y) for i, y in enumerate(y_fe) for sp in ('FE', 'AL')}}
+    check_output(mod, dof, 'TC', 762.27203)
+    check_energy(mod, dof, -29127.664)
+
+
 @select_database("GaNi-25Hao-3g.tdb")
 def test_partitioned_einstein_energy_from_disordered_part(load_database):
     """Ordered BCC_4SL gets the LNTHETA1/THETAF1 Einstein energy of its disordered part (gh-318)."""
