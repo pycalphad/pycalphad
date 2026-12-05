@@ -737,8 +737,8 @@ class Model(object):
         toop_correction = S.Zero
         active_subl_comps = sorted(phase.constituents[sublattice_index].intersection(self.components))
         for k in filter(toop_filter, active_subl_comps):
-            toop_correction += v.Y(self.phase_name, sublattice_index, k)
-        return v.Y(self.phase_name, sublattice_index, i) + toop_correction
+            toop_correction += v.Y(phase.name, sublattice_index, k)
+        return v.Y(phase.name, sublattice_index, i) + toop_correction
 
     def _sigma_ij(self, phase, sublattice_index, i, j):
         # Compute the correction for Kohler-type approximation between species i and j
@@ -753,7 +753,7 @@ class Model(object):
         kohler_correction = S.Zero
         active_subl_comps = sorted(phase.constituents[sublattice_index].intersection(self.components))
         for k in filter(kohler_filter, active_subl_comps):
-            kohler_correction += v.Y(self.phase_name, sublattice_index, k)
+            kohler_correction += v.Y(phase.name, sublattice_index, k)
         return 1 -  kohler_correction
 
     def _alpha_ij_Q(self, phase, sublattice_index, i, j, q_ij, exp_i, exp_j):
@@ -781,9 +781,10 @@ class Model(object):
             (where("parameter_type") == "QKT") &
             (where('constituent_array').test(self._array_validity))
         )
-        param_search = dbe.search
+        return self._partitioned_sum(self._kohler_toop_terms, phase, dbe.search, param_query, extensive=True)
 
-        params = param_search(param_query)
+    def _kohler_toop_terms(self, phase, param_search, params):
+        "Kohler-Toop sum of the given parameters of the phase."
         kohler_toop_xs = S.Zero
         for param in params:
             mixing_term = S.One
@@ -829,12 +830,16 @@ class Model(object):
         therefore use partitioned properties, see Section 5.8.6 of Lukas, Fries and Sundman.
         Only ``extensive`` sums (e.g. G, V0) scale the disordered part to the formula unit of the ordered phase.
         """
-        ordered = self._redlich_kister_terms(phase, param_search, param_search(param_query))
+        return self._partitioned_sum(self._redlich_kister_terms, phase, param_search, param_query, extensive)
+
+    def _partitioned_sum(self, terms, phase, param_search, param_query, extensive):
+        "Sum of ``terms(phase, param_search, params)`` of the matching parameters, partitioned in an ordered phase."
+        ordered = terms(phase, param_search, param_search(param_query))
         part = getattr(self, '_partition', None)
         if part is None or phase.name != self.phase_name:
             return ordered
         disordered_params = self._disordered_part_parameters(param_search, param_query)
-        disordered = self._redlich_kister_terms(part['disordered_phase'], param_search, disordered_params)
+        disordered = terms(part['disordered_phase'], param_search, disordered_params)
         disordered = disordered.xreplace(part['disordered_to_quasi'])
         if extensive:
             disordered *= part['formula_units_ratio']

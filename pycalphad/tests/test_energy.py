@@ -1692,3 +1692,22 @@ def test_partitioned_einstein_energy_from_disordered_part(load_database):
     dof = {v.T: 300.0, v.Y('BCC_4SL', 4, v.Species('VA')): 1.0,
            **{v.Y('BCC_4SL', i, v.Species(sp)): (y if sp == 'NI' else 1 - y) for i, y in enumerate(y_ni) for sp in ('NI', 'GA')}}
     check_energy(mod, dof, -48006.798)
+
+
+def test_kohler_toop_parameters_of_disordered_part():
+    "Kohler-Toop (QKT) parameters of the disordered part count in the ordered phase of a partitioned model."
+    dbf = Database()
+    dbf.elements = {'A', 'B'}
+    dbf.species = {v.Species('A'), v.Species('B')}
+    hints = {'ordered_phase': 'ORD', 'disordered_phase': 'DIS'}
+    dbf.add_phase('DIS', {**hints, 'chemical_groups': {v.Species('A'): 1, v.Species('B'): 1}}, [1])
+    dbf.add_phase_constituents('DIS', [['A', 'B']])
+    dbf.add_phase('ORD', dict(hints), [0.5, 0.5])
+    dbf.add_phase_constituents('ORD', [['A', 'B'], ['A', 'B']])
+    # Binary Kohler-Toop term with exponents (1, 0): x_A*x_B*Q*(1 + x_A - x_B)/2 = Q*x_A**2*x_B
+    dbf.add_parameter('QKT', 'DIS', [['A', 'B']], None, -10000, exponents=[1, 0])
+    # Fully ordered A:B has x_A = x_B = 1/2, so the excess energy is -10000*(1/2)**2*(1/2) = -1250
+    ordered = {v.Y('ORD', 0, 'A'): 1, v.Y('ORD', 0, 'B'): 0, v.Y('ORD', 1, 'A'): 0, v.Y('ORD', 1, 'B'): 1}
+    assert np.isclose(float(Model(dbf, ['A', 'B'], 'ORD').models['xsmix'].xreplace(ordered)), -1250)
+    disordered = {v.Y('DIS', 0, 'A'): 0.5, v.Y('DIS', 0, 'B'): 0.5}
+    assert np.isclose(float(Model(dbf, ['A', 'B'], 'DIS').models['xsmix'].xreplace(disordered)), -1250)
