@@ -4,6 +4,7 @@ cimport numpy as np
 from pycalphad.core.composition_set cimport CompositionSet
 from pycalphad.core.phase_rec cimport PhaseRecord
 from pycalphad.core.constants import ABSENT_POTENTIAL, MIN_DRIVING_FORCE, MIN_SITE_FRACTION
+from scipy.linalg import block_diag
 cimport scipy.linalg.cython_lapack as cython_lapack
 from libc.stdlib cimport malloc, free
 from libc.math cimport isnan, sqrt, fabs, fmax, fmin, exp, log, frexp, ldexp, INFINITY
@@ -960,6 +961,8 @@ cdef class SystemState:
         cdef double[::1, :] compositions = np.zeros((num_rows, num_free), order='F')
         cdef double[::1] energies = np.zeros(num_rows)
         cdef bint finite = True
+        cdef bint linear_moles = True
+        cdef int rank
         self.compsets = compsets
         for compset in compsets:
             compset.fixed = False
@@ -1008,13 +1011,62 @@ cdef class SystemState:
                 energies[idx] -= self.chemical_potentials[comp_idx] * csst.masses[comp_idx]
             energies[idx] /= csst.moles_normalization
             finite = finite and fabs(energies[idx]) < INFINITY
+            linear_moles = linear_moles and compset.phase_record.linear_moles
         # Start from the hyperplane through the composition sets. The solver changes the chemical potentials as little
         # as the equilibrium needs, so where it leaves them undetermined they stay near this starting point. A
         # component that is dilute in every composition set does not tilt it.
         if finite and num_free > 0:
-            lstsq(&compositions[0, 0], num_rows, num_free, &energies[0], sqrt(DBL_EPSILON), False)
+            points = None if linear_moles else np.array(compositions)
+            rank = lstsq(&compositions[0, 0], num_rows, num_free, &energies[0], sqrt(DBL_EPSILON), False)
             for i in range(num_free):
                 self.chemical_potentials[spec.free_chemical_potential_indices[i]] = energies[i]
+            # The step of a composition set whose moles are not linear in its site fractions depends on the chemical
+            # potentials that it starts from: their curvature is part of its phase matrix (compute_phase_matrix)
+            if rank < num_free and not linear_moles:
+                self.tangent_hyperplane(spec, points, rank)
+
+    cdef void tangent_hyperplane(self, SystemSpecification spec, object points, int rank):
+        """
+        The composition sets are too few for one hyperplane through them (`points`: their rows of the free chemical
+        potentials, of rank `rank`; chemical_potentials has the one of least norm). Take of those the one that the
+        composition sets are most nearly in internal equilibrium with: if they are the state of an equilibrium, its
+        chemical potentials.
+
+        The gradient of G - mu.N of a composition set in internal equilibrium is along the gradients of its
+        constraints, but for constituents at the lower limit, which need not be stationary. The least squares are in
+        the natural metric of the site fractions, sqrt(y). Where the gradients do not tell either (the potential of
+        what no composition set can take up), the least norm stays.
+        """
+        cdef CompositionSet compset
+        cdef CompsetState csst
+        cdef double[::1] x
+        cdef int idx, i
+        cdef int num_statevars = spec.num_statevars
+        free = np.asarray(spec.free_chemical_potential_indices)
+        open_directions = np.linalg.svd(points)[2][rank:].T
+        of_potentials, of_multipliers, gradients = [], [], []
+        for idx in range(len(self.compsets)):
+            compset = self.compsets[idx]
+            csst = self.cs_states[idx]
+            x = self.dof[idx, :compset.dof.shape[0]]
+            compset.phase_record.formulagrad(csst.grad, x)
+            compset.phase_record.formulamoles_jac(csst.mass_jac, x)
+            compset.phase_record.internal_cons_jac(csst.cons_jac_tmp, x)
+            if compset.num_phase_local_conditions > 0:
+                compset.phase_record.phase_local_cons_jac(csst.phase_local_jac_tmp, x, compset.phase_local_cons_jac)
+            y = np.asarray(x)[num_statevars:]
+            metric = np.where(y > AT_LOWER_LIMIT, np.sqrt(y), 0)[:, np.newaxis]
+            moles = np.asarray(csst.mass_jac)[:, num_statevars:]
+            constraints = np.concatenate([csst.cons_jac_tmp, csst.phase_local_jac_tmp])[:, num_statevars:]
+            of_potentials.append(metric * (moles[free].T @ open_directions))
+            of_multipliers.append(metric * constraints.T)
+            gradients.append(metric[:, 0] * (np.asarray(csst.grad)[num_statevars:] - np.asarray(self.chemical_potentials) @ moles))
+        # The unknowns: the hyperplane along the open directions, and the multipliers of the constraints of every set
+        matrix = np.hstack([np.concatenate(of_potentials), block_diag(*of_multipliers)])
+        solution = np.linalg.lstsq(matrix, np.concatenate(gradients), rcond=sqrt(DBL_EPSILON))[0]
+        change = open_directions @ solution[:open_directions.shape[1]]
+        for i in range(free.shape[0]):
+            self.chemical_potentials[free[i]] += change[i]
 
     def __getstate__(self):
         return (self.compsets, self.cs_states, np.asarray(self.dof), self.iteration, np.array(self.times_compset_added),
