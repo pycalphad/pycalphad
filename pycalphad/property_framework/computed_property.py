@@ -70,10 +70,7 @@ class ModelComputedProperty(object):
             return None
 
     def _is_molar(self) -> bool:
-        # TODO: this is kind of a hack until we have proper suffix-normalization support on conditions and is used to detect when a property should be normalized by the number of atoms.
-        # Molar (per-mole-atom) quantities carry per-mole implementation units (e.g. 'J / mol').
-        # Extensive quantities (G, H) do not. Mirrors the test in property_framework/units.py.
-        # Sort of a hack until we have proper suffix support
+        "Whether the property is per mole of atoms, by its units (as in units.py). TODO: suffixes that say how a property is normalized."
         return '/ mol' in str(self.implementation_units)
 
     def compute_property(self, compsets: List[CompositionSet], cur_conds: Dict[str, float], chemical_potentials: npt.ArrayLike) -> npt.ArrayLike:
@@ -81,15 +78,8 @@ class ModelComputedProperty(object):
             return np.nan
         if self.phase_name is None:
             result = np.sum([compset.NP*self._compute_per_phase_property(compset, cur_conds) for compset in compsets])
-            if self._is_molar():
-                # The total system amount, N, is counted from the elemental amounts
-                # in the composition sets; a global N condition is not required to exist.
-                system_amount = np.sum([compset.NP * np.sum(compset.X) for compset in compsets])
-                if system_amount != 0:
-                    result = result / system_amount
-                else:
-                    raise ValueError(f"The system has zero moles. Got composition sets: {compsets}")
-            return result
+            # Per mole of atoms of the system, of which there need not be one mole
+            return result / v.N.compute_property(compsets, cur_conds, chemical_potentials) if self._is_molar() else result
         else:
             tokens = self.phase_name.split('#')
             phase_name = tokens[0]
@@ -114,6 +104,7 @@ class ModelComputedProperty(object):
 
         # Sundman et al, 2015, Eq. 73
         jansson_derivative = np.nan
+        total = 0.0
         for idx, compset in enumerate(compsets):
             grad_value = grad_values[idx]
             if grad_value is None or (compset.NP == 0 and not (compset.fixed)):
@@ -126,21 +117,18 @@ class ModelComputedProperty(object):
             delta_sitefracs = deltas.delta_sitefracs[idx]
 
             if self.phase_name is None:
+                total += compset.NP * func_value
                 jansson_derivative += deltas.delta_phase_amounts[idx] * func_value
                 jansson_derivative += compset.NP * np.dot(deltas.delta_statevars, grad_value[:len(state_variables)])
                 jansson_derivative += compset.NP * np.dot(delta_sitefracs, grad_value[len(state_variables):])
             else:
                 jansson_derivative += np.dot(deltas.delta_statevars, grad_value[:len(state_variables)])
                 jansson_derivative += np.dot(delta_sitefracs, grad_value[len(state_variables):])
-        if (self.phase_name is None) and self._is_molar() and not np.isnan(jansson_derivative):
-            # The accumulated value is the derivative of the extensive quantity B = sum(NP*q).
-            # N is held fixed by the equilibrium system (dN == 0 along the perturbation),
-            # so the molar derivative is exactly dB / N. No quotient rule is needed.
-            system_amount = np.sum([compset.NP * np.sum(compset.X) for compset in compsets])
-            if system_amount != 0:
-                jansson_derivative /= system_amount
-            else:
-                raise ValueError(f"The system has zero moles. Got composition sets: {compsets}")
+        if self.phase_name is None and self._is_molar():
+            # Per mole of atoms of the system. Their number, the sum of the amounts of the composition sets, changes
+            # too unless it is what is prescribed: the quotient rule.
+            moles = v.N.compute_property(compsets, cur_conds, chemical_potentials)
+            jansson_derivative = (jansson_derivative - total / moles * np.sum(deltas.delta_phase_amounts)) / moles
         return jansson_derivative
 
     def _compute_per_phase_property(self, compset: CompositionSet, cur_conds: Dict[str, float]) -> float:

@@ -687,9 +687,9 @@ def test_intensive_only_conditions_raises(load_database):
 
 @select_database("alzn_mey.tdb")
 def test_jansson_derivatives_with_the_moles_of_a_component_prescribed(load_database):
-    "The moles of the system then change with a fraction of the other component: the derivatives of fractions and amounts are the finite differences."
+    "The moles of the system then change with a fraction of the other component: the derivatives of molar properties, fractions and amounts are the finite differences."
     dbf = load_database()
-    properties = [v.X('AL'), v.W('AL'), v.N, v.B, v.NP('FCC_A1')]
+    properties = [as_property('GM'), v.X('AL'), v.W('AL'), v.N, v.B, v.NP('FCC_A1')]
     for fraction, value in ((v.X('ZN'), 0.3), (v.W('ZN'), 0.5)):
         def values(props, step=0.0):
             conds = {v.T: 600, v.P: 1e5, v.Moles('AL'): 0.7, fraction: value + step}
