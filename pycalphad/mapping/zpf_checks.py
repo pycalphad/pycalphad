@@ -39,19 +39,35 @@ Normal checks
     a new node
 """
 
+def _tieline_width(comp_sets: list[CompositionSet]):
+    """
+    Largest difference in a mole fraction between the composition sets
+
+    Unary systems have no width, since phases coexist along univariant lines
+    """
+    if len(comp_sets) < 2 or len(comp_sets[0].X) < 2:
+        return np.inf
+    comps = np.array([np.asarray(cs.X) for cs in comp_sets])
+    return np.amax(np.amax(comps, axis=0) - np.amin(comps, axis=0))
+
 def _degenerate_zero_width_tieline(comp_sets: list[CompositionSet], tol: float = 1e-7):
     """
     Returns True if multiple composition sets all have (nearly) the same composition, within tol in mole fraction
-
-    Unary systems are exempt, since phases coexist along univariant lines
     """
-    if len(comp_sets) < 2:
+    return _tieline_width(comp_sets) < tol
+
+def _tieline_closes_within(zpf_line: ZPFLine, step: float):
+    """
+    Returns True if the tie-line of the zpf line, narrowing as over its last step, would close within the next step
+
+    That is where its region ends (at a pure component, or where two phases reach one composition), and there is
+    no equilibrium beyond
+    """
+    if len(zpf_line.points) < 2:
         return False
-    if len(comp_sets[0].X) < 2:
-        return False
-    comps = np.array([np.asarray(cs.X) for cs in comp_sets])
-    width = np.amax(np.amax(comps, axis=0) - np.amin(comps, axis=0))
-    return width < tol
+    width, prev_width = [_tieline_width(point.stable_composition_sets) for point in zpf_line.points[-1:-3:-1]]
+    last_step = abs(zpf_line.points[-1].get_property(zpf_line.axis_var) - zpf_line.points[-2].get_property(zpf_line.axis_var))
+    return prev_width > width and width * last_step < (prev_width - width) * step
 
 def simple_check_valid_point(step_results: tuple[Point, list[CompositionSet]], **kwargs):
     """
@@ -110,12 +126,11 @@ def simple_check_global_min(step_results: tuple[Point, list[CompositionSet]], **
     if step_results is None:
         return False
 
-    pdens = kwargs.get("pdens", 500)
+    pdens = kwargs.get("pdens", None)
     tol = kwargs.get("tol", 1e-4)
     system_info = kwargs.get("system_info", None)
-    num_candidates = kwargs.get("global_num_candidates", 1)
     new_point, orig_cs = step_results
-    global_test_point = zeq.find_global_min_point(new_point, system_info, pdens, tol, num_candidates)
+    global_test_point = zeq.find_global_min_point(new_point, system_info, pdens, tol)
 
     if global_test_point is not None:
         _log.info(f"Point is not global minimum. Current CS: {new_point.stable_phases}, new CS: {global_test_point.stable_phases}")
@@ -149,11 +164,14 @@ def check_valid_point(zpf_line: ZPFLine, step_results: tuple[Point, list[Composi
     if step_results is None:
         _log.info(f"Invalid equilibrium result, reducing step size from {zpf_line.current_delta} -> {zpf_line.current_delta*delta_scale}")
 
+        # The end of a region, beyond which there is no equilibrium, is approached with smaller steps
+        closing = _tieline_closes_within(zpf_line, zpf_line.current_delta)
         zpf_line.current_delta *= delta_scale
-        if zpf_line.current_delta / axis_delta[zpf_line.axis_var] < min_delta_ratio:
-            _log.info(f"Step size has reached minimum {zpf_line.current_delta}/{axis_delta[zpf_line.axis_var]} = {min_delta_ratio}. Failing ZPF line")
+        delta_ratio = zpf_line.current_delta / axis_delta[zpf_line.axis_var]
+        if delta_ratio < (min_delta_ratio**2 if closing else min_delta_ratio):
+            _log.info(f"Step size has reached minimum {zpf_line.current_delta}/{axis_delta[zpf_line.axis_var]} = {min_delta_ratio}. Ending ZPF line (tie-line closing: {closing})")
 
-            zpf_line.status = ZPFState.FAILED
+            zpf_line.status = ZPFState.REACHED_LIMIT if closing else ZPFState.FAILED
             return None
         zpf_line.status = ZPFState.ATTEMPT_NEW_STEP
     return None
@@ -236,6 +254,51 @@ def _check_axis_values_by_distance(prev_point_vars: dict[v.StateVariable, float]
 
     return dist < dist_threshold
 
+def _leaves_the_line(zpf_line: ZPFLine, new_point: Point, axis_data: Mapping, **kwargs):
+    """
+    Returns True if the new point is more than a step away from where the line through the last two points leads,
+    in the potentials of the axes or in the composition of one of its composition sets
+
+    Something happens in between then, like a miscibility gap that a phase of the zpf line crossed. A step along
+    one axis has no line to leave: its composition sets slide from one field into the next
+    """
+    axis_vars = axis_data["axis_vars"]
+    normalize_factor = kwargs.get("normalize_factor", {av: 1 for av in axis_vars})
+    composition_steps = [normalize_factor[av] for av in axis_vars if isinstance(av, v.MoleFraction) and len(axis_vars) > 1]
+
+    def coordinates(point):
+        coords = [np.squeeze(point.get_property(av)) / normalize_factor[av] for av in axis_vars if not isinstance(av, v.MoleFraction)]
+        for cs in point.stable_composition_sets if len(composition_steps) > 0 else []:
+            coords.extend(np.asarray(cs.X) / min(composition_steps))
+        return np.array(coords, dtype=float)
+
+    if len(zpf_line.points) < 2:
+        return False
+    before, prev, new = coordinates(zpf_line.points[-2]), coordinates(zpf_line.points[-1]), coordinates(new_point)
+    if not (len(before) == len(prev) == len(new)) or np.linalg.norm(prev - before) == 0:
+        return False
+    deviation = np.linalg.norm((new - prev) - (prev - before) * np.linalg.norm(new - prev) / np.linalg.norm(prev - before))
+    if deviation > 1:
+        _log.info(f"New point is {deviation} steps from where the zpf line leads")
+    return deviation > 1
+
+def _node_where_composition_set_jumped(zpf_line: ZPFLine, new_point: Point, axis_vars: list[v.StateVariable]):
+    """
+    The node with the composition set that changed the most since the last point of the zpf line in both of its
+    states, before and after (a phase that crossed its miscibility gap), or None if there is no such node
+    """
+    prev_comp_sets = zpf_line.points[-1].stable_composition_sets
+    new_comp_sets = new_point.stable_composition_sets
+    if len(prev_comp_sets) != len(new_comp_sets):
+        return None
+    changes = [np.amax(np.abs(np.asarray(new_cs.X) - np.asarray(prev_cs.X))) for prev_cs, new_cs in zip(prev_comp_sets, new_comp_sets)]
+    before = prev_comp_sets[int(np.argmax(changes))]
+    cs = CompositionSet(before.phase_record)
+    num_sv = cs.phase_record.num_statevars
+    cs.update(before.dof[num_sv:], 1e-6, new_comp_sets[0].dof[:num_sv])
+    test_point = Point(new_point.global_conditions, new_point.chemical_potentials, new_point.fixed_composition_sets, new_point.free_composition_sets + [cs])
+    return zeq.create_node_from_different_points(test_point, new_comp_sets, axis_vars)
+
 def check_axis_values(zpf_line: ZPFLine, step_results: tuple[Point, list[CompositionSet]], axis_data: Mapping, **kwargs):
     """
     Checks both if axis values are within axis limits and if the axis values hadn"t moved to far from previous point
@@ -270,6 +333,22 @@ def check_axis_values(zpf_line: ZPFLine, step_results: tuple[Point, list[Composi
     prev_point = zpf_line.points[-1]
     new_point_vars = {av: new_point.get_property(av) for av in axis_vars}
     prev_point_vars = {av: prev_point.get_property(av) for av in axis_vars}
+
+    if _leaves_the_line(zpf_line, new_point, axis_data, **kwargs):
+        # A smaller step stays on the line, where the global minimum check shows what happens. Where even the
+        # smallest step leaves it, a composition set went to another composition: the node has both
+        delta_scale = kwargs.get("delta_scale", 0.5)
+        if zpf_line.current_delta * delta_scale >= kwargs.get("min_delta_ratio", 0.1) * axis_delta[zpf_line.axis_var]:
+            zpf_line.current_delta *= delta_scale
+            zpf_line.status = ZPFState.ATTEMPT_NEW_STEP
+            return None
+        new_node = _node_where_composition_set_jumped(zpf_line, new_point, axis_vars)
+        if new_node is not None:
+            new_node_vars = {av: new_node.get_property(av) for av in axis_vars}
+            if _check_axis_values_within_limit(new_node_vars, axis_data) and _check_axis_values_by_distance(new_point_vars, new_node_vars, axis_data, **kwargs):
+                _log.info(f"New node found where a composition set jumped. {new_node.global_conditions}, {new_node.fixed_phases}, {new_node.free_phases}")
+                zpf_line.status = ZPFState.NEW_NODE_FOUND
+                return new_node
 
     if not _check_axis_values_by_distance(prev_point_vars, new_point_vars, axis_data, **kwargs):
         _log.info("Variable more than distance threshold. Failing ZPF line")
@@ -387,16 +466,15 @@ def check_global_min(zpf_line: ZPFLine, step_results: tuple[Point, list[Composit
 
     axis_vars, axis_delta, axis_lims = axis_data["axis_vars"], axis_data["axis_delta"], axis_data["axis_lims"]
     global_check_interval = kwargs.get("global_check_interval", 1)
-    pdens = kwargs.get("pdens", 500)
+    pdens = kwargs.get("pdens", None)
     tol = kwargs.get("tol", 1e-4)
-    num_candidates = kwargs.get("global_num_candidates", 1)
     system_info = kwargs.get("system_info", None)
     do_not_create_node = kwargs.get("do_not_create_node", False)    #For testing/debugging purposes
 
     new_point, orig_cs = step_results
     new_point_vars = {av: new_point.get_property(av) for av in axis_vars}
     if len(zpf_line.points) % global_check_interval == 0:
-        global_test_point = zeq.find_global_min_point(new_point, system_info, pdens, tol, num_candidates)
+        global_test_point = zeq.find_global_min_point(new_point, system_info, pdens, tol)
         if global_test_point is not None:
             _log.info(f"Global min detected. {new_point.stable_phases} -> {global_test_point.stable_phases}")
             # By default, assumed the zpf failed. When we successfully find a new node, then we change this

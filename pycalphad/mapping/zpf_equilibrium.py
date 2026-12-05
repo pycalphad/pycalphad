@@ -6,7 +6,8 @@ import numpy as np
 from pycalphad import calculate, variables as v
 from pycalphad.core.solver import Solver
 from pycalphad.core.composition_set import CompositionSet
-from pycalphad.property_framework.metaproperties import DormantPhase
+from pycalphad.core.eqsolver import add_candidates
+from pycalphad.core.workspace import _starting_grid_density
 from pycalphad.core.constants import COMP_DIFFERENCE_TOL
 from pycalphad.property_framework.computed_property import JanssonDerivative
 
@@ -70,31 +71,22 @@ def update_equilibrium_with_new_conditions(point: Point, new_conditions: dict[v.
     new_point = Point(new_conditions, np.array(results.chemical_potentials), [cs for cs in comp_sets if cs.fixed], [cs for cs in comp_sets if not cs.fixed])
     return new_point, orig_cs
 
-def _find_global_min_cs(point: Point, system_info: dict, pdens = 500, tol = 1e-5, num_candidates = 1):
+def _find_global_min_cs(point: Point, system_info: dict, pdens = None, tol = 1e-5):
     """
-    Finds potential composition set for global min check
-
-    For each possible phase:
-        1. Sample DOF and find CS that maximizes driving force
-        2. Create a DormantPhase with CS and compute driving force with potentials at equilibrium
-            Or check the top N CS that maximizes driving force and compute driving force and take max
-        3. If driving force is positive, then new phase may be stable in when attempting to find a new node
+    The composition set that an equilibrium calculation would add to the point, if any: the grid points of every
+    phase with the largest driving forces, minimized at the chemical potentials of the point (add_candidates).
 
     Parameters
     ----------
     point : Point
         Point to check global min
     system_info : dict
-        Dictionary containing information for pycalphad.calculate
+        Dictionary containing information for pycalphad.calculate. With "plane" (fractions and their values),
+        composition sets without those fractions are left out.
     pdens : int
-        Sampling density
+        Sampling density. By default that of the starting grid of an equilibrium calculation.
     tol : float
         Tolerance for whether a new CS is considered stable
-    num_candidates : int
-        Number of candidate CS to check driving force
-        To avoid redundant calculations, this will only check driving force
-        for unique phases. So setting this to a high number will not significantly
-        affect performance
 
     Returns
     -------
@@ -104,63 +96,27 @@ def _find_global_min_cs(point: Point, system_info: dict, pdens = 500, tol = 1e-5
 
     None : if no composition set was found below the current chemical potential hyperplane
     """
-    dbf = system_info["dbf"]
-    comps = system_info["comps"]
-    phases = system_info["phases"]
     models = system_info["models"]
     phase_records = system_info["phase_records"]
-
-    # Get driving force and find index that maximized driving force
+    if pdens is None:
+        pdens = {name: _starting_grid_density(model) for name, model in models.items()}
     state_conds = {str(key): point.global_conditions[key] for key in point.global_conditions if map_utils.is_state_variable(key)}
-    samples = calculate(dbf, comps, phases, model=models, phase_records=phase_records, output="GM", to_xarray=False, pdens=pdens, **state_conds)
-    # Since we index y, phase_ids and dGs, we need to make sure they have 
-    # the following shape (where N = number of samples, C = number of components, 
-    # DOF = internal degrees of freedom):
-    # gm - (N,)
-    # x  - (N,C)
-    # y  - (N,DOF)
-    # phase_ids - (N,)
-    # mu - (C,)     mu is from point, so no N
-    # dGs - (N,)
-    # For most systems, these shapes are given after squeezing, however, two special cases exists:
-    # a) Unaries, where C = 1, so squeezing x will give a shape of (N,) and mu will give a scalar
-    # b) Single stoichiometric phase where DOF = 1, so squeezing y will give (N,)
-    #       Sampling a single stoichiometric phase may also give N = 1 as well
-    gm = np.atleast_1d(np.squeeze(samples.GM))
-    # Reshape x to 2D array of (N,C)
-    x = np.reshape(samples.X, (gm.shape[0], -1))
-    # Reshape y to 2D array of (N,DOF)
-    y = np.reshape(samples.Y, (gm.shape[0], -1))
-
-    phase_ids = np.atleast_1d(np.squeeze(samples.Phase))
-    mu = np.atleast_1d(np.squeeze(point.chemical_potentials))
-    dGs = np.dot(x, mu) - gm
-
-    # Get the sample with the largest driving force for each candidate phase
-    # from the top num_candidates samples by driving force.
-    # Avoid sorting the whole list for performance.
-    num_candidates = np.amin([num_candidates, len(dGs)])
-    threshold = np.partition(dGs, -num_candidates)[-num_candidates]
-    top_indices = np.flatnonzero(dGs >= threshold)
-    sorted_indices = top_indices[np.argsort(dGs[top_indices], kind='stable')[::-1]][:num_candidates]
-    sorted_phases = phase_ids[sorted_indices]
-    unique_phases = np.unique(sorted_phases)
-    phase_indices = [np.argmax(sorted_phases == p) for p in unique_phases]
-
+    grid = calculate(system_info["dbf"], system_info["comps"], system_info["phases"], model=models, phase_records=phase_records,
+                     output="GM", to_xarray=False, pdens=pdens, **state_conds)
+    chemical_potentials = np.array(np.atleast_1d(np.squeeze(point.chemical_potentials)), dtype=np.float64)
+    composition_sets = list(point.stable_composition_sets)
+    add_candidates(composition_sets, phase_records, grid, (0,) * (grid.GM.ndim - 1), chemical_potentials,
+                   map_utils.get_statevars_array(point.global_conditions, phase_records.state_variables), {}, {}, {}, False)
+    # The prescribed fractions that every composition set of the map has by itself (TielineStrategy)
+    plane = [(*key.coefficients(phase_records), value) for key, value in system_info.get("plane", {}).items()]
     cs = None
     dG = 0
-    for phi in phase_indices:
-        index = sorted_indices[phi]
-        test_cs = CompositionSet(phase_records[str(phase_ids[index])])
-        # Create numpy array for site fractions. There seems to be some models where
-        # np.squeeze(points.Y) returns a non-writable array. Not sure why, but when it does,
-        # updating the composition set will fail with a ValueError: buffer source array
-        # is read only. Creating a new array for the site fractions seems to fix this issue
-        site_fracs = np.array(y[index][:test_cs.phase_record.phase_dof], dtype=np.float64)
-        test_cs.update(site_fracs, 1.0, map_utils.get_statevars_array(point.global_conditions, test_cs.phase_record.state_variables))
-        dormant_phase = DormantPhase(test_cs, None)
-        test_dg = point.get_property(dormant_phase.driving_force)
-        _log.debug(f"Testing phase {phase_ids[index]} with dG={dGs[index]} -> {test_dg} for global min.")
+    for test_cs in composition_sets[len(point.stable_composition_sets):]:
+        if any(abs(numerator @ test_cs.X / (denominator @ test_cs.X) - value) > COMP_DIFFERENCE_TOL
+               for numerator, denominator, value in plane):
+            continue
+        test_dg = np.dot(test_cs.X, chemical_potentials) - test_cs.energy
+        _log.debug(f"Testing phase {test_cs.phase_record.phase_name} with dG={test_dg} for global min.")
         if test_dg > dG:
             dG = test_dg
             cs = test_cs
@@ -169,9 +125,10 @@ def _find_global_min_cs(point: Point, system_info: dict, pdens = 500, tol = 1e-5
     if dG < tol:
         return None
     else:
+        map_utils.update_cs_phase_frac(cs, 1.0)
         return cs, dG
     
-def find_global_min_point(point: Point, system_info: dict, pdens = 500, tol = 1e-5, num_candidates = 1):
+def find_global_min_point(point: Point, system_info: dict, pdens = None, tol = 1e-5):
     """
     Checks global min on current point and attempts to find a new point 
     with a new composition set if current point is not global min
@@ -192,11 +149,6 @@ def find_global_min_point(point: Point, system_info: dict, pdens = 500, tol = 1e
         Sampling density
     tol : float
         Tolerance for whether a new CS is considered stable
-    num_candidates : int
-        Number of candidate CS to check driving force
-        To avoid redundant calculations, this will only check driving force
-        for unique phases. So setting this to a high number will not significantly
-        affect performance
 
     Returns
     -------
@@ -206,7 +158,7 @@ def find_global_min_point(point: Point, system_info: dict, pdens = 500, tol = 1e
 
     None : if point is global min or global min was unable to be found
     """
-    min_cs_result = _find_global_min_cs(point, system_info, pdens, tol, num_candidates)
+    min_cs_result = _find_global_min_cs(point, system_info, pdens, tol)
     if min_cs_result is None:
         return None
     else:
