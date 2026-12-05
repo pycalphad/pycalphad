@@ -558,8 +558,8 @@ class Model(object):
 
         Partitioned models have energetic contributions from the ordered compound
         energies/interactions and the disordered compound energies/interactions.
-        The endmembers to choose as the reference is ambiguous. If the current model has
-        an ordered energy as part of a partitioned model, then the model energy
+        The endmembers to choose as the reference is ambiguous. If the current model is
+        the ordered phase of a partitioned model, then the model energy
         contributions are set to ``nan``.
 
         The endmember reference model is built lazily and stored for later re-use
@@ -575,8 +575,8 @@ class Model(object):
             mod_endmember_only.models['idmix'] = 0
             if self._partition is not None:
                 warnings.warn(
-                    f"{self.phase_name} is a partitioned model with an ordering energy "
-                    "contribution. The choice of endmembers for the endmember "
+                    f"{self.phase_name} is the ordered phase of a partitioned model. "
+                    "The choice of endmembers for the endmember "
                     "reference model used by `_MIX` properties is ambiguous for "
                     "partitioned models. The `Model.set_reference_state` method is a "
                     "better choice for computing mixing energy. See "
@@ -1337,26 +1337,6 @@ class Model(object):
                 )
 
         return numerator / site_ratio_normalization
-
-    @staticmethod
-    def _partitioned_expr(disord_expr, ord_expr, disordered_mole_fraction_dict, ordered_mole_fraction_dict):
-        """Return the expression from adding the disordered part and ordering part
-
-        Given expressions E^{dis}(y^{dis}_i) and E^{ord}(y^{ord}_i), return:
-
-            E^{dis}(x^{ord}_i) + (E^{ord}(y^{ord}_i) - E^{ord}(y^{ord}_i = x^{ord}_i))
-
-        where:
-
-        * y^{dis}_i are the site fractions of the disordered phase
-        * y^{ord}_i are the site fractions of the ordered phase
-        * x^{ord}_i are the quasi mole fractions of the ordered phase (in terms
-             of the ordered phase site fractions)
-
-        """
-        disord_expr = disord_expr.xreplace(disordered_mole_fraction_dict)
-        ordering_expr = ord_expr - ord_expr.xreplace(ordered_mole_fraction_dict)
-        return disord_expr + ordering_expr
 
     def _partition_variables(self, dbe):
         """
