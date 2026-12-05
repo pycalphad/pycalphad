@@ -192,6 +192,10 @@ class Model(object):
     ----------
     constituents : List[Set[Species]]
         A list of sublattices containing the sets of species on each sublattice.
+    disordering_substitutions : Dict[SiteFraction, Expr]
+        Quasi mole fractions that replace the site fractions of the ordered phase
+        of a partitioned model to give its disordered configuration. Empty for
+        other phases.
 
     Methods
     -------
@@ -248,12 +252,10 @@ class Model(object):
     # We only use the contributions attribute in build_phase.
     # Users should not access it later since subclasses can override build_phase
     # and make self.models inconsistent with contributions.
-    # Note that we include atomic ordering last since it uses self.models
-    # to figure out its contribution.
     contributions = [('ref', 'reference_energy'), ('idmix', 'ideal_mixing_energy'),
                      ('xsmix', 'excess_mixing_energy'), ('mag', 'magnetic_energy'),
                      ('2st', 'twostate_energy'), ('ein', 'einstein_energy'),
-                     ('vol', 'volume_energy'), ('ord', 'atomic_ordering_energy')]
+                     ('vol', 'volume_energy')]
 
     # Behave as if piecewise temperature bounds extend to +-inf (i.e., ignore lower/upper T limits for parameters)
     # This follows the behavior of most commercial codes, but may be undesirable in some circumstances
@@ -364,6 +366,7 @@ class Model(object):
 
         self.models = OrderedDict()
         self._partition = self._partition_variables(dbe)
+        self.disordering_substitutions = {} if self._partition is None else self._partition['ordered_to_quasi']
         self.build_phase(dbe)
 
         for name, value in self.models.items():
@@ -642,12 +645,6 @@ class Model(object):
         ----------
         dbe : Database
         """
-        contrib_vals = list(OrderedDict(self.__class__.contributions).values())
-        if 'atomic_ordering_energy' in contrib_vals:
-            if contrib_vals.index('atomic_ordering_energy') != (len(contrib_vals) - 1):
-                # Check for a common mistake in custom models
-                # Users that need to override this behavior should override build_phase
-                raise ValueError('\'atomic_ordering_energy\' must be the final contribution')
         self.models.clear()
         for key, value in self.__class__.contributions:
             self.models[key] = S(getattr(self, value)(dbe))
@@ -1381,6 +1378,8 @@ class Model(object):
             'disordered_to_quasi': disordered_to_quasi,
         }
 
+    @deprecated("atomic_ordering_energy is deprecated, returns zero and will be removed in pycalphad 1.0. "
+                "Use `Model.disordering_substitutions` to compute the ordering energy instead.")
     def atomic_ordering_energy(self, dbe):
         "Partitioned phases are partitioned in their parameter sums, see redlich_kister_sum (gh-318)."
         return S.Zero

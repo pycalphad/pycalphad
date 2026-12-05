@@ -104,17 +104,22 @@ def test_degenerate_ordered(load_database):
 
 
 @select_database("alcrni.tdb")
-def test_degenerate_zero_ordering(load_database):
-    "Degenerate sublattice configuration has zero ordering energy."
+def test_disordering_substitutions_give_disordered_phase(load_database):
+    "Ordered phase with its disordering substitutions has the energy of the disordered phase."
     dbf = load_database()
-    mod = Model(dbf, ['CR', 'NI'], 'L12_FCC')
-    sub_dict = {v.T: 500, v.SiteFraction('L12_FCC', 0, 'CR'): 0.33,
-                v.SiteFraction('L12_FCC', 0, 'NI'): 0.67,
-                v.SiteFraction('L12_FCC', 1, 'CR'): 0.33,
-                v.SiteFraction('L12_FCC', 1, 'NI'): 0.67}
-    #print({x: mod.models[x].subs(sub_dict) for x in mod.models})
-    desired = mod.models['ord'].xreplace(sub_dict).n(real=True)
-    assert abs(desired - 0) < 1e-5, "%r != %r" % (desired, 0)
+    mod_l12 = Model(dbf, ['CR', 'NI'], 'L12_FCC')
+    mod_a1 = Model(dbf, ['CR', 'NI'], 'FCC_A1')
+    l12_subs = {v.T: 500, v.SiteFraction('L12_FCC', 0, 'CR'): 0.2,
+                v.SiteFraction('L12_FCC', 0, 'NI'): 0.8,
+                v.SiteFraction('L12_FCC', 1, 'CR'): 0.6,
+                v.SiteFraction('L12_FCC', 1, 'NI'): 0.4}
+    # x(CR) = 0.75*0.2 + 0.25*0.6
+    a1_subs = {v.T: 500, v.SiteFraction('FCC_A1', 0, 'CR'): 0.3,
+               v.SiteFraction('FCC_A1', 0, 'NI'): 0.7}
+    l12_energy = mod_l12.energy.xreplace(mod_l12.disordering_substitutions).xreplace(l12_subs).n(real=True)
+    a1_energy = mod_a1.energy.xreplace(a1_subs).n(real=True)
+    np.testing.assert_almost_equal(l12_energy, a1_energy)
+    assert mod_a1.disordering_substitutions == {}
 
 
 @select_database("alfe.tdb")
