@@ -211,10 +211,9 @@ class TielineStrategy(MapStrategy):
     def __init__(self, dbf: Database, components: list[str], phases: list[str], conditions: dict[v.StateVariable, Union[float, tuple[float]]], **kwargs):
         super().__init__(dbf, components, phases, conditions, **kwargs)
         if self.num_potential_condition == 0:
-            # Dependent composition variable
-            axis_species = {str(av.species) for av in self.axis_vars}
-            mu_species = {str(key.species) for key in self.conditions if isinstance(key, v.ChemicalPotential)}
-            unlisted_components = [c for c in self.components if str(c) not in {'VA'} | axis_species | mu_species]
+            # Dependent composition variable: of the component that no condition is about
+            listed = {str(key.species) for key in self.conditions if getattr(key, 'species', None) is not None}
+            unlisted_components = [c for c in self.components if str(c) not in {'VA'} | listed]
             self.all_vars = self.axis_vars + [v.X(unlisted_components[0])]
 
     def generate_automatic_starting_points(self):

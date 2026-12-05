@@ -1409,3 +1409,18 @@ def test_pseudobinary_of_an_oxide_join(load_database):
         np.testing.assert_allclose(invariants[0].get_property(v.T), 1415.2, atol=0.1)
         np.testing.assert_allclose(invariants[0].get_property(v.X("LIQUID", B2O3)), 0.6736, atol=1e-3)
         assert {phase for line in strategy.zpf_lines for phase in line.fixed_phases + line.free_phases} == {"ALPHA", "BETA", "LIQUID"}
+
+
+@select_database("KLiNdCl.tdb")
+def test_pseudoternary_of_a_salt(load_database):
+    "A section of three chlorides with no chlorine beyond them: the component left to the others is KCl, which no condition is about, not the first by name."
+    dbf = load_database()
+    KCL, LICL, NDCL3, CL2 = (v.Component(name, constituents) for name, constituents in (
+        ("KCL", {"K": 1, "CL": 1}), ("LICL", {"LI": 1, "CL": 1}), ("NDCL3", {"ND": 1, "CL": 3}), ("CL2", {"CL": 2})))
+    conds = {v.T: 800, v.P: 1e5, v.N: 1, v.X(LICL): (0, 1, 0.1), v.X(NDCL3): (0, 1, 0.1), v.X(CL2): 0}
+    strategy = TielineStrategy(dbf, [KCL, LICL, NDCL3, CL2, "VA"], ["IONIC_LIQUID", "K2NDCL5", "K3NDCL6"], conds)
+    strategy.do_map()
+    invariants = [node for node in strategy.node_queue.nodes if len(node.stable_composition_sets) == 3]
+    assert len(invariants) > 0 and all(sorted(node.stable_phases) == ["IONIC_LIQUID", "K2NDCL5", "K3NDCL6"] for node in invariants)
+    liquid = [v.X("IONIC_LIQUID", component) for component in (LICL, NDCL3)]
+    np.testing.assert_allclose([invariants[0].get_property(x) for x in liquid], [0.2964, 0.1628], atol=1e-3)
