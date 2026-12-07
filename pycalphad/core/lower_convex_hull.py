@@ -4,21 +4,22 @@ equilibrium calculation.
 """
 from pycalphad.core.conditions import ConditionRows, condition_rows, fixed_composition_is_negative
 from pycalphad.core.errors import ConditionError
-from pycalphad.core.constants import ABSENT_POTENTIAL, COMPOSITION_RESOLUTION
+from pycalphad.core.constants import COMPOSITION_RESOLUTION
 from .hyperplane import hyperplane
 import numpy as np
 
 
-def candidate_energies(compositions, energies, chemical_potentials, fixed_chempot_indices):
+def candidate_energies(compositions: np.ndarray, energies: np.ndarray,
+                       absent_element_indices: np.ndarray) -> np.ndarray:
     """
-    The energies of the points for hyperplane(). The energy is infinite where a point holds an absent component, which
-    has the chemical potential ABSENT_POTENTIAL. ABSENT_POTENTIAL alone does not keep such a point out of a search that
-    starts from fictitious points with an energy a thousand times larger. The first points are the fictitious points.
+    The energies of the points for hyperplane(). The energy is infinite where a point holds an absent element
+    (ConditionRows.absent_element_indices). The fixed chemical potential ABSENT_POTENTIAL of an absent element alone
+    does not keep such a point out of a search that starts from fictitious points with an energy a thousand times
+    larger. The first points are the fictitious points.
     """
-    absent = [idx for idx in fixed_chempot_indices if chemical_potentials[idx] == ABSENT_POTENTIAL]
-    if len(absent) == 0:
+    if len(absent_element_indices) == 0:
         return energies
-    holds_absent = compositions[:, absent].sum(axis=1) > COMPOSITION_RESOLUTION
+    holds_absent = compositions[:, absent_element_indices].sum(axis=1) > COMPOSITION_RESOLUTION
     holds_absent[:compositions.shape[1]] = False
     return np.where(holds_absent, np.inf, energies)
 
@@ -134,7 +135,8 @@ def lower_convex_hull(global_grid, state_variables, conds_keys, phase_record_fac
             it.iternext()
             continue
         idx_fixed_chempot_indices = rows.fixed_chempot_indices.astype(np.uintp)
-        idx_energies = candidate_energies(idx_global_grid_X_values, idx_global_grid_GM_values, idx_result_array_MU_values, idx_fixed_chempot_indices)
+        idx_energies = candidate_energies(idx_global_grid_X_values, idx_global_grid_GM_values,
+                                          rows.absent_element_indices)
 
         idx_result_array_NP_values = result_array_NP_values[it.multi_index]
         idx_result_array_points_values = result_array_points_values[it.multi_index]

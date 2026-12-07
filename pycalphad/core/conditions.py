@@ -60,7 +60,8 @@ class ConditionRows(NamedTuple):
     amount_coefficients: np.ndarray  # of the moles n of the elements: coefficients . n = rhs
     amount_rhs: np.ndarray
     amount_names: tuple
-    fixed_chempot_indices: np.ndarray  # elements with a prescribed chemical potential
+    fixed_chempot_indices: np.ndarray  # elements with a fixed chemical potential, the absent elements too
+    absent_element_indices: np.ndarray  # elements that only components with no amount have
     chempot_coefficients: np.ndarray  # of the chemical potentials mu of the elements: coefficients . mu = rhs
     chempot_rhs: np.ndarray
     chempot_names: tuple
@@ -126,13 +127,13 @@ def condition_rows(conds: Mapping, phase_records: "PhaseRecordFactory | PhaseRec
     phase_records = getattr(phase_records, 'phase_record_factory', phase_records)
     elements = list(phase_records.nonvacant_elements)
     components = phase_records.basis_component_index
-    fractions, amounts, chempots, fixed_chempot_indices = [], [], [], []
+    fractions, amounts, chempots, fixed_chempot_indices, absent_elements = [], [], [], [], []
 
     conds, absent = Conditions.without_absent_components(conds, phase_records.basis_components)
     # A component with no amount makes absent the elements that only components with no amount have. These elements get
-    # the chemical potential ABSENT_POTENTIAL. If the other components have all elements of a component with no amount,
-    # that component is not absent. Its zero amount is then a condition like other conditions, for example zero oxygen
-    # beyond the oxides of a join.
+    # the fixed chemical potential ABSENT_POTENTIAL. If the other components have all elements of a component with no
+    # amount, that component is not absent. Its zero amount is then a condition like other conditions, for example zero
+    # oxygen beyond the oxides of a join.
     basis = np.asarray(phase_records.component_basis)
     present = [idx for name, idx in components.items() if name not in absent]
     for name in absent:
@@ -141,6 +142,7 @@ def condition_rows(conds: Mapping, phase_records: "PhaseRecordFactory | PhaseRec
             fractions.append((phase_records.component_rows[name][0], 0.0, str(v.X(name))))
         for el in own:
             fixed_chempot_indices.append(int(el))
+            absent_elements.append(int(el))
             chemical_potentials[el] = ABSENT_POTENTIAL
     for key, value in conds.items():
         if isinstance(key, str):
@@ -174,7 +176,7 @@ def condition_rows(conds: Mapping, phase_records: "PhaseRecordFactory | PhaseRec
         return (np.array([coefficients for coefficients, _, _ in triples], dtype=np.float64).reshape(-1, len(elements)),
                 np.array([rhs for _, rhs, _ in triples], dtype=np.float64), tuple(name for _, _, name in triples))
     return ConditionRows(*rows(fractions), *rows(amounts), np.array(fixed_chempot_indices, dtype=np.int32),
-                         *rows(chempots))
+                         np.array(absent_elements, dtype=np.int32), *rows(chempots))
 
 
 class Conditions:

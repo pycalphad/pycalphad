@@ -31,6 +31,7 @@ cdef class SystemSpecification:
     cdef double[:,::1] prescribed_mole_amount_coefficients, fixed_chempot_coefs
     cdef int[::1] free_chemical_potential_indices, free_statevar_indices
     cdef int[::1] fixed_chemical_potential_indices, fixed_statevar_indices, fixed_stable_compset_indices
+    cdef readonly int[::1] absent_element_indices
     cdef readonly tuple condition_names
     cdef bint debugging_output
     cpdef bint check_convergence(self, SystemState state)

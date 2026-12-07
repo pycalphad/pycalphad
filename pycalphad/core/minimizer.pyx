@@ -12,7 +12,6 @@ from libc.float cimport DBL_EPSILON
 
 # The constants as C doubles, for the loops of the solver
 cdef double MIN_SITE_FRACTION = constants.MIN_SITE_FRACTION
-cdef double ABSENT_POTENTIAL = constants.ABSENT_POTENTIAL
 cdef double MIN_DRIVING_FORCE = constants.MIN_DRIVING_FORCE
 cdef double COMPOSITION_RESOLUTION = constants.COMPOSITION_RESOLUTION
 cdef double COMP_DIFFERENCE_TOL = constants.COMP_DIFFERENCE_TOL
@@ -472,7 +471,7 @@ cdef class SystemSpecification:
                    int[::1] free_statevar_indices, int[::1] fixed_chemical_potential_indices,
                    int[::1] fixed_statevar_indices, int[::1] fixed_stable_compset_indices,
                    double[:, ::1] fixed_chempot_coefs=None, double[::1] fixed_chempot_rhs=None,
-                   tuple condition_names=(), bint debugging_output=False):
+                   tuple condition_names=(), int[::1] absent_element_indices=None, bint debugging_output=False):
         cdef int num_rows = prescribed_mole_fraction_rhs.shape[0]
         cdef int i, row, comp_idx
         cdef int dependent = -1
@@ -497,6 +496,9 @@ cdef class SystemSpecification:
         # fractions are first, then the rows of the prescribed amounts, then the rows of the prescribed combinations of
         # chemical potentials.
         self.condition_names = condition_names
+        # The elements that only components with no amount have (ConditionRows). Their chemical potentials are fixed.
+        self.absent_element_indices = np.zeros(0, dtype=np.int32) if absent_element_indices is None \
+            else absent_element_indices
         self.free_chemical_potential_indices = free_chemical_potential_indices
         self.free_statevar_indices = free_statevar_indices
         self.fixed_chemical_potential_indices = fixed_chemical_potential_indices
@@ -533,10 +535,10 @@ cdef class SystemSpecification:
             total += prescribed_mole_fraction_rhs[row]
             if prescribed_mole_fraction_rhs[row] > prescribed_mole_fraction_rhs[largest_row]:
                 largest_row = row
-        # The components with a prescribed chemical potential must be absent. A present component with a prescribed
-        # chemical potential has a free mole fraction, so the dependent component does not have 1 - total.
-        for i in range(fixed_chemical_potential_indices.shape[0]):
-            mole_fractions = mole_fractions and initial_chemical_potentials[fixed_chemical_potential_indices[i]] == ABSENT_POTENTIAL
+        # The elements with a fixed chemical potential must be absent. A present element with a prescribed chemical
+        # potential has a free mole fraction, so the dependent component does not have 1 - total.
+        mole_fractions = mole_fractions and \
+            fixed_chemical_potential_indices.shape[0] == self.absent_element_indices.shape[0]
         if 0 < num_rows == free_chemical_potential_indices.shape[0] - 1 and num_dependent == 1 and mole_fractions \
                 and self.fixed_chempot_rhs.shape[0] == 0 and 1 - total < prescribed_mole_fraction_rhs[largest_row]:
             self.balance_coefficients[largest_row, :] = 0
@@ -550,7 +552,8 @@ cdef class SystemSpecification:
                 np.array(self.prescribed_mole_fraction_rhs), np.array(self.free_chemical_potential_indices),
                 np.array(self.free_statevar_indices), np.array(self.fixed_chemical_potential_indices),
                 np.array(self.fixed_statevar_indices), np.array(self.fixed_stable_compset_indices),
-                np.array(self.fixed_chempot_coefs), np.array(self.fixed_chempot_rhs), self.condition_names)
+                np.array(self.fixed_chempot_coefs), np.array(self.fixed_chempot_rhs), self.condition_names,
+                np.array(self.absent_element_indices))
     def __setstate__(self, state):
         self.__init__(*state)
 
@@ -796,16 +799,17 @@ cdef class CompsetState:
 
     @cython.boundscheck(False)
     cdef void evaluate(self, CompositionSet compset, double[::1] x, double[::1] chemical_potentials,
-                       bint curvature_correction):
+                       const int[::1] absent_elements, bint curvature_correction):
         """
         Compute the energy, moles, derivatives and inverse phase matrix at x (state variables, then site fractions).
+        The constituents that hold one of the absent_elements go to the lower limit.
         Newton steps need curvature_correction, so that the steps go down (invert_phase_matrix). Derivatives at a
         solution need the exact inverse.
         """
         cdef int num_statevars = compset.phase_record.num_statevars
         cdef int num_components = chemical_potentials.shape[0]
         cdef int num_phase_dof = compset.phase_record.phase_dof
-        cdef int comp_idx, i, j, statevar_idx
+        cdef int comp_idx, i, j, k, statevar_idx
         cdef int num_constituents = num_phase_dof  # in the phase matrix
         cdef int num_constraints = self.phase_matrix.shape[0] - num_phase_dof
         cdef double step, projection
@@ -844,11 +848,11 @@ cdef class CompsetState:
             for comp_idx in range(num_components):
                 self.c_G[i] -= chemical_potentials[comp_idx] * self.mass_jac[comp_idx, num_statevars + i]
                 self.gradient_scale[i] += fabs(chemical_potentials[comp_idx] * self.mass_jac[comp_idx, num_statevars + i])
-        # The constituents of an absent component (Conditions.without_absent_components) are not part of the phase
-        # matrix. They do not change the steps of the other constituents.
+        # The constituents of an absent element are not part of the phase matrix. They do not change the steps of the
+        # other constituents.
         for i in range(num_phase_dof):
-            for comp_idx in range(num_components):
-                if chemical_potentials[comp_idx] == ABSENT_POTENTIAL and compset.phase_record.constituent_holds_element[i, comp_idx]:
+            for k in range(absent_elements.shape[0]):
+                if compset.phase_record.constituent_holds_element[i, absent_elements[k]]:
                     self.phase_matrix[i, :] = 0
                     self.phase_matrix[:, i] = 0
                     self.phase_matrix[i, i] = 1
@@ -877,11 +881,10 @@ cdef class CompsetState:
             self.moles_normalization += self.masses[comp_idx]
             for i in range(num_phase_dof+num_statevars):
                 self.moles_normalization_grad[i] += self.mass_jac[comp_idx, i]
-        # The constituents of an absent component go to the lower limit
-        for comp_idx in range(num_components):
-            if chemical_potentials[comp_idx] == ABSENT_POTENTIAL:
-                for i in range(num_phase_dof):
-                    if compset.phase_record.constituent_holds_element[i, comp_idx]:
+        # The constituents of an absent element go to the lower limit
+        for k in range(absent_elements.shape[0]):
+            for i in range(num_phase_dof):
+                if compset.phase_record.constituent_holds_element[i, absent_elements[k]]:
                         self.c_G[i] = x[num_statevars + i] * log(MIN_SITE_FRACTION / x[num_statevars + i])
                         self.c_statevars[i, :] = 0
                         self.c_component[:, i] = 0
@@ -1167,7 +1170,7 @@ cdef class SystemState:
             compset = self.compsets[idx]
             csst = self.cs_states[idx]
             x = self.dof[idx, :compset.dof.shape[0]]
-            csst.evaluate(compset, x, self.chemical_potentials, curvature_correction)
+            csst.evaluate(compset, x, self.chemical_potentials, spec.absent_element_indices, curvature_correction)
             for comp_idx in range(spec.num_components):
                 self.phase_compositions[idx, comp_idx] = csst.masses[comp_idx]
             compset.update(x[spec.num_statevars:], self.phase_amt[idx] * csst.moles_normalization, x[:spec.num_statevars])
@@ -1278,7 +1281,7 @@ cpdef fixed_condition_row_differential(SystemSpecification spec, SystemState sta
     cdef int num_fixed_phases = spec.fixed_stable_compset_indices.shape[0]
     cdef int chempot_idx, statevar_idx, cs_idx, i
     if target_row_index < 0 or target_row_index >= len(spec.condition_names):
-        if ABSENT_POTENTIAL in np.asarray(spec.initial_chemical_potentials)[spec.fixed_chemical_potential_indices]:
+        if spec.absent_element_indices.shape[0] > 0:
             # The fraction is of an absent component (Conditions.without_absent_components). On that edge of the
             # composition space, no derivative along a composition exists.
             return np.full(spec.num_components, np.nan), np.full(spec.num_statevars, np.nan), np.full(len(state.compsets), np.nan)
@@ -1606,10 +1609,11 @@ cdef bint is_vacant_lattice(PhaseRecord phase_record, double[::1] site_fractions
 
 @cython.boundscheck(False)
 cdef double refine_site_fractions(CompsetState csst, CompositionSet compset, double[::1] x,
-                                  double[::1] chemical_potentials):
+                                  double[::1] chemical_potentials, const int[::1] absent_elements):
     """
     Minimize G - mu.N of a composition set over its site fractions at fixed chemical potentials and state variables. x
-    has the state variables, then the site fractions. Returns the driving force per mole of atoms at the minimum.
+    has the state variables, then the site fractions. The constituents of the absent_elements stay at the lower limit.
+    Returns the driving force per mole of atoms at the minimum.
 
     Newton steps with the curvature correction, in ln(y) (step_site_fractions) and with a backtracking line search, go
     down to a minimum. At a stationary point with negative curvature, for example the disordered state of an ordered
@@ -1630,7 +1634,7 @@ cdef double refine_site_fractions(CompsetState csst, CompositionSet compset, dou
     cdef double SMALLEST_STEP = 1e-10
     # The first step along the direction of negative curvature changes a site fraction by this amount
     cdef double NEGATIVE_CURVATURE_STEP = 0.1
-    csst.evaluate(compset, x, chemical_potentials, True)
+    csst.evaluate(compset, x, chemical_potentials, absent_elements, True)
     energy = free_energy(csst, chemical_potentials, &resolution)
     for iteration in range(MAX_ITERATIONS):
         csst.newton_step(chemical_potentials, no_statevar_change)
@@ -1650,7 +1654,7 @@ cdef double refine_site_fractions(CompsetState csst, CompositionSet compset, dou
                 feasible = step_site_fractions(compset, csst, x, step_size, True)
                 if is_vacant_lattice(compset.phase_record, y):
                     break
-                csst.evaluate(compset, x, chemical_potentials, True)
+                csst.evaluate(compset, x, chemical_potentials, absent_elements, True)
                 trial_energy = free_energy(csst, chemical_potentials, &resolution)
                 descended = feasible and trial_energy <= energy + SUFFICIENT_DECREASE * step_size * slope + resolution
                 step_size *= BACKTRACKING_FACTOR
@@ -1668,7 +1672,7 @@ cdef double refine_site_fractions(CompsetState csst, CompositionSet compset, dou
                     feasible = step_site_fractions(compset, csst, x, step_size, False)
                     if is_vacant_lattice(compset.phase_record, y):
                         break
-                    csst.evaluate(compset, x, chemical_potentials, True)
+                    csst.evaluate(compset, x, chemical_potentials, absent_elements, True)
                     trial_energy = free_energy(csst, chemical_potentials, &resolution)
                     descended = feasible and trial_energy < energy - resolution
                     step_size *= BACKTRACKING_FACTOR
@@ -1676,25 +1680,27 @@ cdef double refine_site_fractions(CompsetState csst, CompositionSet compset, dou
                     break
         if not descended:
             y[:] = csst.previous_y
-            csst.evaluate(compset, x, chemical_potentials, True)
+            csst.evaluate(compset, x, chemical_potentials, absent_elements, True)
             break
         energy = trial_energy
     return -free_energy(csst, chemical_potentials, &resolution) / csst.moles_normalization
 
 
-cpdef double refine(CompositionSet compset, double[::1] chemical_potentials, CompsetState work=None):
+cpdef double refine(CompositionSet compset, double[::1] chemical_potentials, const int[::1] absent_elements,
+                    CompsetState work=None):
     """
     Minimize the Gibbs energy of a composition set over its site fractions at fixed chemical potentials and state
-    variables, and return the driving force per mole of atoms. The function changes the composition set. The driving
-    force is positive when the minimum is below the hyperplane of the chemical potentials. `work` can be used again for
-    other composition sets of the phase.
+    variables, and return the driving force per mole of atoms. The constituents of the absent_elements
+    (ConditionRows.absent_element_indices) stay at the lower limit. The function changes the composition set. The
+    driving force is positive when the minimum is below the hyperplane of the chemical potentials. `work` can be used
+    again for other composition sets of the phase.
     """
     cdef int num_statevars = compset.phase_record.num_statevars
     cdef double[::1] x = compset.dof
     cdef double driving_force
     if work is None:
         work = CompsetState(compset)
-    driving_force = refine_site_fractions(work, compset, x, chemical_potentials)
+    driving_force = refine_site_fractions(work, compset, x, chemical_potentials, absent_elements)
     compset.update(x[num_statevars:], compset.NP, x[:num_statevars])
     return driving_force
 
@@ -2171,7 +2177,8 @@ cdef bint add_metastable_phase(SystemSpecification spec, SystemState state, bint
         csst = state.cs_states[idx]
         if refined:
             x = state.dof[idx, :compset.dof.shape[0]]
-            driving_force = refine_site_fractions(csst, compset, x, state.chemical_potentials)
+            driving_force = refine_site_fractions(csst, compset, x, state.chemical_potentials,
+                                                  spec.absent_element_indices)
             compset.update(x[spec.num_statevars:], 0, x[:spec.num_statevars])
             state.phase_compositions[idx, :] = csst.masses
         elif csst.moles_normalization > 0:

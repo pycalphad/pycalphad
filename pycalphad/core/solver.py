@@ -79,6 +79,7 @@ class Solver(SolverBase):
                                    fixed_chemical_potential_indices, fixed_statevar_indices,
                                    fixed_stable_compset_indices, rows.chempot_coefficients, rows.chempot_rhs,
                                    rows.fraction_names + rows.amount_names + rows.chempot_names,
+                                   rows.absent_element_indices,
                                    debugging_output=self.options.get("debugging_output", False)
                                    )
         return spec
