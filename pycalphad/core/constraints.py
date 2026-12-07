@@ -1,4 +1,3 @@
-from pycalphad.core.constants import INTERNAL_CONSTRAINT_SCALING
 from pycalphad.codegen.sympydiff_utils import build_constraint_functions
 from collections import namedtuple
 from collections.abc import Mapping
@@ -15,7 +14,6 @@ ConstraintTuple = namedtuple('ConstraintTuple', ['internal_cons_func', 'internal
 
 def build_constraints(mod, variables, parameters=None):
     internal_constraints = mod.get_internal_constraints()
-    internal_constraints = [INTERNAL_CONSTRAINT_SCALING*x for x in internal_constraints]
 
     # The solver takes the constraints to first order, so the constraints have no Hessians
     cf_output = build_constraint_functions(variables, internal_constraints, parameters=parameters, include_hess=False)

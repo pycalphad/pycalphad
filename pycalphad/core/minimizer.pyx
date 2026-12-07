@@ -21,18 +21,19 @@ cdef double COMP_DIFFERENCE_TOL = constants.COMP_DIFFERENCE_TOL
 # are near one, like the changes of the amounts. With the changes in J/mol, the rank cutoff of the solve drops the
 # response of a phase with a small amount. The value is a power of two, so the scaling adds no rounding error.
 cdef double POTENTIAL_SCALE = 8192
-# The site fractions have converged when the Newton step of each site fraction is smaller than SITE_FRACTION_RTOL times
-# the site fraction
-cdef double SITE_FRACTION_RTOL = 1e-8
+# The relative resolution of the Newton iterations. The site fractions have converged when the Newton step of each site
+# fraction is smaller than NEWTON_RTOL times the site fraction. A free state variable is resolved within NEWTON_RTOL of
+# its value (bracket_state_variables). A prescribed amount is met when its residual is smaller than NEWTON_RTOL times
+# the sum of the magnitudes of the terms of its condition, so that trace amounts have a relative tolerance too. The
+# value keeps half the digits of the arithmetic, and one more Newton step gives all the digits (take_last_step).
+cdef double NEWTON_RTOL = sqrt(DBL_EPSILON)
 # The largest distance (J per mole of formula units) of a stable composition set from the hyperplane of the chemical
 # potentials
 cdef double ALLOWED_PHASE_RESIDUAL = 1e-6
-# The resolution of a free state variable, relative to its value (bracket_state_variables)
-cdef double STATEVAR_RTOL = 1e-8
-# The largest residual of a prescribed amount, relative to the sum of the magnitudes of the terms of its condition. A
-# relative tolerance applies to trace amounts too. The value keeps half the digits of the arithmetic, and one more
-# Newton step gives all the digits (take_last_step).
-cdef double MASS_RESIDUAL_RTOL = sqrt(DBL_EPSILON)
+# A backtracking line search multiplies the step by BACKTRACKING_FACTOR until the energy decreases by at least
+# SUFFICIENT_DECREASE times the decrease that the slope gives (the Armijo condition)
+cdef double BACKTRACKING_FACTOR = 0.5
+cdef double SUFFICIENT_DECREASE = 1e-4
 
 cdef inline bint at_lower_limit(double site_fraction) noexcept nogil:
     """
@@ -40,7 +41,7 @@ cdef inline bint at_lower_limit(double site_fraction) noexcept nogil:
     MIN_SITE_FRACTION. MIN_SITE_FRACTION is the resolution of the constraints, and the response of a held constituent to
     the chemical potentials moves the site fraction within that resolution.
     """
-    return site_fraction <= 2 * MIN_SITE_FRACTION
+    return site_fraction - MIN_SITE_FRACTION <= MIN_SITE_FRACTION
 
 @cython.boundscheck(False)
 cdef int lstsq(double *A, int M, int N, double* x, double rcond, bint equilibrate=True) noexcept nogil:
@@ -583,13 +584,13 @@ cdef class SystemSpecification:
                         state.dof[cs_idx, self.num_statevars + k] * fabs(potential) < ALLOWED_PHASE_RESIDUAL
         if self.debugging_output:
             print(
-                f"largest internal site fraction step={state.largest_internal_step} (passing={state.largest_internal_step < SITE_FRACTION_RTOL})\n" \
+                f"largest internal site fraction step={state.largest_internal_step} (passing={state.largest_internal_step < NEWTON_RTOL})\n" \
                 f"largest phase residual             ={state.largest_phase_residual} (passing={state.largest_phase_residual < ALLOWED_PHASE_RESIDUAL})\n" \
                 f"mole fractions                     ={np.asarray(state.mole_fractions)} (passing={mass_residuals_converged})\n" \
                 f"constituents at the lower limit add nothing: {components_present}"
                 )
         return (
-            (state.largest_internal_step < SITE_FRACTION_RTOL) and
+            (state.largest_internal_step < NEWTON_RTOL) and
             (state.largest_phase_residual < ALLOWED_PHASE_RESIDUAL) and
             mass_residuals_converged and components_present
         )
@@ -749,7 +750,9 @@ cdef class CompsetState:
     cdef int independent_constraints(self, int num_dof, bint drop) noexcept nogil:
         """
         Write orthonormal directions of the constraints to constraint_basis, by Gram-Schmidt on the rows of the
-        constraint Jacobian in the phase matrix. A row that depends on the rows before it gives no direction. With
+        constraint Jacobian in the phase matrix. A row that depends on the rows before it gives no direction. The
+        projection leaves only the rounding error of such a row, much less than sqrt(DBL_EPSILON) of its length. The
+        rows have small integer coefficients, so that an independent row keeps much more of its length. With
         `drop`, such a row leaves the phase matrix, because the constituents in the phase matrix cannot satisfy that
         constraint independently. An example is the charge balance of a sublattice model with one constituent on each
         sublattice. Returns the number of independent constraints.
@@ -771,7 +774,7 @@ cdef class CompsetState:
             norm = 0
             for k in range(num_dof):
                 norm += self.constraint_basis[row, k] ** 2
-            if norm <= 1e-12 * initial_norm:
+            if norm <= DBL_EPSILON * initial_norm:
                 self.constraint_basis[row, :] = 0
                 num_left -= 1
                 if drop:
@@ -1372,7 +1375,7 @@ cdef void bracket_state_variables(SystemSpecification spec, SystemState state, d
     jump, for example where an element melts next to a compound, no state has the composition sets on one hyperplane,
     and the step from either side leads to the other side. The bracket of a state variable is the last state from which
     its step pointed up and the last state from which its step pointed down. A step back to the other end of the
-    bracket, or beyond that end, goes half way, or onto that end if the end is within STATEVAR_RTOL. If the step from
+    bracket, or beyond that end, goes half way, or onto that end if the end is within NEWTON_RTOL. If the step from
     that end points back, the jump is between the two ends. Then the state variable is resolved and does not change
     (solve_state). If the step continues, that end was out of date.
     """
@@ -1395,7 +1398,7 @@ cdef void bracket_state_variables(SystemSpecification spec, SystemState state, d
             state.statevar_above[idx] = value
             other = state.statevar_below[idx]
         toward = (other - value) * delta > 0
-        near = fabs(other - value) <= STATEVAR_RTOL * fabs(value)
+        near = fabs(other - value) <= NEWTON_RTOL * fabs(value)
         # Resolved where the last step came from the other end
         if not (toward and near and fabs(value - state.last_statevar_step[idx] - other) <= 4 * DBL_EPSILON * fabs(value)):
             state.statevars_resolved = False
@@ -1535,7 +1538,7 @@ cdef bint step_site_fractions(CompositionSet compset, CompsetState csst, double[
     for k in range(num_dof):
         delta = step_size * csst.delta_y[k] / csst.previous_y[k]
         if delta < 0 or exponential_growth:
-            y[k] = csst.previous_y[k] * exp(fmin(delta, 50))
+            y[k] = csst.previous_y[k] * exp(delta)
         else:
             y[k] = csst.previous_y[k] * (1 + delta)
         y[k] = fmin(fmax(y[k], MIN_SITE_FRACTION), 1)
@@ -1623,6 +1626,10 @@ cdef double refine_site_fractions(CompsetState csst, CompositionSet compset, dou
     cdef double[::1] y = x[num_statevars:]
     cdef double[::1] no_statevar_change = np.zeros(num_statevars)
     cdef int MAX_ITERATIONS = 50
+    # The line search along the Newton step stops at this fraction of the Newton step
+    cdef double SMALLEST_STEP = 1e-10
+    # The first step along the direction of negative curvature changes a site fraction by this amount
+    cdef double NEGATIVE_CURVATURE_STEP = 0.1
     csst.evaluate(compset, x, chemical_potentials, True)
     energy = free_energy(csst, chemical_potentials, &resolution)
     for iteration in range(MAX_ITERATIONS):
@@ -1635,35 +1642,36 @@ cdef double refine_site_fractions(CompsetState csst, CompositionSet compset, dou
                 gradient -= chemical_potentials[comp_idx] * csst.mass_jac[comp_idx, num_statevars + k]
             slope += gradient * csst.delta_y[k]
         descended = False
-        if largest_relative_step(csst, y) > SITE_FRACTION_RTOL:
+        if largest_relative_step(csst, y) > NEWTON_RTOL:
             # Near the minimum, the decrease of a step can be smaller than the resolution of the energy. A step within
             # that resolution is accepted.
             step_size = 1
-            while step_size > 1e-10 and not descended:
+            while step_size > SMALLEST_STEP and not descended:
                 feasible = step_site_fractions(compset, csst, x, step_size, True)
                 if is_vacant_lattice(compset.phase_record, y):
                     break
                 csst.evaluate(compset, x, chemical_potentials, True)
                 trial_energy = free_energy(csst, chemical_potentials, &resolution)
-                descended = feasible and trial_energy <= energy + 1e-4 * step_size * slope + resolution
-                step_size *= 0.5
+                descended = feasible and trial_energy <= energy + SUFFICIENT_DECREASE * step_size * slope + resolution
+                step_size *= BACKTRACKING_FACTOR
         elif csst.has_negative_curvature:
-            # A step of at most 0.1 in a site fraction, either way along the direction of most negative curvature
+            # A step either way along the direction of most negative curvature. The steps stop where they change no
+            # site fraction by more than NEWTON_RTOL.
             largest_step = 0
             for k in range(num_dof):
                 largest_step = fmax(largest_step, fabs(csst.negative_curvature_step[k]))
             for attempt in range(2):
-                step_size = 0.1 / largest_step
+                step_size = NEGATIVE_CURVATURE_STEP / largest_step
                 for k in range(num_dof):
                     csst.delta_y[k] = (1 - 2 * attempt) * csst.negative_curvature_step[k]
-                while step_size > 1e-11 / largest_step and not descended:
+                while step_size * largest_step > NEWTON_RTOL and not descended:
                     feasible = step_site_fractions(compset, csst, x, step_size, False)
                     if is_vacant_lattice(compset.phase_record, y):
                         break
                     csst.evaluate(compset, x, chemical_potentials, True)
                     trial_energy = free_energy(csst, chemical_potentials, &resolution)
                     descended = feasible and trial_energy < energy - resolution
-                    step_size *= 0.5
+                    step_size *= BACKTRACKING_FACTOR
                 if descended:
                     break
         if not descended:
@@ -1709,7 +1717,7 @@ cdef double largest_relative_step(CompsetState csst, double[::1] y) noexcept nog
     cdef double largest = 0
     cdef double step, rounding_error
     for k in range(num_dof):
-        step = fabs(csst.delta_y[k]) / (y[k] + MIN_SITE_FRACTION / SITE_FRACTION_RTOL)
+        step = fabs(csst.delta_y[k]) / (y[k] + MIN_SITE_FRACTION / NEWTON_RTOL)
         if step > largest:
             rounding_error = 0
             for j in range(num_dof):
@@ -1802,9 +1810,10 @@ cdef void advance_state(SystemSpecification spec, SystemState state, double[::1]
         step_site_fractions(compset, csst, x, step_size, False)
         while not descended and step_size > 1e-3 * state.step_size:
             csst.evaluate_energy(compset, x)
-            descended = free_energy(csst, state.chemical_potentials, &resolution) <= energy + 1e-4 * step_size * slope + resolution
+            descended = free_energy(csst, state.chemical_potentials, &resolution) \
+                <= energy + SUFFICIENT_DECREASE * step_size * slope + resolution
             if not descended:
-                step_size *= 0.5
+                step_size *= BACKTRACKING_FACTOR
                 step_site_fractions(compset, csst, x, step_size, False)
 
 
@@ -1923,7 +1932,8 @@ cdef bint amounts_met(SystemSpecification spec, SystemState state) noexcept:
             largest = fmax(largest, fabs(spec.prescribed_mole_amount_coefficients[row_idx, comp_idx]))
         # A mole fraction that the lower limit of the site fractions leaves of a component is zero (Conditions). Such
         # mole fractions do not meet a prescribed amount.
-        met = met and fabs(residual) < MASS_RESIDUAL_RTOL * scale and scale > COMPOSITION_RESOLUTION * largest * state.system_amount
+        met = met and fabs(residual) < NEWTON_RTOL * scale \
+            and scale > COMPOSITION_RESOLUTION * largest * state.system_amount
     for row_idx in range(spec.prescribed_mole_fraction_rhs.shape[0]):
         residual = -spec.prescribed_mole_fraction_rhs[row_idx]
         scale = 0
@@ -1931,7 +1941,7 @@ cdef bint amounts_met(SystemSpecification spec, SystemState state) noexcept:
             term = spec.prescribed_mole_fraction_coefficients[row_idx, comp_idx] * state.mole_fractions[comp_idx]
             residual += term
             scale += fabs(term)
-        met = met and fabs(residual) < MASS_RESIDUAL_RTOL * scale
+        met = met and fabs(residual) < NEWTON_RTOL * scale
     return met
 
 

@@ -37,11 +37,12 @@ def potential_basis(rows: ConditionRows, chemical_potentials: np.ndarray) -> tup
     fixed = [int(idx) for idx in rows.fixed_chempot_indices]
     for coefficients, rhs in zip(rows.chempot_coefficients, rows.chempot_rhs):
         coordinates = coefficients @ np.linalg.inv(basis)
-        free = [idx for idx in range(num_elements) if idx not in fixed and abs(coordinates[idx]) > 1e-12]
-        if len(free) == 0:
+        free = [idx for idx in range(num_elements) if idx not in fixed]
+        idx = max(free, key=lambda i: abs(coordinates[i]), default=None)
+        if idx is not None:
+            basis[idx] = coefficients
+        if idx is None or np.linalg.matrix_rank(basis) < num_elements:
             raise ConditionError('A prescribed chemical potential follows from the others')
-        idx = max(free, key=lambda i: abs(coordinates[i]))
-        basis[idx] = coefficients
         potentials[idx] = rhs
         fixed.append(idx)
     return basis, potentials, np.array(sorted(fixed), dtype=np.uintp)
