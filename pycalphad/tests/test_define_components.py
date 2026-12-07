@@ -6,7 +6,7 @@ elements, for example AL2O3, SIO2 and O2. PhaseRecordFactory builds and validate
 """
 import numpy as np
 import pytest
-from pycalphad import Workspace, variables as v
+from pycalphad import Workspace, calculate, variables as v
 from pycalphad.core.errors import ConditionError
 from pycalphad.property_framework import as_property, JanssonDerivative
 from pycalphad.tests.fixtures import select_database, load_database
@@ -442,17 +442,17 @@ def test_phase_local_component_fraction_output(load_database):
 
 
 @select_database("alzn_mey.tdb")
-def test_mu_multi_element_component_condition_trivial_basis(load_database):
-    """MU(ALZN) as a condition in the basis of the elements is the row MU(AL) + MU(ZN)."""
+def test_mu_condition_is_of_a_component(load_database):
+    """MU(ALZN) is a condition only where ALZN is a component, and there it is the row MU(AL) + MU(ZN)."""
     dbf = load_database()
     phases = ['FCC_A1', 'HCP_A3', 'LIQUID']
     base = {v.T: 900.0, v.P: 1e5, v.N: 1.0}
     ref = Workspace(dbf, ['AL', 'ZN', 'VA'], phases, {**base, v.X('ZN'): 0.3})
     mu_target = float(np.squeeze(ref.get('MU(AL)'))) + float(np.squeeze(ref.get('MU(ZN)')))
-    test = Workspace(dbf, ['AL', 'ZN', 'VA'], phases, {**base, v.MU('ALZN'): mu_target})
-    mu_al = float(np.squeeze(test.get('MU(AL)')))
-    mu_zn = float(np.squeeze(test.get('MU(ZN)')))
-    np.testing.assert_allclose(mu_al + mu_zn, mu_target, atol=1e-3)
+    with pytest.raises(ConditionError):
+        Workspace(dbf, ['AL', 'ZN', 'VA'], phases, {**base, v.MU('ALZN'): mu_target})
+    test = Workspace(dbf, ['ALZN', 'ZN', 'VA'], phases, {**base, v.MU('ALZN'): mu_target})
+    np.testing.assert_allclose(test.get('MU(AL)') + test.get('MU(ZN)'), mu_target, atol=1e-3)
 
 
 # ---------------------------------------------------------------------------
@@ -521,3 +521,15 @@ def test_fixed_potential_with_the_fraction_of_either_oxide(load_database):
     wks = Workspace(dbf, [AO2, B2O3, O2, 'VA'], phases, {**base, v.X(B2O3): 0.3})
     assert sorted(cs.phase_record.phase_name for cs in wks.get_composition_sets()) == ['ALPHA', 'BETA']
     _assert_props_match(wks, ref, ['GM', v.MU(AO2), v.MU(B2O3), v.X(O2), v.NP('ALPHA')], atol=1e-6)
+
+
+@select_database("ao2_b2o3_fictitious.tdb")
+def test_phase_local_fraction_of_a_component(load_database):
+    "A phase-local X(LIQUID, B2O3) is a fraction of the moles of the components AO2, B2O3, O2, not of the atoms."
+    dbf = load_database()
+    (AO2, B2O3, O2), _ = _oxide_join(dbf)
+    res = calculate(dbf, [AO2, B2O3, O2, 'VA'], 'LIQUID', T=1500, P=1e5, conditions={v.X('LIQUID', B2O3): 0.4})
+    x = np.atleast_2d(np.squeeze(res.X.values))
+    # The moles of the components for the moles of the elements A, B, O of each point
+    moles = x @ np.linalg.inv(np.array([[1, 0, 2], [0, 2, 3], [0, 0, 2]], dtype=float))
+    np.testing.assert_allclose(moles[:, 1] / moles.sum(axis=1), 0.4)

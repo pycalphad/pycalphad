@@ -14,6 +14,7 @@ from pycalphad import ConditionError
 from pycalphad.codegen.phase_record_factory import PhaseRecordFactory
 from pycalphad.core.cache import lru_cache
 from pycalphad.core.light_dataset import LightDataset
+from pycalphad.core.constraints import phase_local_constraints
 from pycalphad.core.polytope import sample
 from pycalphad.model import Model
 from pycalphad.core.utils import endmember_matrix, extract_parameters, \
@@ -51,17 +52,6 @@ def _jacobian_from_constraints(constraints, variables):
             raise ValueError('Constraint Jacobian is non-linear')
     return constraint_jac, constraint_rhs
 
-def _get_local_constraint_equations(model, phase_local_conditions):
-    phase_local_constraints = []
-    for key, value in phase_local_conditions.items():
-        if isinstance(key, v.MoleFraction):
-            cons = model.moles(key.species, per_formula_unit=True) - \
-                value * sum(model.moles(v.Species(el), per_formula_unit=True) for el in model.nonvacant_elements)
-        else:
-            cons = key - value
-        phase_local_constraints.append(cons.expand())
-    return phase_local_constraints
-
 @lru_cache(maxsize=1024)
 def _sample_phase_constitution(model, sampler, fixed_grid, pdens, phase_local_conditions):
     """
@@ -77,6 +67,9 @@ def _sample_phase_constitution(model, sampler, fixed_grid, pdens, phase_local_co
         Points between each pair of endmembers: pdens points if True, none if False, or this number of points
     pdens : int
         Number of points to sample in each sampled dimension
+    phase_local_conditions : Mapping
+        The phase-local conditions of the phase, each to the expression in the site fractions that is zero where the
+        condition holds (constraints.phase_local_constraints)
 
     Returns
     -------
@@ -159,9 +152,8 @@ def _sample_phase_constitution(model, sampler, fixed_grid, pdens, phase_local_co
     if sum(sublattice_dof) > len(sublattice_dof):
         if linearly_constrained_space:
             model_constraints = model.get_internal_constraints()
-            phase_local_constraints = _get_local_constraint_equations(model, phase_local_conditions)
-            constraint_jac, constraint_rhs = _jacobian_from_constraints(model_constraints + phase_local_constraints,
-                                                                        model.site_fractions)
+            constraint_jac, constraint_rhs = _jacobian_from_constraints(
+                model_constraints + list(phase_local_conditions.values()), model.site_fractions)
             num_points = (pdens ** 2) * (constraint_jac.shape[1] - constraint_jac.shape[0])
             num_points = min(num_points, MAX_EXTRA_POINTS)
             try:
@@ -508,9 +500,9 @@ def calculate(dbf, comps, phases, mode=None, output='GM', fake_points=False, bro
                 # Filter down to PLCs that are for this phase
                 cur_phase_local_conditions = {k: v for k, v in cur_phase_local_conditions.items()
                                               if k.phase_name == phase_name}
+                constraints = phase_local_constraints(mod, cur_phase_local_conditions, phase_records)
                 cur_points = _sample_phase_constitution(mod, sampler_dict[phase_name] or point_sample,
-                                                        fixedgrid_dict[phase_name], pdens_dict[phase_name],
-                                                        cur_phase_local_conditions)
+                                                        fixedgrid_dict[phase_name], pdens_dict[phase_name], constraints)
                 # Collect all points arrays for all PLCs
                 collected_points_arrays.append(cur_points)
             if len(collected_points_arrays) == 0:

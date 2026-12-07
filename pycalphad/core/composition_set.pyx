@@ -51,7 +51,7 @@ cdef public class CompositionSet(object)[type CompositionSetType, object Composi
     cpdef void set_local_conditions(self, dict phase_local_conditions):
         mod = self.phase_record.phase_record_factory.models[self.phase_record.phase_name]
         cfuncs = build_phase_local_constraints(mod, self.phase_record.state_variables + self.phase_record.variables,
-                                               phase_local_conditions,
+                                               phase_local_conditions, self.phase_record.phase_record_factory,
                                                parameters=self.phase_record.phase_record_factory.param_symbols)
         self.phase_local_cons_func = FastFunction(cfuncs.internal_cons_func)
         self.phase_local_cons_jac = FastFunction(cfuncs.internal_cons_jac)

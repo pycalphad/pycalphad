@@ -114,20 +114,21 @@ def condition_rows(conds, phase_records, chemical_potentials):
         value = float(np.asarray(value).flat[0])
         if isinstance(key, (str, v.IndependentPotential, v.SiteFraction)) or getattr(key, 'phase_name', None) is not None:
             continue
-        if isinstance(key, v.ChemicalPotential):
-            constituents = {el: amount for el, amount in key.species.constituents.items() if el != 'VA'}
-            if len(constituents) == 1:
-                (el, amount), = constituents.items()
-                fixed_chempot_indices.append(elements.index(el))
-                chemical_potentials[elements.index(el)] = value / amount
-            else:
-                chempots.append(([constituents.get(el, 0.0) for el in elements], value))
-            continue
-        if not hasattr(key, 'coefficients'):
-            raise ValueError(f'Unsupported condition {key}')
         for symbol in getattr(key, 'symbols', [key]):
             if getattr(symbol, 'species', None) is not None and str(symbol.species) not in components:
                 raise ConditionError(f"{str(symbol.species)!r} is not one of the components {list(components)}")
+        if isinstance(key, v.ChemicalPotential):
+            # The chemical potential of a component is the combination of the chemical potentials of its elements
+            row = basis[components[str(key.species)]]
+            if np.count_nonzero(row) == 1:
+                el = int(np.flatnonzero(row)[0])
+                fixed_chempot_indices.append(el)
+                chemical_potentials[el] = value / row[el]
+            else:
+                chempots.append((row, value))
+            continue
+        if not hasattr(key, 'coefficients'):
+            raise ValueError(f'Unsupported condition {key}')
         numerator, denominator = key.coefficients(phase_records)
         if denominator is None:
             amounts.append((numerator, value))
@@ -260,14 +261,8 @@ class Conditions:
                 raise ConditionError(f'{symbol} is of one phase: moles, masses and the terms of a linear combination can only be of the system')
             elif species is not None and species.number_of_atoms == 0:
                 raise ConditionError(f'{symbol}: pure vacancy components cannot be conditions')
-            elif isinstance(symbol, v.ChemicalPotential):
-                # A chemical potential can be of any combination of the elements of the components, and not only of a
-                # component
-                missing = set(species.constituents) - {'VA'} - {el for component in components for el in component.constituents}
-                if missing:
-                    raise ConditionError(f'{symbol} refers to non-existent elements {sorted(missing)}')
             elif species is not None and species not in components:
-                raise ConditionError(f'{symbol} refers to non-existent component')
+                raise ConditionError(f'{symbol} is not of one of the components {[str(c) for c in components]}')
         if isinstance(prop, v.Moles) and np.any(np.asarray(value.magnitude) <= 0):
             raise ConditionError(f'{prop} must be positive, got {value}')
 

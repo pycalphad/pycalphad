@@ -323,11 +323,9 @@ def at_prescribed_potential(list composition_sets, object conditions, object pot
                                                   if isinstance(key, MoleFraction) and key.phase_name is None)
     cdef double mole_fraction, residual
     closed = OrderedDict((key, value) for key, value in conditions.items() if key is not potential)
-    # The mole fraction of the component, in the components of the conditions
-    name = str(potential.species) if str(potential.species) in phase_records.basis_component_index else element
-    mole_fraction = MoleFraction(name).compute_property(composition_sets, conditions, None)[0]
+    mole_fraction = MoleFraction(potential.species).compute_property(composition_sets, conditions, None)[0]
     for _ in range(MAX_STEPS):
-        closed[MoleFraction(name)] = mole_fraction
+        closed[MoleFraction(potential.species)] = mole_fraction
         if grid_at_state_variables:
             # The composition sets were found at another composition
             lower_hull(composition_sets, closed, phase_records, grid, current_idx, state_variables, work)
