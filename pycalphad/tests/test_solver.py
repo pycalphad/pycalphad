@@ -85,3 +85,17 @@ def test_per_component_moles_conditions(load_database):
     np.testing.assert_allclose(cs_amt.X[al_idx], 0.3, atol=1e-5)
     # Total system amount N = sum_i NP_i * sum(X_i) = N(AL) + N(ZN) = 1.0
     np.testing.assert_allclose(cs_amt.NP * np.sum(cs_amt.X), 1.0, atol=1e-6)
+
+
+@select_database("alzn_mey.tdb")
+def test_solver_starts_from_site_fractions_of_zero(load_database):
+    "A site fraction of zero, or one that rounding takes below zero, is a start of the solver (an absent ZN)."
+    dbf = load_database()
+    models = instantiate_models(dbf, ["AL", "ZN", "VA"], ["FCC_A1"])
+    prf = PhaseRecordFactory(dbf, ["AL", "ZN", "VA"], {v.P, v.T}, models)
+    for y_zn in (0.0, -2e-16):
+        compset = CompositionSet(prf["FCC_A1"])
+        compset.update(np.array([1.0, y_zn]), 1.0, np.array([101325.0, 600.0]))
+        result = Solver().solve([compset], {v.N: 1, v.P: 101325, v.T: 600, v.X("ZN"): 0})
+        assert result.converged
+        np.testing.assert_allclose(result.chemical_potentials[0], -20002.97565398, rtol=1e-10)

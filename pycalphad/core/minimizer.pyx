@@ -1009,6 +1009,10 @@ cdef class SystemState:
         for idx in range(len(compsets)):
             compset = compsets[idx]
             self.dof[idx, :compset.dof.shape[0]] = compset.dof
+            # A step changes a site fraction by a factor (step_site_fractions), so a site fraction must start above zero
+            for i in range(spec.num_statevars, compset.dof.shape[0]):
+                if not self.dof[idx, i] > 0:
+                    self.dof[idx, i] = MIN_SITE_FRACTION
         self.iteration = 0
         self.times_compset_added = np.zeros(len(compsets), dtype=np.int32)
         # Phase fractions need to be converted to moles of formula
