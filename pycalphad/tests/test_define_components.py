@@ -551,3 +551,28 @@ def test_negative_fraction_of_a_component(load_database):
     np.testing.assert_allclose(dependent.get('GM'), elements.get('GM'), atol=1e-6)
     with pytest.raises(ConditionError):
         Workspace(dbf, ['A', 'B', 'O', 'VA'], phases, {**base, v.X('A'): -0.01, v.X('B'): 0.5}).get('GM')
+
+
+@select_database("alzn_mey.tdb")
+def test_derivatives_with_respect_to_amounts_and_potentials_of_components(load_database):
+    "Derivatives with respect to N(c), B and MU of a component of one or two elements, which are conditions (PYC-49)."
+    dbf = load_database()
+    phases = ['FCC_A1', 'HCP_A3', 'LIQUID']
+    base = {v.T: 900.0, v.P: 1e5}
+    wks = Workspace(dbf, ['AL', 'ZN', 'VA'], phases, {**base, v.Moles('AL'): 0.3, v.Moles('ZN'): 0.7})
+    # X(ZN) = N(ZN) / (N(AL) + N(ZN))
+    np.testing.assert_allclose(wks.get('X(ZN).N(AL)'), -0.7, atol=1e-8)
+    wks = Workspace(dbf, ['AL', 'ZN', 'VA'], phases, {**base, v.B: 50.0, v.X('ZN'): 0.3})
+    np.testing.assert_allclose(wks.get('N.B'), wks.get('N') / 50.0, rtol=1e-8)
+
+    def central_difference(components, conditions, potential, step=1.0):
+        values = [Workspace(dbf, components, phases, {**conditions, potential: conditions[potential] + sign * step})
+                  .get('X(ZN)') for sign in (1, -1)]
+        return (values[0] - values[1]) / (2 * step)
+    # Liquid
+    for components, potential, value in ((['AL', 'ZN2', 'VA'], v.MU('ZN2'), -107240.0),
+                                         (['ALZN', 'ZN', 'VA'], v.MU('ALZN'), -98000.0)):
+        conditions = {**base, v.N: 1.0, potential: value}
+        derivative = Workspace(dbf, components, phases, conditions).get(JanssonDerivative(v.X('ZN'), potential))
+        np.testing.assert_allclose(derivative, central_difference(components, conditions, potential), rtol=1e-4,
+                                   equal_nan=False)

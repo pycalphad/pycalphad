@@ -471,7 +471,7 @@ cdef class SystemSpecification:
                    int[::1] free_statevar_indices, int[::1] fixed_chemical_potential_indices,
                    int[::1] fixed_statevar_indices, int[::1] fixed_stable_compset_indices,
                    double[:, ::1] fixed_chempot_coefs=None, double[::1] fixed_chempot_rhs=None,
-                   tuple fraction_names=(), bint debugging_output=False):
+                   tuple condition_names=(), bint debugging_output=False):
         cdef int num_rows = prescribed_mole_fraction_rhs.shape[0]
         cdef int i, row, comp_idx
         cdef int dependent = -1
@@ -492,8 +492,10 @@ cdef class SystemSpecification:
         self.initial_chemical_potentials = initial_chemical_potentials
         self.prescribed_mole_fraction_coefficients = prescribed_mole_fraction_coefficients
         self.prescribed_mole_fraction_rhs = prescribed_mole_fraction_rhs
-        # The name of the condition of each row of the prescribed fractions
-        self.fraction_names = fraction_names
+        # The names of the conditions of the condition rows of the equilibrium system. The rows of the prescribed
+        # fractions are first, then the rows of the prescribed amounts, then the rows of the prescribed combinations of
+        # chemical potentials.
+        self.condition_names = condition_names
         self.free_chemical_potential_indices = free_chemical_potential_indices
         self.free_statevar_indices = free_statevar_indices
         self.fixed_chemical_potential_indices = fixed_chemical_potential_indices
@@ -547,7 +549,7 @@ cdef class SystemSpecification:
                 np.array(self.prescribed_mole_fraction_rhs), np.array(self.free_chemical_potential_indices),
                 np.array(self.free_statevar_indices), np.array(self.fixed_chemical_potential_indices),
                 np.array(self.fixed_statevar_indices), np.array(self.fixed_stable_compset_indices),
-                np.array(self.fixed_chempot_coefs), np.array(self.fixed_chempot_rhs), self.fraction_names)
+                np.array(self.fixed_chempot_coefs), np.array(self.fixed_chempot_rhs), self.condition_names)
     def __setstate__(self, state):
         self.__init__(*state)
 
@@ -1263,16 +1265,16 @@ cpdef state_variable_differential(SystemSpecification spec, SystemState state, i
 
 cpdef fixed_condition_row_differential(SystemSpecification spec, SystemState state, int target_row_index):
     """
-    Differentials for a unit change of the right-hand side of a prescribed combination of mole fractions.
-    target_row_index is the row of the combination in SystemSpecification.fraction_names, or -1 for a fraction that is
-    not a condition.
+    Differentials for a unit change of the right-hand side of a condition row, which is a prescribed combination of
+    mole fractions, of moles or of chemical potentials. target_row_index is the row of the condition in
+    SystemSpecification.condition_names, or -1 for a condition that is not a row.
     """
     cdef double[::1,:] equilibrium_matrix  # Fortran ordering required by call into lapack
     cdef double[::1] equilibrium_soln, delta_chemical_potentials, delta_statevars, delta_phase_amounts
     cdef int num_stable_phases = state.free_stable_compset_indices.shape[0]
     cdef int num_fixed_phases = spec.fixed_stable_compset_indices.shape[0]
     cdef int chempot_idx, statevar_idx, cs_idx, i
-    if target_row_index < 0 or target_row_index >= spec.prescribed_mole_fraction_rhs.shape[0]:
+    if target_row_index < 0 or target_row_index >= len(spec.condition_names):
         if ABSENT_POTENTIAL in np.asarray(spec.initial_chemical_potentials)[spec.fixed_chemical_potential_indices]:
             # The fraction is of an absent component (Conditions.without_absent_components). On that edge of the
             # composition space, no derivative along a composition exists.

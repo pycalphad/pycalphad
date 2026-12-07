@@ -54,12 +54,14 @@ class ConditionRows(NamedTuple):
     "The conditions on amounts and potentials at one point, as linear combinations over the nonvacant elements."
     fraction_coefficients: np.ndarray  # of the mole fractions x of the elements: coefficients . x = rhs
     fraction_rhs: np.ndarray
+    fraction_names: tuple  # the conditions that the rows are of
     amount_coefficients: np.ndarray  # of the moles n of the elements: coefficients . n = rhs
     amount_rhs: np.ndarray
+    amount_names: tuple
     fixed_chempot_indices: np.ndarray  # elements with a prescribed chemical potential
     chempot_coefficients: np.ndarray  # of the chemical potentials mu of the elements: coefficients . mu = rhs
     chempot_rhs: np.ndarray
-    fraction_names: tuple = ()  # the conditions that the rows of the fractions are of
+    chempot_names: tuple
 
     def of_mole_fractions(self):
         """
@@ -105,7 +107,7 @@ def condition_rows(conds, phase_records, chemical_potentials):
     phase_records = getattr(phase_records, 'phase_record_factory', phase_records)
     elements = list(phase_records.nonvacant_elements)
     components = phase_records.basis_component_index
-    fractions, amounts, chempots, fixed_chempot_indices, names = [], [], [], [], []
+    fractions, amounts, chempots, fixed_chempot_indices = [], [], [], []
 
     conds, absent = Conditions.without_absent_components(conds, list(components))
     # A component with no amount makes absent the elements that only components with no amount have. These elements get
@@ -117,8 +119,7 @@ def condition_rows(conds, phase_records, chemical_potentials):
     for name in absent:
         own = [el for el in np.flatnonzero(basis[components[name]]) if not np.any(basis[present, el])]
         if len(own) == 0:
-            fractions.append((phase_records.component_rows[name][0], 0.0))
-            names.append(str(v.X(name)))
+            fractions.append((phase_records.component_rows[name][0], 0.0, str(v.X(name))))
         for el in own:
             fixed_chempot_indices.append(int(el))
             chemical_potentials[el] = ABSENT_POTENTIAL
@@ -140,13 +141,13 @@ def condition_rows(conds, phase_records, chemical_potentials):
                 fixed_chempot_indices.append(el)
                 chemical_potentials[el] = value / row[el]
             else:
-                chempots.append((row, value))
+                chempots.append((row, value, str(key)))
             continue
         if not hasattr(key, 'coefficients'):
             raise ValueError(f'Unsupported condition {key}')
         numerator, denominator = key.coefficients(phase_records)
         if denominator is None:
-            amounts.append((numerator, value))
+            amounts.append((numerator, value, str(key)))
         else:
             # The row of the mole fraction of one element among all atoms is numerator . x = value. SystemSpecification
             # can then use the balance of the dependent element in place of the balance of the element with the
@@ -157,14 +158,13 @@ def condition_rows(conds, phase_records, chemical_potentials):
             # negative fraction of an element. A fraction of a component can be negative.
             if isinstance(key, v.MolesRatio) and ((not 0 <= value <= 1) if plain else (min(row) > 0 or max(row) < 0)):
                 raise ConditionError(f'No composition of the elements has {key} = {value}')
-            fractions.append((row, value if plain else 0.0))
-            names.append(str(key))
+            fractions.append((row, value if plain else 0.0, str(key)))
 
-    def rows(pairs):
-        return (np.array([coefficients for coefficients, _ in pairs], dtype=np.float64).reshape(-1, len(elements)),
-                np.array([rhs for _, rhs in pairs], dtype=np.float64))
+    def rows(triples):
+        return (np.array([coefficients for coefficients, _, _ in triples], dtype=np.float64).reshape(-1, len(elements)),
+                np.array([rhs for _, rhs, _ in triples], dtype=np.float64), tuple(name for _, _, name in triples))
     return ConditionRows(*rows(fractions), *rows(amounts), np.array(fixed_chempot_indices, dtype=np.int32),
-                         *rows(chempots), tuple(names))
+                         *rows(chempots))
 
 
 class Conditions:

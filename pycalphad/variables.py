@@ -654,16 +654,18 @@ class MolesRatio(StateVariable):
         return (numerator @ change - value * (denominator @ change)) / (denominator @ moles)
 
     def jansson_deltas(self, spec, state) -> JanssonDerivativeDeltas:
-        "Differentials for a unit change of this fraction, which is one of the conditions."
+        "Differentials for a unit change of this amount or fraction, which is one of the conditions."
         _, denominator = self.coefficients(state.compsets[0].phase_record)
+        row = spec.condition_names.index(str(self)) if str(self) in spec.condition_names else -1
+        deltas = fixed_condition_row_differential(spec, state, row)
         if denominator is None:
-            raise ValueError(f'Derivatives with respect to {self} are not implemented')
-        row = spec.fraction_names.index(str(self)) if str(self) in spec.fraction_names else -1
+            # The row of an amount is numerator . n = value
+            return _jansson_deltas(state, *deltas)
         # The row of the fraction is (numerator - value * denominator) . x. A unit change of the value changes the row
         # by denominator . x.
         moles = sum(compset.NP * np.asarray(compset.X) for compset in state.compsets)
         scale = denominator @ moles / moles.sum()
-        return _jansson_deltas(state, *(scale * delta for delta in fixed_condition_row_differential(spec, state, row)))
+        return _jansson_deltas(state, *(scale * delta for delta in deltas))
 
 
 class MoleFraction(MolesRatio):
@@ -846,8 +848,16 @@ class ChemicalPotential(StateVariable):
         return result
 
     def jansson_deltas(self, spec, state) -> JanssonDerivativeDeltas:
-        component_idx = state.compsets[0].phase_record.nonvacant_elements.index(str(self.species))
-        return _jansson_deltas(state, *chemical_potential_differential(spec, state, component_idx))
+        "Differentials for a unit change of this chemical potential, which is one of the conditions."
+        factory = state.compsets[0].phase_record.phase_record_factory
+        row = factory.component_basis[factory.basis_component_index[str(self.species)]]
+        if np.count_nonzero(row) > 1:
+            condition_row = spec.condition_names.index(str(self))
+            return _jansson_deltas(state, *fixed_condition_row_differential(spec, state, condition_row))
+        # The chemical potential of a component of one element, for example O2, fixes the chemical potential of the
+        # element
+        el = int(np.flatnonzero(row)[0])
+        return _jansson_deltas(state, *(delta / row[el] for delta in chemical_potential_differential(spec, state, el)))
 
     def __reduce__(self):
         return self.__class__, (self.species,)
