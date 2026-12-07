@@ -17,6 +17,8 @@ cdef public class CompositionSet(object)[type CompositionSetType, object Composi
     """
     def __cinit__(self, PhaseRecord prx):
         self.phase_record = prx
+        # update() cannot raise, so an error that compiling the energy of the phase raises comes here
+        prx.function_factory.get_func(b'GM')
         self.dof = np.zeros(len(self.phase_record.variables)+len(self.phase_record.state_variables))
         self.X = np.zeros(len(self.phase_record.nonvacant_elements))
         self.energy = 0
@@ -57,16 +59,14 @@ cdef public class CompositionSet(object)[type CompositionSetType, object Composi
 
     @cython.boundscheck(False)
     @cython.wraparound(False)
-    cpdef void update(self, const double[::1] site_fracs, double phase_amt, double[::1] state_variables):
-        cdef int comp_idx
-        if state_variables.shape[0] + site_fracs.shape[0] != self.dof.shape[0]:
-            raise ValueError(f'{self.phase_record.phase_name} has {self.phase_record.num_statevars} state variables '
-                             f'{self.phase_record.state_variables} and {self.phase_record.phase_dof} site fractions, '
-                             f'got {state_variables.shape[0]} and {site_fracs.shape[0]}')
-        for comp_idx in range(state_variables.shape[0]):
-            self.dof[comp_idx] = state_variables[comp_idx]
-        for comp_idx in range(site_fracs.shape[0]):
-            self.dof[state_variables.shape[0] + comp_idx] = site_fracs[comp_idx]
+    cpdef void update(self, const double[::1] site_fracs, double phase_amt, const double[::1] state_variables) noexcept:
+        "Set the state variables, site fractions and amount. The arrays must have the lengths of those of the phase."
+        cdef int num_statevars = self.phase_record.num_statevars
+        cdef int i
+        for i in range(num_statevars):
+            self.dof[i] = state_variables[i]
+        for i in range(self.phase_record.phase_dof):
+            self.dof[num_statevars + i] = site_fracs[i]
         self.NP = phase_amt
         self.energy = 0
         self.phase_record.obj(self._energy_2d_view, self.dof)

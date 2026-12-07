@@ -12,4 +12,4 @@ cdef public class CompositionSet(object)[type CompositionSetType, object Composi
     cdef FastFunction phase_local_cons_jac
     cdef public int num_phase_local_conditions
     cpdef void set_local_conditions(self, dict phase_local_conditions)
-    cpdef void update(self, const double[::1] site_fracs, double phase_amt, double[::1] state_variables)
+    cpdef void update(self, const double[::1] site_fracs, double phase_amt, const double[::1] state_variables) noexcept
