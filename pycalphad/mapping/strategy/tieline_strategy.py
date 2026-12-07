@@ -12,6 +12,7 @@ import numpy as np
 
 from pycalphad import Database, variables as v
 from pycalphad.core.composition_set import CompositionSet
+from pycalphad.core.conditions import condition_rows
 from pycalphad.property_framework.computed_property import LinearCombination
 from pycalphad.property_framework.units import to_display_units
 
@@ -210,20 +211,21 @@ class TielineStrategy(MapStrategy):
     """
     def __init__(self, dbf: Database, components: list[str], phases: list[str], conditions: dict[v.StateVariable, Union[float, tuple[float]]], **kwargs):
         super().__init__(dbf, components, phases, conditions, **kwargs)
-        # The tie-lines are in the plane of the axes: a composition set off it, without the prescribed fraction of a
-        # component (a gas over a section of chlorides that has no chlorine beyond them), could have no amount there.
-        # It can be below a hyperplane all the same, as the conditions leave the potential of that component free.
-        self.system_info["plane"] = {key: value for key, value in self.conditions.items()
-                                     if isinstance(key, (v.MoleFraction, v.MassFraction)) and key not in self.axis_vars}
+        # The tie-lines are in the plane of the axes if the chemical potential of each other component is prescribed.
+        # A prescribed fraction of another component keeps them there only if each phase has that fraction. A fraction
+        # of zero of a component whose elements no other component has is not a row but an absent component.
+        off_axes = {key: value for key, value in self.conditions.items()
+                    if isinstance(key, (v.MoleFraction, v.MassFraction)) and key not in self.axis_vars}
+        rows = condition_rows(off_axes, self.phase_records, np.zeros(len(self.phase_records.nonvacant_elements)))
+        if len(rows.fraction_names) > 0:
+            raise ValueError(f"The tie-lines of a TielineStrategy are in the plane of its axes, but the conditions "
+                             f"{list(rows.fraction_names)} do not keep them there. Prescribe the chemical potentials of "
+                             f"these components in their place, or use IsoplethStrategy.")
         if self.num_potential_condition == 0:
             # Dependent composition variable: of the component that no condition is about
             listed = {str(key.species) for key in self.conditions if getattr(key, 'species', None) is not None}
             unlisted_components = [c for c in self.components if str(c) not in {'VA'} | listed]
             self.all_vars = self.axis_vars + [v.X(unlisted_components[0])]
-
-    def _constant_kwargs(self):
-        "With the plane of the tie-lines, which the step maps along the edges of the section are in too."
-        return {**super()._constant_kwargs(), "plane": self.system_info["plane"]}
 
     def generate_automatic_starting_points(self):
         """
