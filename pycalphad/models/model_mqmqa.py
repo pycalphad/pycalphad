@@ -214,33 +214,27 @@ class ModelMQMQA(Model):
         """
         return v.Y(self.phase_name, 0, _get_species(i, j, k, l))
 
-    def _n_ik(self, i, k):
+    def _zeta_n_ik(self, i, k):
         """
         Return zeta_i/k n_i/k for the pair i/k, the right-hand side of Pelton 2018 Eq. 17.19.
         """
-        n_ik = S.Zero
+        zeta_n_ik = S.Zero
         for a, b, x, y in self._quadruplets:
-            n_ik += self._X_ijkl(a, b, x, y) * ((a == i) + (b == i)) * ((x == k) + (y == k))
-        return n_ik
+            zeta_n_ik += self._X_ijkl(a, b, x, y) * ((a == i) + (b == i)) * ((x == k) + (y == k))
+        return zeta_n_ik
 
-    def _n_ik_star(self, i, k):
+    def _n_ik(self, i, k):
         """
-        Return the amount of pair, n_i/k, with the pair's own zeta, Pelton 2018 Eq. 17.19 (Lambotte JCT 2011 Eq. A.3)
-
-        This term is only used in the pair part of the entropy.
+        Return the amount n_i/k of the pair i/k with the zeta of the pair, Pelton 2018 Eq. 17.19.
         """
-        n_ik = S.Zero
-        for a, b, x, y in self._quadruplets:
-            n_ik += self._X_ijkl(a, b, x, y) * ((a == i) + (b == i)) * ((x == k) + (y == k))
-        n_ik /= self._zeta_ik(i, k)
-        return n_ik
+        return self._zeta_n_ik(i, k) / self._zeta_ik(i, k)
 
     def _X_ik(self, i: v.Species, k: v.Species):
         """
-        Return the pair fraction, X_i/k, with one zeta for all pairs, Pelton 2001 Eq. 21 (Pelton 2018 Eq. 17.7, 17.19)
+        Return the pair fraction X_i/k with one zeta for all pairs, Pelton 2018 Eq. 17.7 expanded with Eq. 17.19 and
+        17.20.
         """
-        X_ik = self._n_ik(i, k) / sum(self._n_ik(a, x) for a, x in self._pairs)
-        return X_ik
+        return self._zeta_n_ik(i, k) / (4 * sum(self._X_ijkl(*quadruplet) for quadruplet in self._quadruplets))
 
     def _n_i(self, dbe, species):
         """
@@ -343,15 +337,6 @@ class ModelMQMQA(Model):
             return total
         return quadruplet_sum([a] + nu) / quadruplet_sum([a, b] + nu + gamma)
 
-    def _Y_ik(self, i, k):
-        """
-        Return the pair fraction, X_i/k, Pelton 2001 Eq. 21 (Poschmann Eq. 20)
-        """
-        term = S.Zero
-        for a, b, x, y in self._quadruplets:
-            term += self._X_ijkl(a,b,x,y) * ((a == i) + (b == i)) * ((x == k) + (y == k)) / 4
-        return term
-
     def _Xi_mix(self, dbe, i, j, k, l):
         """
         (:math:`\\xi_{ij/k}`) following Poschmann Eq. 19, Y_k times the xi of Pelton 2018 Eq. 16.63 as used in Eq. 17.52
@@ -362,9 +347,9 @@ class ModelMQMQA(Model):
             raise ValueError(f"Xi_mix needs mixing on exactly one sublattice. Got quadruplet {(i, j, k, l)}")
         if i != j:  # Mixing on first sublattice
             nu = filter(self._chemical_group_filter(dbe, i, j, k, "cations"), self.cations)
-            return sum((self._Y_ik(a, k) for a in [i, *nu]), S.Zero)
+            return sum((self._X_ik(a, k) for a in [i, *nu]), S.Zero)
         nu = filter(self._chemical_group_filter(dbe, k, l, i, "anions"), self.anions)
-        return sum((self._Y_ik(i, x) for x in [k, *nu]), S.Zero)
+        return sum((self._X_ik(i, x) for x in [k, *nu]), S.Zero)
 
     def _calc_Z(self, dbe, species, A, B, X, Y):
         # In derivations of the MQMQA, charges are written as if they have the same sign. The absolute values of the charges are used here.
@@ -511,7 +496,7 @@ class ModelMQMQA(Model):
             A, B, C = param["stoichiometry"][2:5]
             if any((A, B, C)) and len(self.cations) > 1 and len(self.anions) > 1:
                 E = A + B * v.T + C * v.T * log(v.T)
-                terms += 4 / param["zeta"] * E * (self._Y_i(a) * self._Y_i(x) - self._Y_ik(a, x))
+                terms += 4 / param["zeta"] * E * (self._Y_i(a) * self._Y_i(x) - self._X_ik(a, x))
         for A, B, X, Y in self._quadruplets:
             Z_A, Z_B, Z_X, Z_Y = (self.Z(dbe, s, A, B, X, Y) for s in (A, B, X, Y))
             q_X, q_Y = abs(X.charge), abs(Y.charge)
@@ -537,9 +522,9 @@ class ModelMQMQA(Model):
         # Configurational entropy, Pelton 2018 Eq. 17.40 (SUBQ) or Pelton 2001 Eq. 39 (SUBG). The pair term uses each
         # pair's zeta (Pelton 2018 Eq. 17.19, 17.41 and 17.45); SUBG phases have a single zeta, which only matters in
         # reciprocal phases. The quadruplet term uses one zeta for all pairs, which cancels (text after Eq. 17.44).
-        n_star = {(i, k): self._n_ik_star(i, k) for i, k in self._pairs}
-        X_star = {ik: n / sum(n_star.values()) for ik, n in n_star.items()}
-        F = {s: sum(x for ik, x in X_star.items() if s in ik) for s in self.cations + self.anions}
+        n_ik = {(i, k): self._n_ik(i, k) for i, k in self._pairs}
+        X_ik_pair_zeta = {ik: n / sum(n_ik.values()) for ik, n in n_ik.items()}
+        F = {s: sum(x for ik, x in X_ik_pair_zeta.items() if s in ik) for s in self.cations + self.anions}
 
         Sid = S.Zero
         # Individual constituents
@@ -548,8 +533,8 @@ class ModelMQMQA(Model):
         for X in self.anions:
             Sid += n_i(X) * log(X_i(X))
         # Pairs
-        for (i, k), n in n_star.items():
-            Sid += n * log(X_star[i, k] / (F[i] * F[k]))
+        for (i, k), n in n_ik.items():
+            Sid += n * log(X_ik_pair_zeta[i, k] / (F[i] * F[k]))
         # Quadruplets
         for i, j, k, l in self._quadruplets:
             C_ijkl = (2 - (i == j)) * (2 - (k == l))
@@ -564,10 +549,10 @@ class ModelMQMQA(Model):
         """
         if A != B:
             i, j, common_ion, sublattice, constituents = A, B, X, "cations", self.cations
-            ij, ji, pair_fraction = (A, B, X, X), (B, A, X, X), lambda s: self._Y_ik(s, X)
+            ij, ji, pair_fraction = (A, B, X, X), (B, A, X, X), lambda s: self._X_ik(s, X)
         else:
             i, j, common_ion, sublattice, constituents = X, Y, A, "anions", self.anions
-            ij, ji, pair_fraction = (A, A, X, Y), (A, A, Y, X), lambda s: self._Y_ik(A, s)
+            ij, ji, pair_fraction = (A, A, X, Y), (A, A, Y, X), lambda s: self._X_ik(A, s)
         xi_i, xi_j = self._Xi_mix(dbe, *ij), self._Xi_mix(dbe, *ji)
         if mixing_code == "G":
             term = self._Chi_mix(dbe, *ij)**p * self._Chi_mix(dbe, *ji)**q
