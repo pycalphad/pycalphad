@@ -977,7 +977,7 @@ def test_order_disorder_magnetic_ordering(load_database):
 
 
 def test_DAT_magnetic_stoichiometric_phase():
-    """A magnetic stoichiometric phase of a DAT file has its magnetic energy (Viitala.dat's bcc Fe, here not a dummy)."""
+    """A magnetic stoichiometric phase of a DAT file has its magnetic energy (bcc Fe of Viitala.dat, not a dummy)."""
     text = files(pycalphad.tests.databases).joinpath("Viitala.dat").read_text()
     dbf = Database.from_string(text.replace(" Fe_bcc(s)               #\n", " Fe_bcc(s)\n"), fmt="dat")
     mod = Model(dbf, ["FE"], "FE_BCC(S)")
@@ -1007,7 +1007,7 @@ def test_DAT_heat_capacity_description():
 
 @select_database("Equilipy_AlFeSi_99Liu_v84.dat")
 def test_DAT_functions_format(load_database):
-    """A DAT file of the functions format (L and F in the title), whose species are sums of functions defined first."""
+    """A DAT file of the functions format (L and F in the title), with species that are sums of functions."""
     mod = Model(load_database(), ["AL", "FE", "SI"], "LIQUID")
     y = {sf.species.name: sf for sf in mod.site_fractions}
     for T, x, GM in ((1800, (0.4, 0.3, 0.3), -130261.66838397465), (1200, (0.85, 0.05, 0.1), -64169.54416161416)):
@@ -1022,8 +1022,9 @@ def test_DAT_QKTO_species_with_a_colon_in_its_name(load_database):
     check_energy(mod, {v.T: 1800, y["CAO"]: 0.8, y["(AL2O3):2"]: 0.2}, -382839.958, rtol=0, atol=1e-2)
 
 
-# "Thermochimica" references below: Thermochimica 0c35c8d at pycalphad's R, with pure-quadruplet anion coordination
-# numbers made charge-neutral as pycalphad reads them (Thermochimica keeps the written values)
+# The Thermochimica references below are from Thermochimica 0c35c8d with the gas constant of pycalphad and with
+# charge-neutral anion coordination numbers for pure quadruplets, as pycalphad reads them. Thermochimica uses the
+# anion coordination numbers in the file.
 @select_database("Viitala.dat")
 def test_MQMQA_site_fraction_energy(load_database):
     dbf = load_database()
@@ -1543,8 +1544,8 @@ def test_MQMQA_records_with_decreasing_indices_or_non_neutral_pure_quadruplet_co
 
 
 def test_MQMQA_pair_records_out_of_pair_index_order():
-    """Pair records fill the pair-index columns in order, whatever their names: with KF and NiF2 swapped (the original
-    KF-NIF2_switched.dat), KF fills the column of the 2+ cation. The atoms are counted through the pair records."""
+    """Pair records fill the pair-index columns in file order, not by their names. With the KF and NiF2 records
+    swapped, KF fills the column of the 2+ cation, and the atom amounts come from the pair records."""
     text = _dat_text("KF-NIF2_switched.dat")
     i, j, k = (text.index(s) for s in ("\n NiF2\n", "\n KF\n", "\n   2   1\n Ni "))
     with pytest.warns(UserWarning, match="not charge-balanced|is named"):
@@ -1626,7 +1627,7 @@ def test_MQMQA_chemical_group_overrides():
 
 
 def test_MQMQA_ternary_terms_with_an_additional_constituent_on_the_other_sublattice():
-    """Ternary terms whose additional constituent is on the other sublattice: Va in an Al, Al2 term, Al2 in a Cl, Va term."""
+    """Ternary terms with the additional constituent on the other sublattice, Va for Al-Al2 and Al2 for Cl-Va."""
     text = _clalna(_excess_record("Q", (2, 3, 4, 4), (1, 0, 2, 0), (5, 0), L=-40000.0),
                    _excess_record("G", (2, 2, 4, 5), (1, 0, 2, 0), (3, 0), L=-30000.0))
     mod = ModelMQMQA(Database.from_string(text, fmt="dat"), ["AL", "CL", "VA"], "MSSOLN")

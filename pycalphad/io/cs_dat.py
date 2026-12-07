@@ -24,12 +24,14 @@ DEFAULT_T_MIN = 0.01  # The same as for TDBs when no minimum temperature is give
 # DAT files print real numbers to about eight significant digits. A number that is calculated from a DAT file is
 # equal to a printed number if their relative difference is less than DAT_RTOL.
 DAT_RTOL = 1e-6
-# Element amounts from a least-squares solve are rounded to this number of decimals to remove the round-off error
+# Element amounts from a least-squares solve are rounded to SOLVE_DECIMALS decimals, which removes their round-off
+# error
 SOLVE_DECIMALS = 9
 
 def _parse_species_postfix_charge(formula, charged) -> v.Species:
+    """Return the species of a constituent name. A postfix charge, such as FE[2+], CL[-] or AL[+3], is the charge of the
+    species only if charged is True."""
     name = formula
-    # handle postfix charge: FE[2+] CU[+] CL[-] O[2-] AL[+3]
     match = re.search(r'\[([0-9]*[-+]|[-+][0-9]*)\]', formula)
     if match is not None:
         # remove the charge from the formula
@@ -42,8 +44,8 @@ def _parse_species_postfix_charge(formula, charged) -> v.Species:
     return v.Species(name, constituents=constituents, charge=charge)
 
 def _add_species(dbf: Database, species: v.Species) -> v.Species:
-    """Add a species to the Database and return it. Names in DAT files are only labels, so a species whose name is
-    taken by another species, e.g. carbon monoxide CO by cobalt Co (gh-425), is named after its formula, C1O1."""
+    """Add a species to the Database and return it. If a different species already has the name of the species, use
+    the formula of the species as its name, e.g. C1O1 for carbon monoxide CO when the species CO is cobalt (gh-425)."""
     formula = "".join(f"{el}{n:g}" for el, n in sorted(species.constituents.items()))
     for name in (species.name, formula):
         candidate = v.Species(name, constituents=species.constituents, charge=species.charge)
@@ -59,7 +61,7 @@ class TokenParserError(Exception):
 class TokenParser():
     def __init__(self, string):
         self.name_width = 25  # 28 in files whose title has L in column 78
-        self.functions = None  # the functions of files whose title has F in column 80, by name
+        self.functions = None  # functions by name, for files whose title has F in column 80
         self._line_number = 1  # user facing, so make it one-indexed
         self._lines_deque = deque(string.split("\n"))
         self._current_line = self._lines_deque.popleft()
@@ -106,18 +108,19 @@ class TokenParser():
         self._tokens_deque.clear()
 
     def parse_line(self):
-        """The whole line of the next record, for records read by column"""
-        self.parse(str)  # moves to the record's line
+        """Return the full line of the next record, for records that are read by column."""
+        self.parse(str)  # moves to the line of the next record
         self._discard_remaining_tokens()
         return self._current_line
 
     def parse_name(self):
-        """Name and status flag of a species record, which are fixed columns; the rest of the line is ignored."""
+        """Return the name and the status flag of a species record from their fixed columns. Ignore the remainder of the
+        line."""
         line = self.parse_line()
         return line[:self.name_width].strip(), line[self.name_width:self.name_width + 1]
 
     def parse_function_name(self):
-        """Function names start in column 2"""
+        """Return the name of a function, which starts in column 2."""
         return self.parse_line()[1:].strip()
 
 
@@ -193,7 +196,7 @@ class IntervalG(IntervalBase):
 
 @dataclass
 class IntervalCP(IntervalBase):
-    """Interval of a heat capacity description, with its Gibbs energy integrated from 298.15 K"""
+    """Temperature interval of a heat capacity description, with the Gibbs energy integrated from 298.15 K."""
     gibbs: object
 
     def expr(self, indices):
@@ -484,9 +487,10 @@ class Phase_CEF(PhaseBase):
         if any(isinstance(xs, (ExcessQKTO)) for xs in self.excess_parameters) and any(isinstance(xs, (ExcessRKM)) for xs in self.excess_parameters):
             raise ValueError("ExcessQKTO and ExcessRKM parameters found, but they cannot co-exist.")
 
-        # Species come first: dbf.add_parameter maps the names in constituent arrays to the Species of dbf
+        # Add the species first, because dbf.add_parameter maps the names in constituent arrays to the Species of dbf
         if self.constituent_array is None:
-            # One sublattice with one constituent per endmember, in order: excess parameters refer to them by index
+            # One sublattice with the endmembers as constituents in file order, because excess parameters refer to the
+            # constituents by index
             species = [_add_species(dbf, endmember.species(pure_elements)) for endmember in self.endmembers]
             constituent_array = [[sp.name for sp in species]]
             endmember_constituent_idxs = [[i] for i in range(1, len(species) + 1)]
@@ -500,6 +504,7 @@ class Phase_CEF(PhaseBase):
             if chemical_groups:
                 model_hints["chemical_groups"] = chemical_groups
         else:
+            # Charges in constituent names count only in files with an electron component, such as E(CUCL)
             charged = any('E(' in el for el in pure_elements)
             for subl in self.constituent_array:
                 for const in subl:
@@ -577,12 +582,13 @@ class SUBQExcessQuadruplet:
     excess_coeffs: List[float]
 
     def expr(self, indices):
-        """Return an expression for the energy in this temperature interval"""
+        """Return the energy expression of this excess parameter."""
         energy = S.Zero
         # Add fixed energy terms
         energy += sum([C*EXCESS_TERMS[i] for C, i in zip(self.excess_coeffs, indices)])
-        # The metadata are six (coefficient, exponent) pairs. The first three add (P - 1 bar)*(a + b*T + c*T*ln(T)),
-        # ignoring their exponents, and the last three add coefficient-exponent terms.
+        # The metadata are six (coefficient, exponent) pairs. The coefficients a, b and c of the first three pairs add
+        # (P - 1 bar)*(a + b*T + c*T*ln(T)), and their exponents have no effect. Each of the last three pairs adds an
+        # AdditionalCoefficientPair term.
         a, b, c = self.metadata[0:6:2]
         if any((a, b, c)):
             energy += (v.P/1e5 - 1)*(a + b*v.T + c*v.T*log(v.T))
@@ -599,8 +605,10 @@ class SUBQExcessQuadruplet:
         exponents = self.mixing_exponents
         expr = self.expr(excess_coeff_indices)
 
-        # Both integers name additional constituents by index on either sublattice. Their exponent is the first for
-        # R parameters and the third for the others, whose own constituents are not additional.
+        # additional_cation_mixing_const and additional_anion_mixing_const are indices of additional constituents on
+        # either sublattice. Except in R parameters, the index of a constituent of the parameter itself does not give
+        # an additional constituent. The additional exponent is the first exponent of R parameters and the third
+        # exponent of all other parameters.
         species_dict = {s.name: s for s in dbf.species}
         additional = [species_dict[linear_species[i].upper()] for i in (self.additional_cation_mixing_const, self.additional_anion_mixing_const)
                       if i != 0 and (mixing_code == "R" or i not in self.mixing_const)]
@@ -615,23 +623,26 @@ class SUBQExcessQuadruplet:
 
 @lru_cache
 def _element_symbols(pure_elements):
-    """Regex matching the element symbols, longest first."""
+    """Return a regular expression that matches the element symbols. Longer symbols come first, so that CL matches
+    before C."""
     return re.compile("|".join(map(re.escape, sorted(pure_elements, key=len, reverse=True))))
 
 
 def _element_hints(label, pure_elements):
-    """Element symbols in an MQMQA constituent label, ignoring bracketed text, charges and counts."""
+    """Return the element symbols in an MQMQA constituent label, without text in brackets, charges and numbers."""
     return set(_element_symbols(tuple(pure_elements)).findall(re.sub(r"\[.*?\]", "", label.upper())))
 
 
 def _constituent_compositions(phase_name, labels, idxs, ion_amounts, records, pure_elements):
-    """Element amounts of each constituent of the two sublattices of an ionic phase from its records, such as the
-    pairs of an MQMQA phase, whose labels are only names.
+    """Return the element amounts of the cations and anions of an ionic phase, solved from its records, for example
+    the pair records of an MQMQA phase. The labels of the constituents are only names.
 
-    Record k holds nu_c of cation i and nu_a of anion j, (i, j) = idxs[k] and (nu_c, nu_a) = ion_amounts[k], so
-    nu_c c_i + nu_a a_j = s_k for each element. Amounts moved between the sublattices in proportion to the charges
-    satisfy every record and leave the phase's mass balance unchanged; that freedom is fixed by keeping each element
-    in as few constituents as possible, then by the labels.
+    Record k has nu_c cations i and nu_a anions j, with (i, j) = idxs[k] and (nu_c, nu_a) = ion_amounts[k], so
+    nu_c c_i + nu_a a_j = s_k for the amount s_k of each element in record k. These equations stay true if an element
+    moves from the cations to the anions in proportion to their charges. Of these solutions, the solution without
+    negative amounts that has the element in the fewest constituents is used. If more than one solution has the
+    fewest constituents, the solution with the element in the most constituents whose labels contain the element
+    symbol is used.
     """
     n_cat = len(labels[0])
     flat = labels[0] + labels[1]
@@ -641,7 +652,8 @@ def _constituent_compositions(phase_name, labels, idxs, ion_amounts, records, pu
     if np.linalg.matrix_rank(M) < len(flat) - 1:
         raise ValueError(f"The constituent compositions of {flat} in phase {phase_name} are not determined by its records")
     hints = [_element_hints(label, pure_elements) for label in flat]
-    # Masks of the columns of M for the least-squares solution and for the solution without each constituent
+    # Column masks of M that give the least-squares solution and, for each constituent, the solution without the
+    # element in that constituent
     masks = [np.ones(len(flat))] + list(1 - np.eye(len(flat)))
     compositions = [{} for _ in flat]
     element_amounts = np.array([record.stoichiometry_pure_elements for record in records])
@@ -659,7 +671,8 @@ def _constituent_compositions(phase_name, labels, idxs, ion_amounts, records, pu
 
 
 def _constituent_label(phase_name, label, composition, pure_elements):
-    """The label of a constituent, unless it names other elements than its records give it: then its formula."""
+    """Return the label of a constituent if the label contains the symbols of the elements of the composition and of no
+    other elements. Else, warn and return the formula of the composition."""
     if _element_hints(label, pure_elements) == set(composition):
         return label
     formula = "".join(el + (f"{n:g}" if n != 1 else "") for el, n in composition.items())
@@ -668,8 +681,9 @@ def _constituent_label(phase_name, label, composition, pure_elements):
 
 
 def _mqmqa_species(phase_name, label, charge, composition, pure_elements):
-    """Species named after its label, unless the label names other elements than the pair records give it."""
-    if not composition:  # no element in any pair record: a vacancy, whatever its label
+    """Return the species of an MQMQA constituent with the composition from the pair records. A constituent without
+    elements in its pair records is a vacancy."""
+    if not composition:
         return v.Species(rename_element_charge(label, charge), constituents={"VA": 1.0}, charge=charge)
     label = _constituent_label(phase_name, label, composition, pure_elements)
     return v.Species(rename_element_charge(label, charge), constituents=composition, charge=charge)
@@ -734,7 +748,8 @@ class Phase_SUBQ(PhaseBase):
     chemical_group_overrides: List[str]
 
     def _warn_pair_record_charges(self, cation_species, anion_species):
-        """Warn when a pair record's formula is not charge-balanced for its column, e.g. records out of pair-index order."""
+        """Warn about pair records whose ion amounts are not charge-balanced for the ions of their pair-index
+        column, for example records that are not in pair-index order."""
         for (i, j), pair in zip(self.subl_const_idx_pairs, self.endmembers):
             A, X = cation_species[i - 1], anion_species[j - 1]
             nu_A, nu_X = pair.stoichiometry_quadruplet[:2]
@@ -746,7 +761,9 @@ class Phase_SUBQ(PhaseBase):
                               f"Records fill the pair-index columns in order, whatever their names.")
 
     def _charge_neutral(self, quadruplet):
-        """The anion coordination numbers of a pure quadruplet A2/X2 follow from charge neutrality, Z_X = Z_A*q_X/q_A."""
+        """Return the quadruplet with the anion coordination numbers of charge neutrality, Z_X = Z_A*q_X/q_A, if it is a
+        pure quadruplet A2/X2. The anion coordination numbers in the record of a pure quadruplet have no effect in DAT
+        files."""
         i, j, k, l = quadruplet.quadruplet_idxs
         if i != j or k != l:
             return quadruplet
@@ -758,7 +775,8 @@ class Phase_SUBQ(PhaseBase):
         return SUBQQuadrupletCoordinations(quadruplet.quadruplet_idxs, [Z_A, Z_A, Z_X_neutral, Z_X_neutral])
 
     def _in_index_order(self, records, quadruplet_idxs):
-        """Records whose constituent indices do not decrease within a sublattice; the others have no effect."""
+        """Return the records whose constituent indices do not decrease within a sublattice. Warn about the other
+        records, which have no effect."""
         kept = []
         for record in records:
             i, j, k, l = quadruplet_idxs(record)
@@ -786,7 +804,7 @@ class Phase_SUBQ(PhaseBase):
         # do that by adding the charge to the name (without +/-), i.e. CU_1 or
         # CU_1.0. This mangling frees us from worrying about Species name
         # collisions within the Database.
-        # The element content of each constituent comes from the pair records, not from its label
+        # The element amounts of each constituent come from the pair records, not from its label
         cation_compositions, anion_compositions = _constituent_compositions(
             self.phase_name, [self.subl_1_const, self.subl_2_const], self.subl_const_idx_pairs,
             [pair.stoichiometry_quadruplet[:2] for pair in self.endmembers], self.endmembers, pure_elements)
@@ -808,8 +826,8 @@ class Phase_SUBQ(PhaseBase):
                 }
             }
         }
-        # Chemical group overrides: how each binary of a ternary extrapolates towards the third constituent, around
-        # one ion of the other sublattice
+        # A chemical group override sets the Kohler or Toop extrapolation of each binary of a ternary that mixes
+        # around one ion of the other sublattice
         linear_species = [None] + cation_species + anion_species
         overrides = []
         for override_string in self.chemical_group_overrides:
@@ -897,7 +915,8 @@ def parse_interval_Gibbs(toks: TokenParser, num_gibbs_coeffs, has_additional_ter
 
 
 def _cp_integrals(coefficient, exponent):
-    """Antiderivatives of a heat capacity term c*T**e for the enthalpy and the entropy (e = 99 is a power here too)"""
+    """Return the antiderivatives of the heat capacity term c*T**e for the enthalpy and the entropy. An exponent of 99
+    is a power of T here, not ln(T) as in Gibbs energy terms."""
     enthalpy = log(v.T) if exponent == -1 else v.T**(exponent + 1) / (exponent + 1)
     entropy = log(v.T) if exponent == 0 else v.T**exponent / exponent
     return coefficient * enthalpy, coefficient * entropy
@@ -905,8 +924,9 @@ def _cp_integrals(coefficient, exponent):
 
 def parse_intervals_heat_capacity(toks: TokenParser, num_intervals, has_additional_terms,
                                   has_transitions=True) -> List[IntervalCP]:
-    """H298 and S298, then for each interval T_max, Cp = a + b*T + c*T**2 + d/T**2, the transformation enthalpy at
-    T_max (except in the last interval, and never in functions) and the additional Cp terms"""
+    """Parse H298 and S298 and the heat capacity intervals that follow them. Each interval has T_max, the coefficients
+    of Cp = a + b*T + c*T**2 + d/T**2, the transformation enthalpy at T_max and the additional Cp terms. The last
+    interval and the intervals of functions have no transformation enthalpy."""
     H_low, S_low = toks.parseN(2, float)
     T_low, intervals = 298.15, []
     for i in range(num_intervals):
@@ -927,7 +947,8 @@ def parse_intervals_heat_capacity(toks: TokenParser, num_intervals, has_addition
 
 
 def parse_functions(toks: TokenParser) -> Dict[str, List[IntervalCP]]:
-    """Functions of the functions format: their number, then for each its name and a heat capacity description"""
+    """Parse the functions block of the functions format, which has the number of functions and then the name and the
+    heat capacity description of each function."""
     num_functions = toks.parse(int)
     toks._discard_remaining_tokens()
     return {toks.parse_function_name(): parse_intervals_heat_capacity(toks, toks.parse(int), True, has_transitions=False)
@@ -935,15 +956,16 @@ def parse_functions(toks: TokenParser) -> Dict[str, List[IntervalCP]]:
 
 
 def parse_function_terms(toks: TokenParser, num_terms) -> List[IntervalCP]:
-    """Intervals of a Gibbs energy given as a sum of functions. Each term is three integer labels c0, c1 and c2, a
-    coefficient and a function name; it uses the first c2 - c1 + 1 intervals of its function."""
+    """Parse a Gibbs energy that is a sum of functions and return its intervals. Each term has three integers c0, c1
+    and c2, a coefficient and a function name. A term uses the first c2 - c1 + 1 intervals of its function."""
     terms = []
     for _ in range(num_terms):
         _, first, last = toks.parseN(3, int)
         coefficient = toks.parse(float)
         toks._discard_remaining_tokens()
         terms.append((coefficient, toks.functions[toks.parse_function_name()][:last - first + 1]))
-    # Between two bounds, each term contributes the interval of its function that ends at or after the upper bound
+    # The sum has an interval up to each T_max of the function intervals. In the interval up to T_max, each term uses
+    # the first interval of its function that ends at or above T_max.
     bounds = sorted({interval.T_max for _, intervals in terms for interval in intervals})
     return [IntervalCP(T_max, sum(c * next((iv.gibbs for iv in intervals if iv.T_max >= T_max), S.Zero)
                                   for c, intervals in terms))
@@ -952,7 +974,8 @@ def parse_function_terms(toks: TokenParser, num_terms) -> List[IntervalCP]:
 
 def parse_endmember(toks: TokenParser, num_pure_elements, num_gibbs_coeffs, is_stoichiometric=False):
     species_name, flag = toks.parse_name()
-    # "#" marks a dummy (eliminated) species and "!" a dormant one, neither of which takes part in equilibria
+    # The status flag "#" marks a dummy (eliminated) species and "!" marks a dormant species. These species are not
+    # part of equilibria.
     dummy = flag in ("#", "!")
     if dummy and not is_stoichiometric:
         raise NotImplementedError(f"Eliminated or dormant solution species (marked {flag}) are not supported, "
@@ -968,7 +991,7 @@ def parse_endmember(toks: TokenParser, num_pure_elements, num_gibbs_coeffs, is_s
     has_PTVm_terms = gibbs_eq_type_reduced in (3, 6, 9, 12)
     num_intervals = toks.parse(int)
     stoichiometry_pure_elements = toks.parseN(num_pure_elements, float)
-    # Species of the functions format have function terms, unless their numbers of terms are zero
+    # In the functions format, a species record has a number of function terms and a number of molar volume terms
     num_function_terms, num_volume_terms = toks.parseN(2, int) if toks.functions is not None else (0, 0)
     if num_function_terms and num_volume_terms:
         raise NotImplementedError(f"Molar volume terms are not supported, got {num_volume_terms} for {species_name}")
@@ -1010,8 +1033,8 @@ def parse_endmember_aqueous(toks: TokenParser, num_pure_elements: int, num_gibbs
 
 def parse_endmember_subq(toks: TokenParser, num_pure_elements, num_gibbs_coeffs, zeta=None):
     em = parse_endmember(toks, num_pure_elements, num_gibbs_coeffs)
-    # The numbers of cations and anions in the pair, then three numbers that act only in reciprocal phases, in a form
-    # that is not supported
+    # The numbers of cations and anions in the pair, then the coefficients A, B and C of the pair energy
+    # A + B*T + C*T*ln(T), which has an effect only in reciprocal phases
     stoichiometry_quadruplet = toks.parseN(5, float)
     if zeta is None:
         # This is SUBQ we need to parse it. If zeta is passed, that means we're in SUBG mode
@@ -1201,7 +1224,7 @@ def parse_phase_cef(toks, phase_name, phase_type, num_pure_elements, num_gibbs_c
     elif sanitized_phase_type in ('RKMP', 'SUBL'):
         # SUBL will have no excess parameters, but it will have the "0" terminator like it has excess parameters so we can use the excess parameter parsing to process it all the same.
         excess_parameters = []
-        # A SUBL phase with a single species has no excess list at all, not even the "0" terminator
+        # A SUBL phase with one species has no excess list and no "0" terminator
         if not (phase_type == 'SUBL' and num_const == 1):
             if is_magnetic_phase_type:
                 excess_parameters.extend(parse_excess_magnetic_parameters(toks))
@@ -1311,7 +1334,7 @@ def read_cs_dat(dbf: Database, fd):
     # Each phase subclass knows how to insert itself into the database.
     # The insert method will appropriately insert all endmembers as well.
     processed_phases = []
-    # Dummy phases only carry data and take no part in equilibria
+    # Dummy and dormant phases are not part of equilibria, so they are not added to the Database
     for parsed_phase in (*solution_phases, *(ph for ph in stoichiometric_phases if not ph.endmembers[0].dummy)):
         if parsed_phase.phase_name in processed_phases:
             # DAT files allow multiple entries of the same phase to handle

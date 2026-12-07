@@ -56,7 +56,7 @@ def _mqmqa_constituents(dbf, phase):
     ("FeTiVO.dat", "SLAGBSOLN", {"FE[2+]+2.0": {"FE": 1.0}, "TI[4+]+4.0": {"TI": 1.0}, "V2O3+4.0": {"V": 2.0, "O": 3.0}}),
 ])
 def test_mqmqa_constituent_compositions_come_from_pair_records(database, phase, expected):
-    """MQMQA constituents take their elements from the pair records, not their labels."""
+    """MQMQA constituents take their elements from the pair records, not from their labels."""
     constituents = _mqmqa_constituents(Database.from_string(_dat_text(database), fmt="dat"), phase)
     for name, composition in expected.items():
         assert constituents[name] == composition
@@ -71,7 +71,7 @@ def test_mqmqa_constituent_labelled_with_other_elements_than_its_pair_records():
 
 
 def test_mqmqa_inconsistent_pair_records_raise():
-    """Pair records that disagree on the constituents raise."""
+    """Pair records that give different compositions for a constituent raise."""
     record = " NaCl                         0.00    0.00\n   4  2           1.0    0.0    1.0\n"
     text = _dat_text("ClAlNa.dat").replace(record, record.replace("1.0    0.0    1.0", "2.0    0.0    1.0"))
     with pytest.raises(ValueError, match="disagree on the CL content"):
@@ -127,7 +127,7 @@ def test_species_labelled_like_an_element_is_named_after_its_formula():
 
 
 def test_species_labels_are_only_names():
-    """Swapping the labels of the Pd and Ru species, so that each names the other element, keeps the energies (gh-425)."""
+    """Swapping the labels of the Pd and Ru species does not change the energies (gh-425)."""
     swap = {"Pd": "Ru", "Ru": "Pd"}
     text = re.sub(r"^ (Pd|Ru)$", lambda m: " " + swap[m[1]], _dat_text("Kaye_Pd-Ru-Tc-Mo.dat"), flags=re.MULTILINE)
     dbf = Database.from_string(text, fmt="dat")

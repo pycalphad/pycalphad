@@ -39,9 +39,9 @@ class ModelMQMQA(Model):
     """
     Symbolic implementation of the modified quasichemical model in the
     quadruplet approximation developed by Pelton _et al._ [1]_. SUBQ phases use
-    the form of Pelton's book [3]_ (entropy exponents, chi and pair zeta), SUBG
-    phases the form of [1]. The formulation here largely follows the derivation
-    by Poschmann _et al._ [2]_.
+    the equations of Pelton's book [3]_ for the entropy exponents, chi and the
+    zeta of each pair. SUBG phases use the equations of [1]_. The formulation
+    here largely follows the derivation by Poschmann _et al._ [2]_.
 
     Following pycalphad convention, ``ModelMQMQA.G`` defines the energy for one
     "formula unit" of this phase. The MQMQA formulations by Pelton _et al._ and
@@ -75,7 +75,7 @@ class ModelMQMQA(Model):
 
     def __init__(self, dbe, comps, phase_name, parameters=None):
         self._dbe = dbe
-        self._coordinations = {}  # Z of the four ions of each quadruplet, looked up or computed once
+        self._coordinations = {}  # cache of the coordination numbers of the four ions of each quadruplet
         self._reference_model = None
         self.components = set()
         self.constituents = []
@@ -238,12 +238,14 @@ class ModelMQMQA(Model):
 
     def _n_i(self, dbe, species):
         """
-        Return the amount of the species from the quadruplet amounts and coordination numbers, Pelton 2018 Eq. 17.17.
+        Return the amount of the species from the quadruplet fractions and the coordination numbers, Pelton 2018
+        Eq. 17.17.
 
-        Anions are counted through the cations of each quadruplet: each cation brings the anions per cation of its
-        pair record, shared between two anions by their charge over coordination number. In charge-neutral
-        quadruplets with charge-balanced pair records this is Pelton 2001 Eq. 16 (Pelton 2018 Eq. 17.18, whose
-        numerators are misprinted), and it also counts the atoms of pair records that are not charge-balanced.
+        The amount of an anion comes from the cations of each quadruplet. Each cation adds the number of anions per
+        cation of its pair record, and the two anions of the quadruplet share these anions in proportion to q/Z. For
+        charge-neutral quadruplets and charge-balanced pair records, this amount is Pelton 2001 Eq. 16 (Pelton 2018
+        Eq. 17.18 has misprinted numerators). For pair records that are not charge-balanced, this amount also agrees
+        with the anion amounts of the pair records.
         """
         Z = partial(self.Z, dbe)  # alias for notation
         n_i = S.Zero
@@ -305,17 +307,18 @@ class ModelMQMQA(Model):
                 return False
             for override in hints.get("chemical_group_overrides", []):
                 if override["common_ion"] == common_ion and override["ternary"] == pair | {species} and pair in override["binaries"]:
-                    # Kohler (None): the third constituent mixes with neither; Toop: it mixes with the Toop constituent
+                    # For a Kohler binary (None), the third constituent is symmetric with neither constituent. For a
+                    # Toop binary, the third constituent is symmetric with the Toop constituent only.
                     return override["binaries"][pair] == symmetric_species
             return chem_group_dict[species] == chem_group_dict[symmetric_species] and chem_group_dict[species] != chem_group_dict[asymmetric_species]
         return _f
 
     def _Chi_mix(self, dbe, i, j, k, l):
         """
-        (:math:`\\chi_{ij/k}`) following Pelton 2018 Eq. 17.51 (SUBQ) or, counting only the quadruplets with the common
-        ion twice, Pelton 2001 Eq. 45 (SUBG).
+        (:math:`\\chi_{ij/k}`) following Pelton 2018 Eq. 17.51 (SUBQ), or Pelton 2001 Eq. 45 (SUBG), which counts only
+        the quadruplets that contain the common ion twice.
 
-        Cations i, j mix around the anion k = l, or anions k, l mix around the cation i = j.
+        The cations i and j mix around the anion k = l, or the anions k and l mix around the cation i = j.
         """
         if (i != j) == (k != l):
             raise ValueError(f"Chi_mix needs mixing on exactly one sublattice. Got quadruplet {(i, j, k, l)}")
@@ -327,7 +330,8 @@ class ModelMQMQA(Model):
         gamma = list(filter(self._chemical_group_filter(dbe, b, a, common_ion, sublattice), constituents))
 
         def quadruplet_sum(group):
-            # Quadruplets mixing two members of group, weighted by their share of the common ion
+            # Sum of the fractions of the quadruplets with both mixing constituents in group, each times half its
+            # number of common ions
             total = S.Zero
             for A, B, X, Y in self._quadruplets:
                 mixing, other = ((A, B), (X, Y)) if cation_mixing else ((X, Y), (A, B))
@@ -442,7 +446,7 @@ class ModelMQMQA(Model):
         return sum(self._n_i(self._dbe, i) * i.number_of_atoms for i in self.cations + self.anions if i.number_of_atoms)
 
     def moles(self, species, per_formula_unit=False):
-        "Number of moles of an element, counting the stoichiometry of each constituent (e.g. two Al per Al2)."
+        "Number of moles of an element, from the element amount of each constituent (e.g. two Al per Al2)."
         element = next(iter(v.Species(species).constituents))
         result = S.Zero
         for i in self.cations + self.anions:
@@ -476,18 +480,21 @@ class ModelMQMQA(Model):
         """
         Returns energies contributed by pairs.
 
-        The reference of quadruplet AB/XY averages its four pair energies weighted by the anion charges and the
-        quadruplet's coordination numbers: Pelton 2018 Eq. 17.38 without its excess terms, which reduces to Eq. 17.26,
-        17.32 and 17.36 for the other quadruplets. In reciprocal phases, a pair's coefficients 3-5 give an energy
-        E = A + B*T + C*T*ln(T) per mole of pairs, times the amount of these pairs by which the random distribution
-        exceeds the actual one: 4/zeta (Y_A Y_X - X_A/X) per mole of quadruplets, like Eq. 17.28 converts pair energies.
+        The reference energy of the quadruplet AB/XY is the mean of its four pair energies, weighted by the anion
+        charges and the coordination numbers of the quadruplet, Pelton 2018 Eq. 17.38 without its excess terms. For
+        quadruplets that are not reciprocal, this mean is Eq. 17.26, 17.32 and 17.36.
+
+        In reciprocal phases, the coefficients A, B and C of a pair record give the pair energy
+        E = A + B*T + C*T*ln(T) per mole of pairs. The amount of these pairs is the random pair amount minus the actual
+        pair amount, 4/zeta (Y_A Y_X - X_A/X) per mole of quadruplets, as in the conversion of pair energies by
+        Eq. 17.28.
         """
         pair_query = (
             (where("phase_name") == self.phase_name) & \
             (where("parameter_type") == "MQMG") & \
             (where("constituent_array").test(self._pair_test))
         )
-        # pair energies per pair of ions: twice the record's energy per cation
+        # g[a, x] is twice the energy of the pair record a/x per mole of cations
         g = {}
         terms = S.Zero
         for param in dbe._parameters.search(pair_query):
@@ -519,9 +526,10 @@ class ModelMQMQA(Model):
             pow_X_ik = 0.75
             pow_Y_i = 0.5
         X_ik = {(i, k): self._X_ik(i, k) for i, k in self._pairs}
-        # Configurational entropy, Pelton 2018 Eq. 17.40 (SUBQ) or Pelton 2001 Eq. 39 (SUBG). The pair term uses each
-        # pair's zeta (Pelton 2018 Eq. 17.19, 17.41 and 17.45); SUBG phases have a single zeta, which only matters in
-        # reciprocal phases. The quadruplet term uses one zeta for all pairs, which cancels (text after Eq. 17.44).
+        # Configurational entropy, Pelton 2018 Eq. 17.40 (SUBQ) or Pelton 2001 Eq. 39 (SUBG). The pair term uses the
+        # zeta of each pair (Pelton 2018 Eq. 17.19, 17.41 and 17.45). SUBG phases have one zeta, which has an effect
+        # only in reciprocal phases. The quadruplet term uses one zeta for all pairs, and this zeta cancels from the
+        # pair fractions (text after Pelton 2018 Eq. 17.44).
         n_ik = {(i, k): self._n_ik(i, k) for i, k in self._pairs}
         X_ik_pair_zeta = {ik: n / sum(n_ik.values()) for ik, n in n_ik.items()}
         F = {s: sum(x for ik, x in X_ik_pair_zeta.items() if s in ik) for s in self.cations + self.anions}
@@ -543,9 +551,9 @@ class ModelMQMQA(Model):
 
     def _one_sublattice_mixing(self, dbe, A, B, X, Y, mixing_code, p, q, r, m):
         """
-        Mixing term of a G, Q or B parameter on the cations A, B around the anion X = Y, or on the anions X, Y around
-        the cation A = B (Pelton 2018 Eq. 17.52 and 17.53 for G, Eq. 17.54 for Q, and Eq. 17.61 in
-        17.54 for B), with the ternary factor of an additional constituent m.
+        Return the mixing term of a G, Q or B parameter for the cations A and B around the anion X = Y, or for the
+        anions X and Y around the cation A = B, with the ternary factor of the additional constituent m. G terms follow
+        Pelton 2018 Eq. 17.52 and 17.53, Q terms follow Eq. 17.54, and B terms follow Eq. 17.61 in Eq. 17.54.
         """
         if A != B:
             i, j, common_ion, sublattice, constituents = A, B, X, "cations", self.cations
@@ -559,14 +567,14 @@ class ModelMQMQA(Model):
         elif mixing_code == "Q":
             term = xi_i**p * xi_j**q / (xi_i + xi_j)**(p + q)
         elif mixing_code == "B":
-            # Bragg-Williams: random pair probabilities with Kohler/Toop exponents
+            # Bragg-Williams term, with the random pair probabilities and the Kohler or Toop exponents
             term = (pair_fraction(i) * pair_fraction(j) / self._Y_i(common_ion)
                     * (xi_i / (xi_i + xi_j))**p * (xi_j / (xi_i + xi_j))**q)
         else:
             raise ValueError(f"Unknown mixing code {mixing_code}")
         if m is None:
             return term
-        if m not in constituents:  # on the other sublattice, Pelton 2018 Eq. 17.52 and 17.53
+        if m not in constituents:  # m is on the other sublattice, Pelton 2018 Eq. 17.52 and 17.53
             return term * self._Y_i(m) * (1 - self._Y_i(common_ion))**(r - 1)
         nu = list(filter(self._chemical_group_filter(dbe, i, j, common_ion, sublattice), constituents))
         gamma = list(filter(self._chemical_group_filter(dbe, j, i, common_ion, sublattice), constituents))
@@ -601,8 +609,9 @@ class ModelMQMQA(Model):
             if mixing_code == "H":
                 raise NotImplementedError(f"MQMQA excess parameters with code H are not supported: {param}")
             if A != B and X != Y:
-                # Reciprocal: 1/2 L X_AB/XY X_mm/nn^r with additional constituents m, n (Pelton 2018 Eq. 17.39 and
-                # 17.55); L X_AB/XY without them and with zero exponents (the constant of Eq. 17.38); nothing otherwise
+                # A reciprocal parameter with the additional constituents m and n adds 1/2 L X_AB/XY X_mm/nn^r (Pelton
+                # 2018 Eq. 17.39 and 17.55). A reciprocal parameter without additional constituents and with zero
+                # exponents adds L X_AB/XY (the constant of Eq. 17.38). All other reciprocal parameters add no energy.
                 if mixing_code != "R":
                     raise ValueError(f"Unknown mixing code {mixing_code} for parameter {param}. Expected 'R'.")
                 if not isinstance(m, list):
@@ -619,18 +628,20 @@ class ModelMQMQA(Model):
                 if exponents[3] != 0:
                     raise NotImplementedError(f"MQMQA excess parameter with a nonzero fourth exponent: {param}")
                 if r == 0:
-                    m = None  # without a third exponent the term is binary
+                    m = None  # a zero third exponent makes the term binary
                 if isinstance(m, list):
                     raise NotImplementedError(f"MQMQA excess parameter with two additional constituents: {param}")
                 if m is not None and m not in cations + anions:
-                    continue  # the term vanishes with its inactive additional constituent
+                    continue  # the term is zero because its additional constituent is not active
                 mixing_term = self._one_sublattice_mixing(dbe, A, B, X, Y, mixing_code, exponents[0], exponents[1], r, m)
             g = param["parameter"] * mixing_term
             if mixing_code == "B":
-                energy += g  # per mole of quadruplets, not distributed over quadruplets like G and Q (Pelton 2018 Eq. 17.60)
+                # B terms are per mole of quadruplets and are not distributed over the quadruplets like G and Q terms
+                # (Pelton 2018 Eq. 17.60)
+                energy += g
                 continue
 
-            # Distributed over the quadruplets that contain the binary, Pelton 2018 Eq. 17.39
+            # Distribute the term over the quadruplets that contain the binary, Pelton 2018 Eq. 17.39
             cation_factor = S.Zero
             if A == B:
                 for m in cations:

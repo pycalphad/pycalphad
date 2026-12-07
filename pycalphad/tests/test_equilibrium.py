@@ -851,7 +851,7 @@ def test_MQMQA_equilibrium_species_of_different_moles(load_database):
 
 
 def test_MQMQA_equilibrium_binary_B_mixing():
-    """Binary mixing with mixing code `B`: L_SUBG_1 of MQMQA-tern-tests.dat with its G parameter changed to B."""
+    """Binary mixing with mixing code `B`, in L_SUBG_1 of MQMQA-tern-tests.dat with its G parameter changed to B."""
     text = files(pycalphad.tests.databases).joinpath("MQMQA-tern-tests.dat").read_text()
     head, tail = text.split("L_SUBG_1", 1)
     dbf = Database.from_string(head + "L_SUBG_1" + tail.replace(" G   1   2   3   3   1   0   0   0",
