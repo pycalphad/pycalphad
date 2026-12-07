@@ -9,7 +9,7 @@ from pycalphad.io.database import Database
 from itertools import repeat
 from functools import wraps
 from symengine import sympify
-from typing import Sequence, Union
+from collections.abc import Sequence
 import numpy as np
 
 
@@ -28,12 +28,13 @@ def _cached(method):
 
 
 class PhaseRecordFactory(object):
-    def __init__(self, dbf, comps, state_variables, models, parameters=None):
+    def __init__(self, dbf: Database, comps: Sequence[str | v.Species | v.Component], state_variables, models,
+                 parameters=None):
         self.comps = sorted(unpack_species(dbf, comps))
         self.pure_elements = get_pure_elements(dbf, comps)
         self.nonvacant_elements = sorted([x for x in self.pure_elements if x != 'VA'])
         self.molar_masses = np.array([dbf.refstates[x]['mass'] for x in self.nonvacant_elements], dtype='float')
-        self._build_component_basis(dbf, comps)
+        self._build_component_basis(v.unpack_components(comps, dbf))
         parameters = parameters if parameters is not None else {}
         self.models = models
         self.state_variables = sorted(get_state_variables(models=models, conds=state_variables), key=str)
@@ -47,9 +48,10 @@ class PhaseRecordFactory(object):
         # Cached phase records refer back to the factory and are rebuilt on demand
         return {**self.__dict__, '_cache': {}}
 
-    def _build_component_basis(self, dbf: Database, comps: Sequence[Union[str, v.Species, v.Component]]) -> None:
+    def _build_component_basis(self, components: Sequence[v.Component]) -> None:
         """
         Set the basis of the components over the nonvacant elements and the coefficients of each component.
+        v.unpack_components makes the components from the names or species that PhaseRecordFactory takes.
 
         A redefined basis has one component for each nonvacant element, and the components are linearly independent,
         for example AL2O3, ND2O3, ZRO2 and O2 over AL, ND, O and ZR. Otherwise the components are the nonvacant
@@ -75,7 +77,7 @@ class PhaseRecordFactory(object):
         # Charged species, for example F and F-1.0, have the same elements and are one component of a basis over the
         # neutral elements. Vacancies are not components of the basis.
         by_composition = {}
-        for c in v.unpack_components(comps, dbf):
+        for c in components:
             if c.number_of_atoms > 0:
                 by_composition.setdefault(frozenset((el, amt) for el, amt in c.constituents.items() if el != 'VA'), c)
         components = sorted(by_composition.values(), key=str)

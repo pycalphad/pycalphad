@@ -417,8 +417,9 @@ def calculate(dbf, comps, phases, mode=None, output='GM', fake_points=False, bro
         parameters = OrderedDict(sorted(parameters.items(), key=str))
     if isinstance(phases, str):
         phases = [phases]
-    if isinstance(comps, (str, v.Species)):
+    if isinstance(comps, (str, v.Species, v.Component)):
         comps = [comps]
+    components = v.unpack_components(comps, dbf)
     comps = sorted(unpack_species(dbf, comps))
     if points_dict is None and broadcast is False:
         raise ValueError('The \'points\' keyword argument must be specified if broadcast=False is also given.')
@@ -451,7 +452,7 @@ def calculate(dbf, comps, phases, mode=None, output='GM', fake_points=False, bro
     # Build phase records if they weren't passed
     if phase_records is None:
         models = instantiate_models(dbf, comps, active_phases, model=model, parameters=parameters)
-        phase_records = PhaseRecordFactory(dbf, comps, statevar_dict, models, parameters=parameters)
+        phase_records = PhaseRecordFactory(dbf, components, statevar_dict, models, parameters=parameters)
     else:
         # phase_records were provided, instantiated models must also be provided by the caller
         models = model
