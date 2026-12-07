@@ -60,8 +60,8 @@ def _tieline_closes_within(zpf_line: ZPFLine, step: float):
     """
     Returns True if the tie-line of the zpf line, narrowing as over its last step, would close within the next step
 
-    That is where its region ends (at a pure component, or where two phases reach one composition), and there is
-    no equilibrium beyond
+    There the region of the zpf line ends, at a pure component or where two phases reach one composition. No equilibrium
+    of the region exists beyond that end.
     """
     if len(zpf_line.points) < 2:
         return False
@@ -256,11 +256,11 @@ def _check_axis_values_by_distance(prev_point_vars: dict[v.StateVariable, float]
 
 def _leaves_the_line(zpf_line: ZPFLine, new_point: Point, axis_data: Mapping, **kwargs):
     """
-    Returns True if the new point is more than a step away from where the line through the last two points leads,
-    in the potentials of the axes or in the composition of one of its composition sets
+    Returns True if the new point is more than a step away from the point that the line through the last two points
+    leads to, in the potentials of the axes or in the composition of one of the composition sets
 
-    Something happens in between then, like a miscibility gap that a phase of the zpf line crossed. A step along
-    one axis has no line to leave: its composition sets slide from one field into the next
+    Then something happens between the points, for example a phase of the zpf line crosses its miscibility gap. A step
+    along one axis has no line to leave, because its composition sets move from one field into the next.
     """
     axis_vars = axis_data["axis_vars"]
     normalize_factor = kwargs.get("normalize_factor", {av: 1 for av in axis_vars})
@@ -284,8 +284,8 @@ def _leaves_the_line(zpf_line: ZPFLine, new_point: Point, axis_data: Mapping, **
 
 def _node_where_composition_set_jumped(zpf_line: ZPFLine, new_point: Point, axis_vars: list[v.StateVariable]):
     """
-    The node with the composition set that changed the most since the last point of the zpf line in both of its
-    states, before and after (a phase that crossed its miscibility gap), or None if there is no such node
+    The node with both states, before and after, of the composition set that changed the most since the last point of
+    the zpf line, or None if there is no such node. Such a composition set is a phase that crossed its miscibility gap.
     """
     prev_comp_sets = zpf_line.points[-1].stable_composition_sets
     new_comp_sets = new_point.stable_composition_sets
@@ -335,8 +335,8 @@ def check_axis_values(zpf_line: ZPFLine, step_results: tuple[Point, list[Composi
     prev_point_vars = {av: prev_point.get_property(av) for av in axis_vars}
 
     if _leaves_the_line(zpf_line, new_point, axis_data, **kwargs):
-        # A smaller step stays on the line, where the global minimum check shows what happens. Where even the
-        # smallest step leaves it, a composition set went to another composition: the node has both
+        # A smaller step stays on the line, and the global minimum check finds the change. Where even the smallest step
+        # leaves the line, a composition set went to another composition, and the node has both compositions.
         delta_scale = kwargs.get("delta_scale", 0.5)
         if zpf_line.current_delta * delta_scale >= kwargs.get("min_delta_ratio", 0.1) * axis_delta[zpf_line.axis_var]:
             zpf_line.current_delta *= delta_scale
