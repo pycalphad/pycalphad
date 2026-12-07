@@ -73,8 +73,9 @@ def update_equilibrium_with_new_conditions(point: Point, new_conditions: dict[v.
 
 def _find_global_min_cs(point: Point, system_info: dict, pdens = None, tol = 1e-5):
     """
-    The composition set that an equilibrium calculation would add to the point, if any: the grid points of every
-    phase with the largest driving forces, minimized at the chemical potentials of the point (add_candidates).
+    The composition set that an equilibrium calculation would add to the point, if any. The candidates are the grid
+    points of each phase with the largest driving forces, minimized at the chemical potentials of the point
+    (add_candidates).
 
     Parameters
     ----------
