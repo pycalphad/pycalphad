@@ -803,6 +803,20 @@ class Phase_SUBQ(PhaseBase):
                 }
             }
         }
+        # Chemical group overrides: how each binary of a ternary extrapolates towards the third constituent, around
+        # one ion of the other sublattice
+        linear_species = [None] + cation_species + anion_species
+        overrides = []
+        for override_string in self.chemical_group_overrides:
+            override = _process_chemical_group_override_string(override_string)
+            binaries = {}
+            for binary in override["binary_interactions"]:
+                pair = frozenset(linear_species[i] for i in binary["interacting_element_indices"])
+                binaries[pair] = linear_species[binary.get("toop_element_index", 0)]  # None for Kohler
+            overrides.append({"ternary": frozenset(linear_species[i] for i in override["ternary_element_indices"]),
+                              "binaries": binaries, "common_ion": linear_species[override["non_mixing_element_index"]]})
+        if overrides:
+            model_hints["mqmqa"]["chemical_group_overrides"] = overrides
         dbf.add_phase(self.phase_name, model_hints, sublattices=[1.0])
         dbf.add_structure_entry(self.phase_name, self.phase_name)
         dbf.add_phase_constituents(self.phase_name, [cations, anions])
@@ -822,21 +836,6 @@ class Phase_SUBQ(PhaseBase):
         # Fifth: add excess parameters
         for excess_param in self._in_index_order(self.excess_parameters, lambda x: x.mixing_const):
             excess_param.insert(dbf, self.phase_name, cations, anions, excess_coefficient_idxs)
-
-        # Chemical group overrides: how each binary of a ternary extrapolates towards the third constituent, around
-        # one ion of the other sublattice
-        linear_species = [None] + cation_species + anion_species
-        overrides = []
-        for override_string in self.chemical_group_overrides:
-            override = _process_chemical_group_override_string(override_string)
-            binaries = {}
-            for binary in override["binary_interactions"]:
-                pair = frozenset(linear_species[i] for i in binary["interacting_element_indices"])
-                binaries[pair] = linear_species[binary.get("toop_element_index", 0)]  # None for Kohler
-            overrides.append({"ternary": frozenset(linear_species[i] for i in override["ternary_element_indices"]),
-                              "binaries": binaries, "common_ion": linear_species[override["non_mixing_element_index"]]})
-        if overrides:
-            model_hints["mqmqa"]["chemical_group_overrides"] = overrides
 
 
 # TODO: not yet supported
