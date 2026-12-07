@@ -21,6 +21,11 @@ from .grammar import parse_chemical_formula
 GIBBS_TERMS = (S.Zero, S.One, v.T, v.T*log(v.T), v.T**2.0, v.T**3.0, v.T**(-1.0))
 EXCESS_TERMS = (S.Zero, S.One, v.T, v.T*log(v.T), v.T**2.0, v.T**3.0, v.T**(-1.0), v.P, v.P**2.0)
 DEFAULT_T_MIN = 0.01  # The same as for TDBs when no minimum temperature is given.
+# DAT files print real numbers to about eight significant digits. A number that is calculated from a DAT file is
+# equal to a printed number if their relative difference is less than DAT_RTOL.
+DAT_RTOL = 1e-6
+# Element amounts from a least-squares solve are rounded to this number of decimals to remove the round-off error
+SOLVE_DECIMALS = 9
 
 def _parse_species_postfix_charge(formula, charged) -> v.Species:
     name = formula
@@ -633,23 +638,23 @@ def _constituent_compositions(phase_name, labels, idxs, ion_amounts, records, pu
     M = np.zeros((len(records), len(flat)))
     for k, ((i, j), amounts) in enumerate(zip(idxs, ion_amounts)):
         M[k, i - 1], M[k, n_cat + j - 1] = amounts
-    null = np.linalg.svd(M)[2][np.linalg.matrix_rank(M):]
-    if len(null) > 1:
+    if np.linalg.matrix_rank(M) < len(flat) - 1:
         raise ValueError(f"The constituent compositions of {flat} in phase {phase_name} are not determined by its records")
     hints = [_element_hints(label, pure_elements) for label in flat]
+    # Masks of the columns of M for the least-squares solution and for the solution without each constituent
+    masks = [np.ones(len(flat))] + list(1 - np.eye(len(flat)))
     compositions = [{} for _ in flat]
     element_amounts = np.array([record.stoichiometry_pure_elements for record in records])
     for e in np.flatnonzero(element_amounts.any(axis=0)):
         el, rhs = pure_elements[e], element_amounts[:, e]
         named = np.array([el in h for h in hints])
-        x = np.linalg.lstsq(M, rhs, rcond=None)[0]
-        candidates = [x] + [x - x[t] / g[t] * g for g in null for t in np.flatnonzero(np.abs(g) > 1e-12)]
-        x = max(candidates, key=lambda c: (np.all(c > -1e-9), np.count_nonzero(np.abs(c) < 1e-9),
-                                           np.count_nonzero((np.abs(c) > 1e-9) & named)))
-        if not np.allclose(M @ x, rhs, atol=1e-6) or np.any(x < -1e-9):
+        candidates = [np.round(np.linalg.lstsq(M * mask, rhs, rcond=None)[0], SOLVE_DECIMALS) for mask in masks]
+        valid = [c for c in candidates if np.all(c >= 0) and np.abs(M @ c - rhs).max() <= DAT_RTOL * rhs.max()]
+        if not valid:
             raise ValueError(f"The records of phase {phase_name} disagree on the {el} content of its constituents {flat}")
-        for t in np.flatnonzero(np.abs(x) > 1e-9):
-            compositions[t][el] = round(float(x[t]), 9)
+        x = max(valid, key=lambda c: (np.count_nonzero(c == 0), np.count_nonzero(c[named])))
+        for t in np.flatnonzero(x):
+            compositions[t][el] = float(x[t])
     return compositions[:n_cat], compositions[n_cat:]
 
 
@@ -735,7 +740,7 @@ class Phase_SUBQ(PhaseBase):
             nu_A, nu_X = pair.stoichiometry_quadruplet[:2]
             if "VA" in A.constituents or "VA" in X.constituents or not (nu_A and nu_X):
                 continue
-            if not np.isclose(nu_A * abs(A.charge), nu_X * abs(X.charge), rtol=1e-4):
+            if not np.isclose(nu_A * abs(A.charge), nu_X * abs(X.charge), rtol=DAT_RTOL):
                 warnings.warn(f"Pair record {pair.species_name} of phase {self.phase_name} fills pair-index column "
                               f"({A.name}, {X.name}) with {nu_A:g}:{nu_X:g} ions, which is not charge-balanced. "
                               f"Records fill the pair-index columns in order, whatever their names.")
@@ -747,7 +752,7 @@ class Phase_SUBQ(PhaseBase):
             return quadruplet
         Z_A, Z_X = quadruplet.quadruplet_coordinations[0], quadruplet.quadruplet_coordinations[2]
         Z_X_neutral = Z_A * self.subl_2_charges[k - self.num_subl_1_const - 1] / self.subl_1_charges[i - 1]
-        if not np.isclose(Z_X, Z_X_neutral, rtol=1e-6, atol=0):
+        if not np.isclose(Z_X, Z_X_neutral, rtol=DAT_RTOL, atol=0):
             warnings.warn(f"Quadruplet {i} {j} {k} {l} of phase {self.phase_name} has anion coordination number {Z_X:g}, "
                           f"which is not charge-neutral with its cation's {Z_A:g}; using {Z_X_neutral:g}.")
         return SUBQQuadrupletCoordinations(quadruplet.quadruplet_idxs, [Z_A, Z_A, Z_X_neutral, Z_X_neutral])
