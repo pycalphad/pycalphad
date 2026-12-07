@@ -65,7 +65,7 @@ cdef class FastFunctionFactory:
                 self._cache_cur_idx += 1
                 if self._cache_cur_idx > self._cache.shape[0]:
                     raise ValueError('Cache error')
-                # The solver differentiates the formula energy twice: one build for its gradient and its Hessian
+                # The solver needs the gradient and the Hessian of the formula energy, so one build gives both
                 self._cache[self._cache_cur_idx] = FastFunction(self.phase_record_factory.get_phase_property(self.phase_name, (<bytes>property_name).decode('utf-8'), include_grad=True, include_hess=property_name == b'G', include_obj=False).grad)
                 self._cache_property_map[cache_key] = self._cache_cur_idx
             it = self._cache_property_map.find(cache_key)
@@ -236,9 +236,9 @@ cdef public class PhaseRecord(object)[type PhaseRecordType, object PhaseRecordOb
     cpdef void prop_grid(self, double[:, :, ::1] outp, double[:, ::1] statevars, double[:, ::1] points,
                          double[:, ::1] parameters, string property_name) except * nogil:
         """
-        outp[i, j, k] is the property at statevars[i], points[j] and parameters[k]: every combination, without an
-        array of all of them. A row of statevars followed by a row of points are the degrees of freedom. statevars
-        has no columns where each row of points starts with state variables of its own.
+        outp[i, j, k] is the property at statevars[i], points[j] and parameters[k], for each combination, without an
+        array of all combinations. The degrees of freedom are a row of statevars followed by a row of points. statevars
+        has no columns if each row of points starts with its own state variables.
         """
         cdef size_t i, j, k, idx
         cdef size_t num_leading = statevars.shape[1]
@@ -341,14 +341,14 @@ cdef public class PhaseRecord(object)[type PhaseRecordType, object PhaseRecordOb
     @cython.boundscheck(False)
     @cython.wraparound(False)
     cpdef void formulamoles_hess(self, double[:, :, ::1] out, double[::1] dof) noexcept nogil:
-        "Zero where the moles are linear in the site fractions (linear_moles): there is nothing to evaluate."
+        "Zero if the moles are linear in the site fractions (linear_moles), without an evaluation."
         if self.linear_moles:
             out[:, :, :] = 0
         else:
             self._call(self._formulamoles_hess, &out[0, 0, 0], dof)
 
     cdef void _element(self, FastFunction func, double* out, double[::1] dof, int comp_idx, size_t size) noexcept nogil:
-        "What a function of every element gives for one of them (size values), for callers that go element by element."
+        "The `size` values of one element from a function of all elements, for callers that use one element at a time."
         cdef double* values = <double *> calloc(self.num_elements * size, sizeof(double))
         self._call(func, values, dof)
         memcpy(out, values + comp_idx * size, size * sizeof(double))

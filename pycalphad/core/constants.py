@@ -6,14 +6,16 @@ Note that modifying these may yield unpredictable results.
 # Force zero values to this amount, for numerical stability
 MIN_SITE_FRACTION = 1e-14
 MIN_PHASE_FRACTION = 1e-6
-# Chemical potential (J/mol) of a component with no amount: so low that nothing holds more of it than MIN_SITE_FRACTION
+# Chemical potential (J/mol) of an absent component. At this chemical potential, no phase holds more of the component
+# than MIN_SITE_FRACTION.
 ABSENT_POTENTIAL = -1e7
 # Phase amounts below the resolution of the mass balance are zero
 MIN_PHASE_AMOUNT = 1e-14
-# A composition set outside the equilibrium belongs to it when its driving force (J/mol-atom) is larger than this
+# A composition set outside the equilibrium enters the equilibrium when its driving force (J/mol-atom) is larger than
+# MIN_DRIVING_FORCE
 MIN_DRIVING_FORCE = 1e-5
-# A mole fraction that is at most this is what the lower limit of the site fractions leaves of a component with no
-# amount. Mole fractions that differ by less than this are the same.
+# A mole fraction up to COMPOSITION_RESOLUTION is what the lower limit of the site fractions leaves of a component with
+# no amount. Mole fractions that differ by less than COMPOSITION_RESOLUTION are the same.
 COMPOSITION_RESOLUTION = 100 * MIN_SITE_FRACTION
 # Composition sets of a phase with mole fractions or site fractions less than COMP_DIFFERENCE_TOL apart (by Chebyshev
 # distance) are the same configuration

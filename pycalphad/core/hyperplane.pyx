@@ -65,9 +65,9 @@ cdef void simplex_fractions(const double[:,::1] compositions, int* trial_simplex
                             double[:,::1] fixed_lincomb_molefrac_coefs, double[::1] fixed_lincomb_molefrac_rhs,
                             double* out_fractions, double* f_matrix, int* int_tmp) noexcept nogil:
     """
-    Amounts of the points of the simplex that meet the prescribed (linear combinations of) mole fractions. The rows of
-    the prescribed fractions are as many as the points. f_matrix and int_tmp are work arrays for simplex_size**2
-    and simplex_size values.
+    Amounts of the points of the simplex that meet the prescribed (linear combinations of) mole fractions. The number of
+    rows of the prescribed fractions equals the number of points. f_matrix and int_tmp are work arrays for
+    simplex_size**2 and simplex_size values.
     """
     cdef int i, j, row
     for row in range(simplex_size):
@@ -81,7 +81,10 @@ cdef void simplex_fractions(const double[:,::1] compositions, int* trial_simplex
 @cython.boundscheck(False)
 cdef bint same_free_composition(const double[:,::1] compositions, int point, int other, int* free_chempot_indices,
                                 int num_free) nogil:
-    "Whether two points have the free components in the same proportions (the others are there for the taking)."
+    """
+    Whether two points have the free components in the same proportions. The other components have prescribed chemical
+    potentials, so their amounts can change freely.
+    """
     cdef int i
     cdef double total = 0
     cdef double other_total = 0
@@ -242,19 +245,18 @@ cpdef double hyperplane(const double[:,::1] compositions,
         for i in range(simplex_size):
             best_guess_simplex[i] = candidate_simplex[i]
             if candidate_simplex[i] == min_df:
-                # A point of the simplex is on its hyperplane: what it has below is rounding error
+                # A point of the simplex is on its hyperplane, and a driving force below zero is rounding error
                 lowest_df = 0
         for i in range(simplex_size):
             for j in range(simplex_size):
                 trial_simplices[i*simplex_size + j] = best_guess_simplex[j]
 
-        # Trial simplices will be the current simplex with each vertex
-        #     replaced by the trial point
-        # Exactly one of those simplices will contain a given test point,
-        #     excepting edge cases
-        # A point at the composition of a point of the simplex takes its place and no other: next to it the simplex
-        # would have no extent, and no hyperplane goes through it. The amounts do not tell where a potential is
-        # prescribed: the two can differ in that component, and so in what the conditions make of them.
+        # The trial simplices are the current simplex with each vertex replaced by the trial point. Exactly one of these
+        # simplices contains a given test point, except in edge cases. A point at the composition of a point of the
+        # simplex replaces that point and no other point, because a simplex with both points has no extent and no
+        # hyperplane goes through it. The amounts cannot identify that case where a chemical potential is prescribed,
+        # because the two points can differ in the component of that chemical potential and so in their amounts under
+        # the conditions.
         same = -1
         for i in range(simplex_size if lowest_df <= -1e-8 else 0):
             if same_free_composition(compositions, min_df, best_guess_simplex[i], free_chempot_indices, simplex_size):

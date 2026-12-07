@@ -62,7 +62,7 @@ def test_issue116(load_database):
     result_three_values = result_three.GM.values
     np.testing.assert_array_equal(np.squeeze(result_one_values), np.squeeze(result_two_values))
     np.testing.assert_array_equal(np.squeeze(result_one_values), np.squeeze(result_three_values))
-    # N is not a coordinate of calculate(); only P and T are.
+    # N is not a coordinate of calculate(). Only P and T are coordinates.
     # An explicit N kwarg is ignored (filtered out) and does not add a dimension.
     assert len(result_one_values.shape) == 2  # T, points
     assert result_one_values.shape[0] == 1

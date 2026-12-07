@@ -68,8 +68,9 @@ def starting_point(conditions, state_variables, phase_records, grid):
         len(nonvacant_elements) + 1)  # +1 is to accommodate the degenerate degree of freedom at the invariant reactions
     coord_dict['component'] = nonvacant_elements
     conds_as_strings = [str(k) for k in conditions.keys()]
-    # The conditions on the system (not those on one phase) determine the amounts of the elements: one for each of
-    # them, of which at least one on an amount or a mass, as fractions and potentials do not tell its size
+    # The conditions on the system, and not the conditions on one phase, determine the amounts of the elements. Each
+    # element needs one condition, and at least one condition must be on an amount or a mass, because fractions and
+    # chemical potentials do not set the size of the system.
     of_system = [cond for cond in conditions if getattr(cond, 'phase_name', None) is None
                  and isinstance(cond, (v.MolesRatio, v.ChemicalPotential, LinearCombination))]
     if not any(isinstance(cond, v.Moles) for cond in of_system):

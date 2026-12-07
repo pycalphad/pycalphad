@@ -78,7 +78,7 @@ class ModelComputedProperty(object):
             return np.nan
         if self.phase_name is None:
             result = np.sum([compset.NP*self._compute_per_phase_property(compset, cur_conds) for compset in compsets])
-            # Per mole of atoms of the system, of which there need not be one mole
+            # Per mole of atoms of the system. The system need not have one mole of atoms.
             return result / v.N.compute_property(compsets, cur_conds, chemical_potentials) if self._is_molar() else result
         else:
             tokens = self.phase_name.split('#')
@@ -125,8 +125,8 @@ class ModelComputedProperty(object):
                 jansson_derivative += np.dot(deltas.delta_statevars, grad_value[:len(state_variables)])
                 jansson_derivative += np.dot(delta_sitefracs, grad_value[len(state_variables):])
         if self.phase_name is None and self._is_molar():
-            # Per mole of atoms of the system. Their number, the sum of the amounts of the composition sets, changes
-            # too unless it is what is prescribed: the quotient rule.
+            # Per mole of atoms of the system. The moles of the system, which are the sum of the amounts of the
+            # composition sets, change too unless they are prescribed. The quotient rule applies.
             moles = v.N.compute_property(compsets, cur_conds, chemical_potentials)
             jansson_derivative = (jansson_derivative - total / moles * np.sum(deltas.delta_phase_amounts)) / moles
         return jansson_derivative
@@ -214,7 +214,7 @@ class LinearCombination:
         for symbol, coef in zip(self.symbols[:-1], self.coefs[:-1]):
             moles, moles_of_all = symbol.coefficients(phase_record)
             numerator = numerator + coef * moles
-        # The constant is of the mole fractions, which add up to one
+        # The constant term multiplies the sum of the mole fractions, which is one
         numerator = numerator + self.coefs[-1] * moles_of_all
         return numerator, moles_of_all if self.denominator == S.One else self.denominator.coefficients(phase_record)[0]
 

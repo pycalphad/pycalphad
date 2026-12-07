@@ -114,9 +114,8 @@ def test_copy_with_cached_new():
 
 
 def test_moles_construction_and_dispatch():
-    """Moles() dispatches to the total SystemMolesType; Moles(species) and
-    Moles(phase, species) build component and phase-local amounts."""
-    # Total moles: Moles() returns the SystemMolesType singleton (== v.N)
+    """Moles() is v.N, and Moles(species) and Moles(phase, species) are the amounts of a component."""
+    # Moles() returns the SystemMolesType singleton v.N
     assert v.Moles() is v.N
     assert isinstance(v.N, v.SystemMolesType)
     assert isinstance(v.N, v.Moles)
@@ -134,7 +133,7 @@ def test_moles_construction_and_dispatch():
     assert isinstance(n_al, v.Moles)
     assert not isinstance(n_al, v.SystemMolesType)
 
-    # Phase-local moles: valid to construct (not yet a solver condition)
+    # Phase-local moles can be constructed, but they are not solver conditions
     n_fcc_al = v.Moles('FCC_A1', 'AL')
     assert str(n_fcc_al) == 'N_FCC_A1_AL'
     assert n_fcc_al.phase_name == 'FCC_A1'
@@ -146,7 +145,7 @@ def test_moles_construction_and_dispatch():
 
 
 def test_mass_construction_and_dispatch():
-    "Mass() is the mass of the system (v.B); Mass(species) that of a component."
+    "Mass() is the mass of the system (v.B), and Mass(species) is the mass of a component."
     assert v.Mass() is v.B
     assert isinstance(v.B, v.SystemMassType) and isinstance(v.B, v.Moles)
     assert str(v.B) == 'B' and not hasattr(v.B, 'species')

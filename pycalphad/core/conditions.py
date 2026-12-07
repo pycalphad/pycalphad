@@ -63,9 +63,9 @@ class ConditionRows(NamedTuple):
 
     def of_mole_fractions(self):
         """
-        Coefficients and right-hand sides of all that the conditions say about the mole fractions of the elements:
-        the prescribed fractions, that they add up to one, and the ratios of the prescribed amounts (their size is
-        not a matter of mole fractions).
+        Coefficients and right-hand sides of all rows on the mole fractions of the elements. The rows are the prescribed
+        fractions, the sum of the fractions, which is one, and the ratios of the prescribed amounts. The size of the
+        prescribed amounts does not change the mole fractions.
         """
         num_elements = self.fraction_coefficients.shape[1]
         ratios = [self.amount_rhs[0] * row - rhs * self.amount_coefficients[0]
@@ -77,14 +77,15 @@ class ConditionRows(NamedTuple):
 
 def condition_rows(conds, phase_records, chemical_potentials):
     """
-    The conditions at one point (property: value) as ConditionRows. The prescribed chemical potentials of elements
-    are written to chemical_potentials. State variables and phase-local conditions are not part of them.
+    The conditions at one point, a dict of property to value, as ConditionRows. The function writes the prescribed
+    chemical potentials of elements to chemical_potentials. State variables and phase-local conditions are not part of
+    the rows.
 
-    `phase_records` (a PhaseRecordFactory or PhaseRecord) has the components that the conditions are about: the
-    elements, or a basis of as many combinations of them (S, with one row of elements per component). The moles,
-    the mass or a fraction of components is a linear combination of the moles of the elements or the ratio of two
-    (the `coefficients` of the property): numerator . n = value, or (numerator - value * denominator) . x = 0.
-    MU(c) = k is S[c] . mu = k.
+    `phase_records`, a PhaseRecordFactory or a PhaseRecord, has the components of the conditions. The components are the
+    elements, or a basis of as many combinations of the elements (S, with one row of elements for each component). The
+    moles, the mass or a fraction of components is a linear combination of the moles of the elements, or the ratio of
+    two such combinations (the `coefficients` of the property). The row of an amount is numerator . n = value. The row
+    of a fraction is (numerator - value * denominator) . x = 0. The row of MU(c) = k is S[c] . mu = k.
     """
     phase_records = getattr(phase_records, 'phase_record_factory', phase_records)
     elements = list(phase_records.nonvacant_elements)
@@ -92,9 +93,10 @@ def condition_rows(conds, phase_records, chemical_potentials):
     fractions, amounts, chempots, fixed_chempot_indices, names = [], [], [], [], []
 
     conds, absent = Conditions.without_absent_components(conds, list(components))
-    # A component with no amount takes with it the elements that only such components have: those are absent, with
-    # the chemical potential ABSENT_POTENTIAL. One whose elements the other components have too is not: that it
-    # has no amount is a condition like any other (the oxygen beyond the oxides of a join).
+    # A component with no amount makes absent the elements that only components with no amount have. These elements get
+    # the chemical potential ABSENT_POTENTIAL. If the other components have all elements of a component with no amount,
+    # that component is not absent. Its zero amount is then a condition like other conditions, for example zero oxygen
+    # beyond the oxides of a join.
     basis = np.asarray(phase_records.component_basis)
     present = [idx for name, idx in components.items() if name not in absent]
     for name in absent:
@@ -130,9 +132,10 @@ def condition_rows(conds, phase_records, chemical_potentials):
         if denominator is None:
             amounts.append((numerator, value))
         else:
-            # The mole fraction of an element stays numerator . x = value: the solver balances the dependent
-            # element in place of the largest of them (SystemSpecification)
-            plain = phase_records.basis_is_trivial and isinstance(key, v.MoleFraction)
+            # The row of the mole fraction of one element among all atoms is numerator . x = value. SystemSpecification
+            # can then use the balance of the dependent element in place of the balance of the element with the
+            # largest fraction.
+            plain = np.all(denominator == 1) and sorted(numerator)[-2:] == [0, 1]
             fractions.append((numerator, value) if plain else (numerator - value * denominator, 0.0))
             names.append(str(key))
 
@@ -156,13 +159,15 @@ class Conditions:
     @staticmethod
     def without_absent_components(conds, components):
         """
-        The conditions at one point (property: value) without those of the components that have no amount (in a
-        copy, if there are any), and the names of those components. These are the components with a mole or mass
-        fraction of zero, and the dependent component when the fractions of the others add up to one (the largest
-        of them then depends on the rest).
+        The conditions at one point, a dict of property to value, without the conditions of the components that have no
+        amount, and the names of those components. The function changes a copy of the conditions. The components with no
+        amount are the components with a mole or mass fraction of zero, and the dependent component when the fractions
+        of the other components add up to one. In the second case the largest fraction is removed, because it depends on
+        the other fractions.
 
-        A component with no amount is absent, not dilute. At the minimum composition it would still dissolve or
-        form trace amounts of other phases, and its mass balance would be the difference of all the others.
+        A component with no amount is absent and not dilute. At the minimum composition, the component would still
+        dissolve in phases or form trace amounts of other phases, and its mass balance would be the difference of all
+        the other mass balances.
         """
         absent = []
         for kind in (v.MoleFraction, v.MassFraction):
@@ -227,9 +232,10 @@ class Conditions:
     
     def _fractions_within_limits(self, prop, fractions):
         """
-        Fractions clipped to their limits. Of the mole and mass fractions of the system, zero and one are exact: a
-        component with no amount is absent (without_absent_components). What the lower limit of the site fractions
-        leaves of an absent component in a result is zero as well.
+        Fractions clipped to their limits. For the mole and mass fractions of the system, zero and one are exact,
+        because a component with no amount is absent (without_absent_components). A fraction up to
+        COMPOSITION_RESOLUTION, which is what the lower limit of the site fractions leaves of an absent component in a
+        result, is zero too.
         """
         minimum = MIN_SITE_FRACTION if isinstance(prop, v.SiteFraction) else self.minimum_composition
         exact = COMPOSITION_RESOLUTION if not isinstance(prop, v.SiteFraction) and prop.phase_name is None else -np.inf
@@ -255,7 +261,8 @@ class Conditions:
             elif species is not None and species.number_of_atoms == 0:
                 raise ConditionError(f'{symbol}: pure vacancy components cannot be conditions')
             elif isinstance(symbol, v.ChemicalPotential):
-                # Of any combination of the elements of the components, not only of a component
+                # A chemical potential can be of any combination of the elements of the components, and not only of a
+                # component
                 missing = set(species.constituents) - {'VA'} - {el for component in components for el in component.constituents}
                 if missing:
                     raise ConditionError(f'{symbol} refers to non-existent elements {sorted(missing)}')

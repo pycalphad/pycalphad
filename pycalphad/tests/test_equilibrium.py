@@ -1281,7 +1281,7 @@ def test_eq_issue652_dilute_species_converges(load_database):
     # expected energies determined from testing at pdens = 100_000
     all_expGM_conds = [
         (-893721.739167, {v.X("L"): 0.6762553264673202, v.X("Q"): 0.20638875675869772, v.X("A"): 0.0333274011650397, v.X("FE"): 0.028668770864977013, v.X("N"): 0.006178294223249905, v.T: 1900.0, v.P: 101325, v.N: 1}),
-        # the liquid is not in the starting point here: without it the solid-only solution is ~1080 J above
+        # The liquid is not in the starting point here. The solution without liquid is about 1080 J/mol above.
         (-876516.456539, {v.X("L"): 0.6737139382404836, v.X("Q"): 0.20561314149024873, v.X("A"): 0.03320215577082691, v.X("FE"): 0.03006424499589477, v.X("N"): 0.006155076004351841, v.T: 1800.0, v.P: 101325, v.N: 1}),
         (-891388.48767, {v.X("L"): 0.6737139382404836, v.X("Q"): 0.20561314149024873, v.X("A"): 0.03320215577082691, v.X("FE"): 0.03006424499589477, v.X("N"): 0.006155076004351841, v.T: 1900.0, v.P: 101325, v.N: 1}),
     ]
@@ -1499,7 +1499,7 @@ def test_eq_more_than_25_unknowns():
 @pytest.mark.solver
 @select_database("alcocrni.tdb")
 def test_eq_l12_fcc_gamma_and_gamma_prime_issue746(load_database):
-    "Al-Cr-Ni L12_FCC at 1273 K: disordered gamma + ordered gamma prime, not a partially ordered single phase (gh-746)."
+    "Al-Cr-Ni L12_FCC at 1273 K is disordered gamma and ordered gamma prime, not one partially ordered phase (gh-746)."
     dbf = load_database()
     eq = equilibrium(dbf, ['AL', 'CR', 'NI', 'VA'], ['L12_FCC'],
                      {v.T: 1273, v.P: 101325, v.N: 1, v.X('AL'): 0.155, v.X('CR'): 0.155})
@@ -1511,15 +1511,17 @@ def test_eq_l12_fcc_gamma_and_gamma_prime_issue746(load_database):
 @pytest.mark.solver
 @select_database("NiTi-22Sun.tdb")
 def test_solver_ordered_b2_from_partially_ordered_configuration(load_database):
-    "Ni-Ti BCC_B2 at fixed composition below its ordering temperature, from slight order on sublattice 1 (gh-670)."
+    "Ni-Ti BCC_B2 below its ordering temperature orders from a start with slight order on sublattice 1 (gh-670)."
     dbf = load_database()
     conds = {v.N: 1, v.P: 101325, v.T: 300, v.X("NI"): 0.51}
     prf = PhaseRecordFactory(dbf, ["NI", "TI", "VA"], conds, instantiate_models(dbf, ["NI", "TI", "VA"], ["BCC_B2"]))
     compset = CompositionSet(prf["BCC_B2"])
-    # (NI, TI) on each of the two equivalent sublattices, then VA: 0.05 more Ni on the first sublattice than disorder
+    # (NI, TI) on each of the two equivalent sublattices, then VA, with 0.05 more Ni on the first sublattice than in
+    # disorder
     compset.update(np.array([0.56, 0.44, 0.46, 0.54, 1.0]), 1.0, np.array([101325.0, 300.0]))
     assert Solver().solve([compset], conds).converged
-    # The order parameter is the only freedom at fixed composition; G is maximal when disordered, minimal at full order
+    # The order parameter is the only freedom at fixed composition. G is largest when disordered and smallest at full
+    # order.
     assert_allclose(compset.energy, -43131.3475, atol=1e-3)
 
 
@@ -1527,7 +1529,7 @@ def test_solver_ordered_b2_from_partially_ordered_configuration(load_database):
 @pytest.mark.filterwarnings("ignore:Type definitions using IF/THEN logic is not supported:UserWarning")
 @select_database("Al-Fe-O_Lindwall2015.tdb")
 def test_eq_metastable_composition_set_at_bound_does_not_stall_stable_ones(load_database):
-    "Al-Fe-O at 2400 K: a metastable IONIC_LIQ set at the site fraction bound does not stall the stable sets."
+    "Al-Fe-O at 2400 K. A metastable IONIC_LIQ set at the site fraction bound does not stall the stable sets."
     dbf = load_database()
     eq = equilibrium(dbf, ['AL', 'FE', 'O', 'VA'], ['GAS', 'IONIC_LIQ'],
                      {v.N: 1, v.P: 101325, v.T: 2400, v.X('AL'): 0.2, v.X('O'): 0.6})
@@ -1551,13 +1553,13 @@ def test_eq_lattice_of_vacancies_is_not_a_phase(load_database):
 @pytest.mark.filterwarnings("ignore:The order-disorder model for:UserWarning")
 @select_database("Al-Fe_sundman2009.tdb")
 def test_eq_two_models_of_one_phase_at_one_composition(load_database):
-    "Of two composition sets at one composition, 3e-5 J/mol apart, the lower one takes the amount (BCC_A2, A2_VA)."
+    "Of two composition sets at one composition and 3e-5 J/mol apart, the lower composition set gets the amount."
     dbf = load_database()
     conds = {v.T: 1100, v.P: 101325, v.N: 1, v.X("FE"): 0.82}
     eq = equilibrium(dbf, ["AL", "FE", "VA"], ["BCC_A2", "A2_VA"], conds)
     assert set(np.unique(eq.Phase.values.squeeze())) - {""} == {"A2_VA"}
     assert_allclose(eq.GM.values.squeeze(), -65604.5867, atol=1e-3)
-    # Which of the two leaves does not hang on the sign of a rounding error (a few of these points did)
+    # Which of the two composition sets leaves does not depend on the sign of a rounding error
     eq = equilibrium(dbf, ["AL", "FE", "VA"], ["BCC_A2", "A2_VA"], {**conds, v.T: 1200, v.X("FE"): (0.02, 0.99, 0.02)})
     assert set(np.unique(eq.Phase.values.squeeze())) - {""} == {"A2_VA"}
     assert not np.any(np.isnan(eq.GM.values))
@@ -1579,9 +1581,12 @@ def test_eq_ionic_liquid_with_few_cations_converges(load_database):
 @pytest.mark.filterwarnings("ignore:Type definitions using IF/THEN logic is not supported:UserWarning")
 @select_database("Al-Fe-O_Lindwall2015.tdb")
 def test_eq_oxide_melt_flat_cation_sublattice_converges(load_database):
-    "Al2O3-Fe2O3 melt: steps along its nearly empty cation sublattice that gain no energy do not block convergence."
+    """
+    In an Al2O3-Fe2O3 melt, steps along the nearly empty cation sublattice without an energy decrease do not stop
+    convergence.
+    """
     dbf = load_database()
-    # Whether such a step shows up is a matter of rounding: millikelvins apart, about half of these did not converge
+    # Whether such a step occurs depends on rounding. Temperatures a millikelvin apart test several roundings.
     conds = {v.T: 2550 + 1e-3 * np.arange(-3, 4), v.P: 101325, v.N: 1, v.X("AL"): 0.22, v.X("O"): 0.6}
     eq = equilibrium(dbf, ["AL", "FE", "O", "VA"], ["IONIC_LIQ"], conds)
     assert_allclose(eq.GM.values.squeeze()[3], -381889.0016, atol=1e-3)
@@ -1604,12 +1609,15 @@ def test_eq_stoichiometric_phase_at_a_composition_given_to_ten_digits(load_datab
 @pytest.mark.filterwarnings("ignore:Type definitions using IF/THEN logic is not supported:UserWarning")
 @select_database("Al-Fe-O_Lindwall2015.tdb")
 def test_eq_configuration_fixed_without_absent_component_keeps_its_potentials(load_database):
-    "Corundum without iron is Al2O3 with no freedom: its undetermined potentials are the least ones, not roundoff."
+    """
+    Corundum without iron is Al2O3 with no freedom. Its undetermined chemical potentials are the least, not rounding
+    error.
+    """
     dbf = load_database()
     conds = {v.N: 1, v.P: 101325, v.T: 1000, v.X('AL'): 0.4, v.X('O'): 0.6}
     eq = equilibrium(dbf, ['AL', 'FE', 'O', 'VA'], ['CORUNDUM'], conds)
     assert_allclose(eq.GM.values.squeeze(), -355587.5536, atol=1e-3)
-    # Of the hyperplanes through one composition, the one with the least chemical potentials: G x / (x.x)
+    # Of the hyperplanes through one composition, the hyperplane with the least chemical potentials is G x / (x.x)
     x = np.array([0.4, 0.6])
     assert_allclose(eq.MU.sel(component=['AL', 'O']).values.squeeze(), -355587.5536 * x / (x @ x), atol=1e-2)
 
@@ -1618,7 +1626,7 @@ def test_eq_configuration_fixed_without_absent_component_keeps_its_potentials(lo
 @pytest.mark.filterwarnings("ignore:The order-disorder model for:UserWarning")
 @select_database("alcfe_b2.tdb")
 def test_solver_two_orderings_at_one_composition_do_not_share_the_amount(load_database):
-    "The two ways to order B2 have one composition: the conditions need one of them (scheil saw B2 + B2)."
+    "The two orderings of B2 have one composition, and the result has one of them, not B2 + B2."
     dbf = load_database()
     conds = {v.N: 1, v.P: 101325, v.T: 1000, v.X("AL"): 0.4}
     prf = PhaseRecordFactory(dbf, ["AL", "FE", "VA"], conds, instantiate_models(dbf, ["AL", "FE", "VA"], ["B2_BCC"]))
@@ -1634,7 +1642,10 @@ def test_solver_two_orderings_at_one_composition_do_not_share_the_amount(load_da
 @pytest.mark.solver
 @select_database("halite_tivo.tdb")
 def test_eq_steps_that_make_up_for_held_constituents_are_not_steps(load_database):
-    "Halite with Ti+2, Ti+3 at the lower limit: V+3 and O-2 at 2e-5 keep the step that would take up their charge."
+    """
+    In halite with Ti+2 and Ti+3 at the lower limit, V+3 and O-2 at 2e-5 do not keep a step that makes up for the charge
+    of the held Ti.
+    """
     dbf = load_database()
     conds = {v.N: 1, v.P: 101325, v.T: 800, v.X("TI"): 0.11, v.X("V"): 0.88}
     eq = equilibrium(dbf, ["TI", "V", "O", "VA"], ["HALITE_B1"], conds)
@@ -1645,7 +1656,10 @@ def test_eq_steps_that_make_up_for_held_constituents_are_not_steps(load_database
 @pytest.mark.solver
 @select_database("2026-Dixon-Na-K-Cl-I.dat")
 def test_eq_constituents_at_the_lower_limit_that_should_rise(load_database):
-    "Molten NaCl with 5e-7 of K and I: their quadruplets come off the lower limit next to others that go below it."
+    """
+    In molten NaCl with 5e-7 of K and I, quadruplets of K and I increase from the lower limit next to quadruplets that
+    decrease.
+    """
     dbf = load_database()
     conds = {v.N: 1, v.P: 101325, v.T: 1800, v.X("I"): 5e-7, v.X("K"): 5e-7, v.X("NA"): 0.4999995}
     eq = equilibrium(dbf, ["CL", "I", "K", "NA"], ["MSCL"], conds)
@@ -1655,12 +1669,12 @@ def test_eq_constituents_at_the_lower_limit_that_should_rise(load_database):
 @pytest.mark.solver
 @select_database("2026-Dixon-Na-K-Cl-I.dat")
 def test_eq_quadruplets_of_absent_components(load_database):
-    "Molten NaCl in Na-K-Cl-I: the starting point and the solver leave out what holds the absent K and I."
+    "For molten NaCl in Na-K-Cl-I, the starting point and the solver leave out the quadruplets of the absent K and I."
     dbf = load_database()
     conds = {v.N: 1, v.P: 101325, v.T: 1200, v.X("I"): 0, v.X("K"): 0, v.X("NA"): 0.5}
     eq = equilibrium(dbf, ["CL", "I", "K", "NA"], ["MSCL"], conds)
     assert_allclose(eq.GM.values.squeeze(), -271497.3442, atol=1e-3)
-    # One composition: of the hyperplanes through it, the one with the least chemical potentials
+    # Of the hyperplanes through one composition, the hyperplane with the least chemical potentials
     assert_allclose(eq.MU.sel(component=["CL", "NA"]).values.squeeze(), [-271497.3442, -271497.3442], atol=1e-2)
 
 
@@ -1682,7 +1696,10 @@ def test_solver_melting_point_at_a_jump_of_the_energies(load_database):
 @pytest.mark.solver
 @select_database("Al-Cu-Y.tdb")
 def test_solver_fixed_phase_is_not_on_the_hyperplane_by_what_it_does_not_have(load_database):
-    "Liquid and H_AL3Y with L_AL3Y at zero amount end on the Al-Y edge near 917 K: below it no potential of Cu gives such a state."
+    """
+    Liquid and H_AL3Y with L_AL3Y at zero amount end on the Al-Y edge near 917 K. Below that, no chemical potential of
+    Cu gives such a state.
+    """
     dbf = load_database()
     comps = ["AL", "CU", "Y", "VA"]
     prf = PhaseRecordFactory(dbf, comps, {v.N, v.P, v.T}, instantiate_models(dbf, comps, ["LIQUID", "H_AL3Y", "L_AL3Y"]))
@@ -1702,14 +1719,17 @@ def test_solver_fixed_phase_is_not_on_the_hyperplane_by_what_it_does_not_have(lo
 @pytest.mark.solver
 @select_database("KLiNdCl.tdb")
 def test_solver_starts_from_the_chemical_potentials_of_its_composition_sets(load_database):
-    "A step along the K2NdCl5 liquidus stays on its branch: the liquid and the compound alone do not tell the hyperplane of four components, their gradients do."
+    """
+    A step along the K2NdCl5 liquidus stays on its branch. The gradients of the liquid and the compound give the
+    hyperplane of four components.
+    """
     dbf = load_database()
     state = {v.T: 800, v.P: 1e5, v.N: 1}
     wks = Workspace(dbf, ["CL", "K", "LI", "ND", "VA"], ["IONIC_LIQUID", "K2NDCL5"],
                     {**state, v.X("K"): 0.175, v.X("LI"): 0.084, v.X("ND"): 0.1205})
     liquid, compound = sorted(wks.get_composition_sets(), key=lambda compset: compset.phase_record.phase_name)
     assert_allclose(liquid.X, [0.61960, 0.15994, 0.10087, 0.11960], atol=1e-5)
-    # As a map steps along the liquidus: the compound at zero amount, more lithium in the liquid
+    # A step of a map along the liquidus, with the compound at zero amount and more lithium in the liquid
     compound.fixed = True
     compound.NP, liquid.NP = 0.0, 1.0
     result = Solver().solve([compound, liquid], {**state, v.MU("CL"): -200000, v.X("LI"): liquid.X[2] + 0.01})
@@ -1738,7 +1758,7 @@ def test_eq_composition_on_an_edge_is_the_subsystem(load_database):
 
 @select_database("alcrni.tdb")
 def test_eq_orderings_on_equivalent_sublattices_are_one_state(load_database):
-    "Mirror images of the B2 already there do not end the search for other B2: the NiAl with more Ni is found."
+    "Mirror images of the B2 in the equilibrium do not end the search for other B2, and the NiAl with more Ni is found."
     eq = equilibrium(load_database(), ["AL", "CR", "NI", "VA"], ["B2", "LIQUID"],
                      {v.T: 1300, v.P: 101325, v.N: 1, v.X("CR"): 0.04, v.X("NI"): 0.32})
     assert_allclose(eq.GM.values.squeeze(), -105923.6936, atol=1e-3)
@@ -1746,7 +1766,10 @@ def test_eq_orderings_on_equivalent_sublattices_are_one_state(load_database):
 
 @select_database("TiN-08And-A.tdb")
 def test_eq_starts_at_the_images_of_a_state_are_not_other_starts(load_database):
-    "Titanium nitride with six equivalent nitrogen sublattices: the starts are not used up near the images of the state already there."
+    """
+    For titanium nitride with six equivalent nitrogen sublattices, the images of a state in the equilibrium do not use
+    up the starts.
+    """
     eq = equilibrium(load_database(), ["N", "TI", "VA"], ["FCC_7SL", "TI2N_C4"], {v.T: 1085.1, v.P: 1e5, v.N: 1, v.X("TI"): 0.59})
     assert_allclose(eq.GM.values.squeeze(), -183794.2238, atol=1e-3)
 
@@ -1754,12 +1777,16 @@ def test_eq_starts_at_the_images_of_a_state_are_not_other_starts(load_database):
 @pytest.mark.solver
 @select_database("Al-Cu-Y.tdb")
 def test_eq_fraction_that_the_formula_fixes_says_nothing_about_the_potentials(load_database):
-    "(Al,Cu)3Y with X(Y) = 0.25 given: no configuration changes it, and its row does not move the chemical potentials."
+    """
+    For (Al,Cu)3Y at X(Y) = 0.25, no configuration changes X(Y), and the row of X(Y) does not move the chemical
+    potentials.
+    """
     eq = equilibrium(load_database(), ["AL", "CU", "Y", "VA"], ["L_AL3Y"],
                      {v.T: 800, v.P: 101325, v.N: 1, v.X("CU"): [0.3, 0.305], v.X("Y"): 0.25})
     potentials = eq.MU.values.reshape(2, 3)
     # The exchange of Al and Cu determines one difference, the energy one sum
     assert_allclose(potentials[:, 1] - potentials[:, 0], [19730.0488, 20634.3154], atol=1e-3)
     assert_allclose(eq.GM.values.squeeze(), [-81845.3278, -81744.4165], atol=1e-3)
-    # Nothing determines the potentials along (1, 1, -3): they have no part there, where rounding errors had 1e5 J/mol
+    # The conditions do not determine the chemical potentials along (1, 1, -3), so that part of the chemical potentials
+    # is zero
     assert_allclose(potentials @ [1, 1, -3], 0, atol=1e-3)

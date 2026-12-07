@@ -10,38 +10,44 @@ from libc.stdlib cimport malloc, free
 from libc.math cimport isnan, sqrt, fabs, fmax, fmin, exp, log, frexp, ldexp, INFINITY
 from libc.float cimport DBL_EPSILON
 
-# The constants as C doubles, for the loops that use them
+# The constants as C doubles, for the loops of the solver
 cdef double MIN_SITE_FRACTION = constants.MIN_SITE_FRACTION
 cdef double ABSENT_POTENTIAL = constants.ABSENT_POTENTIAL
 cdef double MIN_DRIVING_FORCE = constants.MIN_DRIVING_FORCE
 cdef double COMPOSITION_RESOLUTION = constants.COMPOSITION_RESOLUTION
 cdef double COMP_DIFFERENCE_TOL = constants.COMP_DIFFERENCE_TOL
-# The unit (J/mol) of the changes of the chemical potentials in the solve of the equilibrium system. It is near RT at
-# 1000 K, the size of a change of a chemical potential in one Newton step, so the unknowns of the solve are near one
-# like the changes of the amounts. In J/mol the rank cutoff of the solve would drop the response of a phase with a
-# small amount. The scale is a power of two, so it adds no rounding error.
+# The unit (J/mol) of the changes of the chemical potentials in the solve of the equilibrium system. The value is near
+# RT at 1000 K, which is the size of a change of a chemical potential in one Newton step. Then the unknowns of the solve
+# are near one, like the changes of the amounts. With the changes in J/mol, the rank cutoff of the solve drops the
+# response of a phase with a small amount. The value is a power of two, so the scaling adds no rounding error.
 cdef double POTENTIAL_SCALE = 8192
-# Site fractions have converged when no Newton step is larger than this, relative to the site fraction
+# The site fractions have converged when the Newton step of each site fraction is smaller than SITE_FRACTION_RTOL times
+# the site fraction
 cdef double SITE_FRACTION_RTOL = 1e-8
-# A stable composition set is on the hyperplane of the chemical potentials within this, in J/mol-formula
+# The largest distance (J per mole of formula units) of a stable composition set from the hyperplane of the chemical
+# potentials
 cdef double ALLOWED_PHASE_RESIDUAL = 1e-6
-# A free state variable is resolved within this, relative to its value (bracket_state_variables)
+# The resolution of a free state variable, relative to its value (bracket_state_variables)
 cdef double STATEVAR_RTOL = 1e-8
-# A prescribed amount is met within this, of the terms of its condition, so that trace amounts are met as well. Half
-# the digits of the arithmetic: a Newton step from there has them all (take_last_step).
+# The largest residual of a prescribed amount, relative to the sum of the magnitudes of the terms of its condition. A
+# relative tolerance applies to trace amounts too. The value keeps half the digits of the arithmetic, and one more
+# Newton step gives all the digits (take_last_step).
 cdef double MASS_RESIDUAL_RTOL = sqrt(DBL_EPSILON)
 
 cdef inline bint at_lower_limit(double site_fraction) noexcept nogil:
     """
-    Whether a site fraction is at its lower limit. It is at the limit while it has less left to give than the limit
-    itself. The limit is the resolution of the constraints, and the response of a held constituent to the chemical
-    potentials moves it within that resolution.
+    Whether a site fraction is at its lower limit. A site fraction is at the limit while it has less left to give than
+    MIN_SITE_FRACTION. MIN_SITE_FRACTION is the resolution of the constraints, and the response of a held constituent to
+    the chemical potentials moves the site fraction within that resolution.
     """
     return site_fraction <= 2 * MIN_SITE_FRACTION
 
 @cython.boundscheck(False)
 cdef int lstsq(double *A, int M, int N, double* x, double rcond, bint equilibrate=True) noexcept nogil:
-    "Least-squares solution of A x = b in place of b (x), with singular values below rcond dropped. Returns the rank."
+    """
+    Least-squares solution of A x = b. x holds b on input and the solution on output. Singular values below rcond times
+    the largest singular value are dropped. Returns the rank.
+    """
     # Note: This function will destroy input matrix A
     cdef int i, j, exponent
     cdef double largest
@@ -65,9 +71,10 @@ cdef int lstsq(double *A, int M, int N, double* x, double rcond, bint equilibrat
         for i in range(N):
             x[i] = 0
     else:
-        # Rows differ by orders of magnitude (the mass balance of a dilute component, the response of a nearly
-        # stoichiometric phase to the potentials). Scaling each row by a power of two is exact and lets the rank
-        # cutoff judge the rows by their directions.
+        # The rows differ by orders of magnitude, for example the mass balance of a dilute component and the response of
+        # a nearly stoichiometric phase to the chemical potentials. Each row is scaled by a power of two near its
+        # largest entry. The scaling is exact, and the rank cutoff then compares the rows by their directions and not by
+        # their sizes.
         for i in range(M if equilibrate else 0):
             largest = 0
             for j in range(N):
@@ -90,9 +97,10 @@ cdef int lstsq(double *A, int M, int N, double* x, double rcond, bint equilibrat
 @cython.boundscheck(False)
 cdef bint solve_positive_definite(double* A, int N, double* x, double* factor, double rcond) noexcept nogil:
     """
-    Solve A x = b in place of b (x) for a symmetric positive definite A, by its Cholesky factor (written to `factor`).
-    Where a pivot is within rcond of zero it returns False and leaves A and b as they were, for a solve that drops
-    such directions (lstsq).
+    Solve A x = b for a symmetric positive definite A by its Cholesky factor. x holds b on input and the solution on
+    output, and the factor is written to `factor`. If a squared pivot is not larger than rcond times the largest entry
+    of A, the function returns False and does not change A and x. The caller then uses a solve that drops such
+    directions (lstsq).
     """
     cdef int i, k
     cdef int info = 0
@@ -131,7 +139,7 @@ cdef int num_negative_eigenvalues(double* factor, int* ipiv, int N) noexcept nog
             count += factor[i * N + i] < 0
             i += 1
         else:
-            # The pivoting makes every 2x2 block of D indefinite: one negative and one positive eigenvalue
+            # Each 2x2 block of D from this pivoting is indefinite, with one negative and one positive eigenvalue
             count += 1
             i += 2
     return count
@@ -140,16 +148,17 @@ cdef int num_negative_eigenvalues(double* factor, int* ipiv, int N) noexcept nog
 cdef void reflect_negative_curvature(double* matrix, int n, int m, double* lowest_direction, double* gradient) noexcept nogil:
     """
     In the phase matrix [[H, J^T], [J, 0]] (n + m square, C order), replace each negative eigenvalue lambda of the
-    reduced Hessian Z^T H Z by |lambda|, so that Newton steps go down along its eigenvector as far as they would have
-    gone up. Z is an orthonormal basis of the null space of J (from the QR factorization of J^T). Directions of
-    positive curvature are unchanged. lowest_direction (n) is the eigenvector of the lowest eigenvalue.
+    reduced Hessian Z^T H Z by |lambda|. Then a Newton step goes down along the eigenvector of lambda as far as the step
+    would go up without the change. Z is an orthonormal basis of the null space of J, from the QR factorization of J^T.
+    Directions of positive curvature do not change. lowest_direction (n) is the eigenvector of the lowest eigenvalue.
 
-    Where the curvature is nearly zero that would be far: the step along an eigenvector is at most MAX_STEP, for the
-    `gradient` (n) at the chemical potentials of the matrix. Curvature and gradient have the scale of what a
-    direction moves (the few defects of a nearly stoichiometric phase), so the limit is on the step, not on the
-    curvature. A negative eigenvalue within rounding error of zero is no direction to follow and gets no step.
+    Where the curvature is nearly zero, that step is long. The step along an eigenvector is at most MAX_STEP for the
+    `gradient` (n) at the chemical potentials of the matrix. The curvature and the gradient along a direction scale with
+    the change of the site fractions along that direction, for example with the few defects of a nearly stoichiometric
+    phase. Thus the limit is on the step and not on the curvature. A negative eigenvalue within the rounding error of
+    zero gives no direction to follow and no step.
     """
-    # In sqrt(y)-scaled site fractions: about a major constituent across its sublattice
+    # In site fractions scaled by sqrt(y), a step of MAX_STEP moves a major constituent about once across its sublattice
     cdef double MAX_STEP = 1.0
     cdef double curvature, slope
     cdef int N = n + m
@@ -159,7 +168,7 @@ cdef void reflect_negative_curvature(double* matrix, int n, int m, double* lowes
     cdef int a, b, k, l
     cdef char jobz = b'V'
     cdef char uplo = b'L'
-    # Fortran (column-major) arrays: column k of Q is Q[k * n : (k + 1) * n]
+    # The arrays are in Fortran (column-major) order. Column k of Q is Q[k * n : (k + 1) * n].
     cdef double* Q = <double*>malloc((n * n + m + n * r + r * r + r + n + lwork) * sizeof(double))
     cdef double* tau = Q + n * n
     cdef double* HZ = tau + m
@@ -184,7 +193,7 @@ cdef void reflect_negative_curvature(double* matrix, int n, int m, double* lowes
             for a in range(n):
                 reduced[k * r + l] += Q[(m + k) * n + a] * HZ[l * n + a]
     cython_lapack.dsyev(&jobz, &uplo, &r, reduced, &r, eigenvalues, work, &lwork, &info)
-    # Eigenvalues ascend; eigenvector k is column k of reduced
+    # The eigenvalues are in ascending order. Eigenvector k is column k of `reduced`.
     k = 0
     while info == 0 and k < r and eigenvalues[k] < 0:
         slope = 0
@@ -209,17 +218,18 @@ cdef bint invert_phase_matrix(double[:, ::1] inverse, double[:, ::1] phase_matri
                               int* ipiv, bint curvature_correction, double[::1] negative_curvature_step,
                               double[::1] gradient, bint fixed_configuration) noexcept nogil:
     """
-    Inverse of the phase matrix K = [[H, J^T], [J, 0]] from its symmetric indefinite (Bunch-Kaufman) factorization,
-    with K scaled by diag(sqrt(y), 1) so that every constituent has its O(RT) ideal-mixing curvature.
+    Inverse of the phase matrix K = [[H, J^T], [J, 0]] from its symmetric indefinite (Bunch-Kaufman) factorization. K is
+    scaled by diag(sqrt(y), 1), which gives each constituent its O(RT) curvature of ideal mixing.
 
-    With curvature_correction, Newton steps from the inverse descend at fixed chemical potentials: H must be positive
-    definite on the null space of J, which holds iff K has as many negative eigenvalues as J has rows (Sylvester; J has
-    full row rank). Where it has more, the negative curvature is reflected (reflect_negative_curvature, with the
-    `gradient` of G - mu.N in the site fractions) before inverting. Returns whether it was, with the site fraction
-    step of most negative curvature in negative_curvature_step.
+    With curvature_correction, the Newton steps from the inverse go down at fixed chemical potentials. That requires H
+    to be positive definite on the null space of J. H is positive definite on that null space if and only if K has as
+    many negative eigenvalues as J has rows (Sylvester's law of inertia, for J of full row rank). If K has more negative
+    eigenvalues, the function reflects the negative curvature (reflect_negative_curvature, with the `gradient` of G -
+    mu.N in the site fractions) before it inverts K. Returns whether it reflected curvature. Then
+    negative_curvature_step has the site fraction step along the most negative curvature.
 
-    With fixed_configuration the constraints leave the constituents no freedom: the response to chemical potentials
-    and state variables is exactly zero, where the solve leaves roundoff.
+    With fixed_configuration, the constraints leave no freedom to the constituents. Then the response to the chemical
+    potentials and to the state variables is exactly zero, where the solve would leave rounding error.
     """
     cdef int N = phase_matrix.shape[0]
     cdef int num_dof = site_fractions.shape[0]
@@ -259,8 +269,8 @@ cdef bint invert_phase_matrix(double[:, ::1] inverse, double[:, ::1] phase_matri
             negative_curvature_step[i] *= scale[i]
         corrected = True
         cython_lapack.dsytrf(&uplo, &N, factor, &N, ipiv, work, &lwork, &info)
-    # Solve with identity right-hand sides (dsytri is inaccurate for nearly singular K); the inverse is symmetric, so
-    # Fortran and C order agree
+    # Solve with the columns of the identity as right-hand sides, because dsytri is inaccurate for a nearly singular K.
+    # The inverse is symmetric, so its Fortran order and its C order are the same.
     inverse[:, :] = 0
     for i in range(N):
         inverse[i, i] = 1
@@ -343,15 +353,17 @@ cdef void write_row_stable_phase(double[:] out_row, double* out_rhs, int[::1] fr
 cdef void write_row_prescribed_moles(double[:] out_row, double* out_rhs, double* coefficients, double value,
                                      double per_amount, SystemSpecification spec, SystemState state, int idx):
     """
-    What composition set `idx` adds to the row of a prescribed combination of the moles of the components,
-    coefficients . n (with value 0 and per_amount 1), or of their mole fractions, coefficients . x, which is `value`
-    now (per_amount: one over the moles of the system).
+    Add the terms of composition set `idx` to the row of a prescribed combination of the moles of the components,
+    coefficients . n, or of their mole fractions, coefficients . x. For a combination of moles, `value` is 0 and
+    `per_amount` is 1. For a combination of mole fractions, `value` is the current value of coefficients . x, and
+    `per_amount` is one over the moles of the system.
 
-    The combination changes with the amount of the composition set by what a formula unit has of it, and with its
-    configuration by what the constituents have of it. Either can be nothing: no step of the site fractions that
-    keeps the constraints (free_mass_jac) changes the mole fraction of the element alone on a sublattice of a
-    compound. Sums that cancel to rounding error are that nothing. Left in, they would be the largest entries of a
-    row that says nothing, which the solve scales up to an equation (lstsq).
+    The combination changes with the amount of the composition set by the moles of the combination in one formula unit.
+    The combination changes with the configuration of the composition set by the moles of the combination in each
+    constituent. Either change can be zero. For example, no step of the site fractions that keeps the constraints
+    (free_mass_jac) changes the mole fraction of the element alone on a sublattice of a compound. A sum that cancels to
+    its rounding error is such a zero. If such sums stay in the row, they are the largest entries of a row without
+    information, and the solve scales that row up to an equation (lstsq).
     """
     cdef CompsetState csst = state.cs_states[idx]
     cdef int num_statevars = spec.num_statevars
@@ -406,15 +418,17 @@ cdef void fill_equilibrium_system(double[::1,:] equilibrium_matrix, double[::1] 
     cdef int row = num_stable
     cdef double value
 
-    # The stable composition sets: the free ones, then those fixed at some amount (Eq. 60, Sundman et al 2015)
+    # Rows of the stable composition sets. The free composition sets come first, then the composition sets with a fixed
+    # amount (Eq. 60, Sundman et al 2015).
     for i in range(num_stable):
         idx = state.free_stable_compset_indices[i] if i < num_free else spec.fixed_stable_compset_indices[i - num_free]
         csst = state.cs_states[idx]
-        # ... are on the hyperplane
+        # Each stable composition set is on the hyperplane
         write_row_stable_phase(equilibrium_matrix[i, :], &equilibrium_rhs[i], spec.free_chemical_potential_indices,
                                state.free_stable_compset_indices, spec.free_statevar_indices, spec.fixed_chemical_potential_indices,
                                state.chemical_potentials, csst.masses, csst.grad, csst.energy)
-        # ... and have the prescribed combinations of the mole fractions and of the moles between them
+        # The terms of each stable composition set in the rows of the prescribed combinations of mole fractions and
+        # moles
         for cond_idx in range(num_fractions):
             value = 0
             for comp_idx in range(num_components):
@@ -425,7 +439,7 @@ cdef void fill_equilibrium_system(double[::1,:] equilibrium_matrix, double[::1] 
             write_row_prescribed_moles(equilibrium_matrix[row + num_fractions + cond_idx, :],
                                        &equilibrium_rhs[row + num_fractions + cond_idx],
                                        &spec.prescribed_mole_amount_coefficients[cond_idx, 0], 0, 1, spec, state, idx)
-    # What the combinations are from the prescribed ones
+    # The right-hand side of each combination is the prescribed value minus the current value
     for cond_idx in range(num_fractions):
         value = -mole_fraction_rhs[cond_idx]
         for comp_idx in range(num_components):
@@ -438,7 +452,8 @@ cdef void fill_equilibrium_system(double[::1,:] equilibrium_matrix, double[::1] 
             value += spec.prescribed_mole_amount_coefficients[cond_idx, comp_idx] * state.mole_fractions[comp_idx] * state.system_amount
         equilibrium_rhs[row + cond_idx] -= value
     row += num_amounts
-    # A prescribed combination of chemical potentials (of a component of several elements): its row is about them
+    # Rows of the prescribed combinations of chemical potentials, which are the chemical potentials of components of
+    # several elements
     for cond_idx in range(spec.fixed_chempot_rhs.shape[0]):
         equilibrium_rhs[row + cond_idx] = spec.fixed_chempot_rhs[cond_idx]
         for i in range(spec.free_chemical_potential_indices.shape[0]):
@@ -468,8 +483,8 @@ cdef class SystemSpecification:
         cdef bint mole_fractions = True
         self.num_statevars = num_statevars
         self.num_components = num_components
-        # Prescribed linear combinations of the moles of the components (of all of them: the moles of the system),
-        # and of their chemical potentials
+        # Prescribed linear combinations of the moles of the components and of their chemical potentials. The sum of the
+        # moles of all components is the moles of the system.
         self.prescribed_mole_amount_coefficients = prescribed_mole_amount_coefficients
         self.prescribed_mole_amount_rhs = prescribed_mole_amount_rhs
         self.fixed_chempot_coefs = np.zeros((0, num_components)) if fixed_chempot_coefs is None else fixed_chempot_coefs
@@ -477,20 +492,21 @@ cdef class SystemSpecification:
         self.initial_chemical_potentials = initial_chemical_potentials
         self.prescribed_mole_fraction_coefficients = prescribed_mole_fraction_coefficients
         self.prescribed_mole_fraction_rhs = prescribed_mole_fraction_rhs
-        # The names of the conditions that the rows of the prescribed fractions are of
+        # The name of the condition of each row of the prescribed fractions
         self.fraction_names = fraction_names
         self.free_chemical_potential_indices = free_chemical_potential_indices
         self.free_statevar_indices = free_statevar_indices
         self.fixed_chemical_potential_indices = fixed_chemical_potential_indices
         self.fixed_statevar_indices = fixed_statevar_indices
         self.fixed_stable_compset_indices = fixed_stable_compset_indices
-        # Gibbs phase rule: every stable composition set fixes one of the free potentials
+        # By the Gibbs phase rule, each stable composition set fixes one free potential
         self.max_num_free_stable_phases = len(free_chemical_potential_indices) + len(free_statevar_indices) \
             - len(fixed_stable_compset_indices) - self.fixed_chempot_rhs.shape[0]
         self.debugging_output = debugging_output
-        # Mole fractions prescribed for all components but one: the Newton steps balance that one in place of the
-        # largest, which then follows from the rest to the same relative precision. Its own balance would be the
-        # difference of theirs, and the largest is the one that can sit at a limit of what the phases hold.
+        # If the mole fractions of all components but one are prescribed, the Newton steps use the balance of that
+        # dependent component in place of the balance of the component with the largest prescribed fraction. Then the
+        # balance of a dilute dependent component has its own relative precision, and the largest fraction follows from
+        # the other fractions to the same relative precision.
         self.balance_coefficients = np.array(prescribed_mole_fraction_coefficients)
         self.balance_rhs = np.array(prescribed_mole_fraction_rhs)
         for i in range(free_chemical_potential_indices.shape[0]):
@@ -533,22 +549,21 @@ cdef class SystemSpecification:
 
     cpdef bint check_convergence(self, SystemState state):
         """
-        Whether the state meets the equilibrium conditions within the tolerances: the prescribed amounts, the stable
-        composition sets on the hyperplane of the chemical potentials, and each in internal equilibrium with them.
-
-        These are residuals of the state (solve_state), not sizes of the next step: where the conditions hardly
-        determine a potential or an amount, the step is the rounding error of the solve and never becomes small.
+        Whether the state meets the equilibrium conditions within the tolerances. The tests are on the residuals of the
+        state (solve_state). The prescribed amounts are met, each stable composition set is on the hyperplane of the
+        chemical potentials, and each stable composition set is in internal equilibrium with the chemical potentials.
         """
         cdef bint mass_residuals_converged = amounts_met(self, state)
         cdef bint components_present = True
         cdef CompsetState csst
         cdef int idx, cs_idx, i, k
         cdef double potential
-        # A site fraction at its lower limit stands for none of that constituent. What it adds to the energy of its
-        # composition set against the hyperplane, the limit times the potential of the constituent, must be below
-        # the phase residual: otherwise the set is on the hyperplane by what it does not have (held there by a
-        # potential of -1e13 J/mol times 1e-14). The potentials of the components along a combination that no
-        # constituent has (the charge of a salt) cancel in it.
+        # A site fraction at its lower limit stands for none of its constituent. The contribution of that site fraction
+        # to the distance of its composition set from the hyperplane is the limit times the chemical potential of the
+        # constituent. That contribution must be smaller than ALLOWED_PHASE_RESIDUAL. If it is not, the composition set
+        # is on the hyperplane only through a constituent that it does not have, for example 1e-14 times a chemical
+        # potential of -1e13 J/mol. A combination of the chemical potentials that no constituent has, such as the charge
+        # of a salt, cancels in the chemical potential of a constituent.
         for idx in range(state.stable_compset_indices.shape[0]):
             cs_idx = state.stable_compset_indices[idx]
             csst = state.cs_states[cs_idx]
@@ -590,7 +605,8 @@ cdef class SystemSpecification:
         cdef size_t iteration
         cdef int idx
         while state.free_stable_compset_indices.shape[0] > self.max_num_free_stable_phases:
-            # More than the Gibbs phase rule allows: the composition set with the least amount starts metastable
+            # If there are more free stable composition sets than the Gibbs phase rule allows, the composition set with
+            # the least amount starts as metastable
             idx = state.free_stable_compset_indices[np.argmin(np.asarray(state.phase_amt)[state.free_stable_compset_indices])]
             state.set_free_stable_compsets(self, [i for i in state.free_stable_compset_indices if i != idx])
         for iteration in range(max_iterations if state.stable_compset_indices.shape[0] > 0 else 0):
@@ -726,10 +742,11 @@ cdef class CompsetState:
     @cython.boundscheck(False)
     cdef int independent_constraints(self, int num_dof, bint drop) noexcept nogil:
         """
-        Orthonormal directions of the constraints (the rows of their Jacobian in the phase matrix, by Gram-Schmidt)
-        into constraint_basis. A row that depends on the rows before it has none, and with `drop` leaves the phase
-        matrix: the constituents left in it cannot answer that constraint on their own, like the charge balance of a
-        sublattice model left with one constituent per sublattice. Returns how many constraints are independent.
+        Write orthonormal directions of the constraints to constraint_basis, by Gram-Schmidt on the rows of the
+        constraint Jacobian in the phase matrix. A row that depends on the rows before it gives no direction. With
+        `drop`, such a row leaves the phase matrix, because the constituents in the phase matrix cannot satisfy that
+        constraint independently. An example is the charge balance of a sublattice model with one constituent on each
+        sublattice. Returns the number of independent constraints.
         """
         cdef int row, previous, k
         cdef int num_left = self.constraint_basis.shape[0]
@@ -773,8 +790,8 @@ cdef class CompsetState:
                        bint curvature_correction):
         """
         Compute the energy, moles, derivatives and inverse phase matrix at x (state variables, then site fractions).
-        Newton steps need curvature_correction (steps descend, see invert_phase_matrix); derivatives at a solution
-        need the exact inverse.
+        Newton steps need curvature_correction, so that the steps go down (invert_phase_matrix). Derivatives at a
+        solution need the exact inverse.
         """
         cdef int num_statevars = compset.phase_record.num_statevars
         cdef int num_components = chemical_potentials.shape[0]
@@ -798,8 +815,8 @@ cdef class CompsetState:
         self.evaluate_constraints(compset, x)
 
         compute_phase_matrix(self.phase_matrix, self.hess, self.cons_jac_tmp, self.phase_local_jac_tmp, self.mass_hess_tmp, compset, num_statevars, chemical_potentials, x)
-        # What the constraints leave free of the moles that each constituent adds: without their part along the
-        # gradients of the constraints, which no step of the site fractions has
+        # The moles that each constituent adds, without the part along the gradients of the constraints. No step of the
+        # site fractions has a part along those gradients.
         self.independent_constraints(num_phase_dof, False)
         for comp_idx in range(num_components):
             for i in range(num_phase_dof):
@@ -810,15 +827,16 @@ cdef class CompsetState:
                     projection += self.constraint_basis[j, i] * self.mass_jac[comp_idx, num_statevars + i]
                 for i in range(num_phase_dof):
                     self.free_mass_jac[comp_idx, i] -= projection * self.constraint_basis[j, i]
-        # The gradient of G - mu.N in the site fractions (in c_G, which is filled below), and the size of its terms
+        # The gradient of G - mu.N in the site fractions goes to c_G, and the sum of the magnitudes of its terms goes to
+        # gradient_scale. c_G is filled again below.
         for i in range(num_phase_dof):
             self.c_G[i] = self.grad[num_statevars + i]
             self.gradient_scale[i] = fabs(self.grad[num_statevars + i])
             for comp_idx in range(num_components):
                 self.c_G[i] -= chemical_potentials[comp_idx] * self.mass_jac[comp_idx, num_statevars + i]
                 self.gradient_scale[i] += fabs(chemical_potentials[comp_idx] * self.mass_jac[comp_idx, num_statevars + i])
-        # The constituents of an absent component (Conditions.without_absent_components) are no part of the phase:
-        # they have no say in the steps of the others
+        # The constituents of an absent component (Conditions.without_absent_components) are not part of the phase
+        # matrix. They do not change the steps of the other constituents.
         for i in range(num_phase_dof):
             for comp_idx in range(num_components):
                 if chemical_potentials[comp_idx] == ABSENT_POTENTIAL and compset.phase_record.constituent_holds_element[i, comp_idx]:
@@ -858,8 +876,9 @@ cdef class CompsetState:
                         self.c_G[i] = x[num_statevars + i] * log(MIN_SITE_FRACTION / x[num_statevars + i])
                         self.c_statevars[i, :] = 0
                         self.c_component[:, i] = 0
-        # A site fraction at its lower limit stays there if it is held (invert_with_lower_limits) or if its step with the
-        # others would lower it: its step is only its response to a change of the chemical potentials.
+        # A site fraction at its lower limit stays at the limit if the constituent is held (invert_with_lower_limits) or
+        # if the step with the other constituents would lower it. Then its step is only its response to a change of the
+        # chemical potentials.
         for i in range(num_phase_dof):
             if at_lower_limit(x[num_statevars + i]):
                 step = self.c_G[i]
@@ -873,15 +892,16 @@ cdef class CompsetState:
     @cython.boundscheck(False)
     cdef void invert_with_lower_limits(self, double[::1] y, int num_constituents, bint curvature_correction) noexcept nogil:
         """
-        Invert the phase matrix (invert_phase_matrix) with the constituents taken out of it that are held at their
-        lower limit (`held`). c_G has the gradient of G - mu.N in the site fractions.
+        Invert the phase matrix (invert_phase_matrix) without the constituents that are held at their lower limit
+        (`held`). c_G has the gradient of G - mu.N in the site fractions.
 
-        A constituent at the limit is held where the step of the others with it (at these chemical potentials) would
-        take it below: the others must not count on a decrease that cannot happen, like the charge that it would
-        give up. It keeps its own curvature, by which a change of the chemical potentials still moves it. A held
-        constituent comes back where its gradient, with the curvature and the multipliers of the step of the others,
-        is negative: next to constituents that would go far below the limit, one that should rise can have a step
-        that lowers it. Both are judged again after every change, up to once for every constituent at the limit.
+        A constituent at the limit is held if the step of all constituents at these chemical potentials would take that
+        constituent below the limit. The other constituents must not use a decrease that cannot occur, for example the
+        charge that the held constituent would give up. A held constituent keeps its own curvature, so a change of the
+        chemical potentials still moves it. A held constituent is released if its gradient, with the curvature and the
+        multipliers of the step of the other constituents, is negative. Next to constituents that would go far below the
+        limit, a constituent that must increase can have a step that lowers it. Both tests are done again after each
+        change, up to once for each constituent at the limit.
         """
         cdef int num_dof = self.delta_y.shape[0]
         cdef int size = self.phase_matrix.shape[0]
@@ -905,7 +925,7 @@ cdef class CompsetState:
                 self.c_G, num_constituents - num_held <= num_constraints)
             if num_at_limit == 0:
                 break
-            # The step at these chemical potentials, and the multipliers of the constraints with it
+            # The step at these chemical potentials, and the multipliers of the constraints for that step
             for i in range(size):
                 self.limit_step[i] = 0
                 for j in range(num_dof):
@@ -927,7 +947,7 @@ cdef class CompsetState:
                         for j in range(size - num_dof):
                             own_gradient += self.free_phase_matrix[num_dof + j, k] * self.limit_step[num_dof + j]
                         if own_gradient < 0:
-                            # Back in, and not held again in this evaluation
+                            # Released, and not held again in this evaluation
                             self.held[k] = 2
                             changed = True
             if not changed:
@@ -1009,7 +1029,7 @@ cdef class SystemState:
         for idx in range(self.phase_amt.shape[0]):
             compset = self.compsets[idx]
             csst = self.cs_states[idx]
-            # The energy tells where a composition set outside the equilibrium is against the hyperplane
+            # The driving force of a composition set outside the equilibrium needs its energy
             csst.evaluate_energy(compset, self.dof[idx, :compset.dof.shape[0]])
             for comp_idx in range(spec.num_components):
                 self.phase_compositions[idx, comp_idx] = csst.masses[comp_idx]
@@ -1025,30 +1045,34 @@ cdef class SystemState:
             energies[idx] /= csst.moles_normalization
             finite = finite and fabs(energies[idx]) < INFINITY
             linear_moles = linear_moles and compset.phase_record.linear_moles
-        # Start from the hyperplane through the composition sets. The solver changes the chemical potentials as little
-        # as the equilibrium needs, so where it leaves them undetermined they stay near this starting point. A
-        # component that is dilute in every composition set does not tilt it.
+        # Start from the hyperplane through the composition sets. The solver changes the chemical potentials only as
+        # much as the equilibrium needs. Where the solver leaves a chemical potential undetermined, the chemical
+        # potential stays near this start. A component that is dilute in each composition set does not tilt the
+        # hyperplane.
         if finite and num_free > 0:
             points = None if linear_moles else np.array(compositions)
             rank = lstsq(&compositions[0, 0], num_rows, num_free, &energies[0], sqrt(DBL_EPSILON), False)
             for i in range(num_free):
                 self.chemical_potentials[spec.free_chemical_potential_indices[i]] = energies[i]
-            # The step of a composition set whose moles are not linear in its site fractions depends on the chemical
-            # potentials that it starts from: their curvature is part of its phase matrix (compute_phase_matrix)
+            # The step of a composition set whose moles are not linear in its site fractions depends on the starting
+            # chemical potentials, because the curvature of the moles times the chemical potentials is part of its phase
+            # matrix (compute_phase_matrix)
             if rank < num_free and not linear_moles:
                 self.tangent_hyperplane(spec, points, rank)
 
     cdef void tangent_hyperplane(self, SystemSpecification spec, object points, int rank):
         """
-        The composition sets are too few for one hyperplane through them (`points`: their rows of the free chemical
-        potentials, of rank `rank`; chemical_potentials has the one of least norm). Take of those the one that the
-        composition sets are most nearly in internal equilibrium with: if they are the state of an equilibrium, its
-        chemical potentials.
+        Set the chemical potentials if the composition sets are too few for one hyperplane through them. `points` has
+        the rows of the composition sets in the free chemical potentials, with rank `rank`, and chemical_potentials has
+        the hyperplane of least norm through them. Of all hyperplanes through the points, take the hyperplane that the
+        composition sets are nearest to internal equilibrium with. For the state of an equilibrium, that hyperplane has
+        the chemical potentials of the equilibrium.
 
-        The gradient of G - mu.N of a composition set in internal equilibrium is along the gradients of its
-        constraints, but for constituents at the lower limit, which need not be stationary. The least squares are in
-        the natural metric of the site fractions, sqrt(y). Where the gradients do not tell either (the potential of
-        what no composition set can take up), the least norm stays.
+        In internal equilibrium, the gradient of G - mu.N of a composition set is along the gradients of its
+        constraints. Constituents at the lower limit are not part of that test, because they need not be stationary. The
+        least squares are in the natural metric of the site fractions, sqrt(y). Where the gradients do not determine a
+        direction, for example the chemical potential of a component that no composition set can take up, the hyperplane
+        of least norm stays.
         """
         cdef CompositionSet compset
         cdef CompsetState csst
@@ -1074,7 +1098,8 @@ cdef class SystemState:
             of_potentials.append(metric * (moles[free].T @ open_directions))
             of_multipliers.append(metric * constraints.T)
             gradients.append(metric[:, 0] * (np.asarray(csst.grad)[num_statevars:] - np.asarray(self.chemical_potentials) @ moles))
-        # The unknowns: the hyperplane along the open directions, and the multipliers of the constraints of every set
+        # The unknowns are the change of the hyperplane along the open directions and the multipliers of the constraints
+        # of each composition set
         matrix = np.hstack([np.concatenate(of_potentials), block_diag(*of_multipliers)])
         solution = np.linalg.lstsq(matrix, np.concatenate(gradients), rcond=sqrt(DBL_EPSILON))[0]
         change = open_directions @ solution[:open_directions.shape[1]]
@@ -1104,7 +1129,7 @@ cdef class SystemState:
         cdef int idx
         self.free_stable_compset_indices = np.array(sorted(indices), dtype=np.int32)
         self.stable_compset_indices = np.union1d(self.free_stable_compset_indices, spec.fixed_stable_compset_indices).astype(np.int32)
-        # Where the state variables would go was told by other composition sets (bracket_state_variables)
+        # The brackets of the state variables (bracket_state_variables) are from other composition sets
         self.statevar_below[:] = -INFINITY
         self.statevar_above[:] = INFINITY
         self.statevars_resolved = False
@@ -1230,8 +1255,9 @@ cpdef state_variable_differential(SystemSpecification spec, SystemState state, i
 
 cpdef fixed_condition_row_differential(SystemSpecification spec, SystemState state, int target_row_index):
     """
-    Differentials for a unit change of the right-hand side of a prescribed combination of mole fractions (a row of
-    SystemSpecification.fraction_names; -1 for a fraction that is not among them).
+    Differentials for a unit change of the right-hand side of a prescribed combination of mole fractions.
+    target_row_index is the row of the combination in SystemSpecification.fraction_names, or -1 for a fraction that is
+    not a condition.
     """
     cdef double[::1,:] equilibrium_matrix  # Fortran ordering required by call into lapack
     cdef double[::1] equilibrium_soln, delta_chemical_potentials, delta_statevars, delta_phase_amounts
@@ -1240,8 +1266,8 @@ cpdef fixed_condition_row_differential(SystemSpecification spec, SystemState sta
     cdef int chempot_idx, statevar_idx, cs_idx, i
     if target_row_index < 0 or target_row_index >= spec.prescribed_mole_fraction_rhs.shape[0]:
         if ABSENT_POTENTIAL in np.asarray(spec.initial_chemical_potentials)[spec.fixed_chemical_potential_indices]:
-            # A component is absent (Conditions.without_absent_components): on the edge of the composition space
-            # there is no derivative along a composition
+            # The fraction is of an absent component (Conditions.without_absent_components). On that edge of the
+            # composition space, no derivative along a composition exists.
             return np.full(spec.num_components, np.nan), np.full(spec.num_statevars, np.nan), np.full(len(state.compsets), np.nan)
         raise ValueError('Target condition is not part of the present calculation')
 
@@ -1328,16 +1354,17 @@ cpdef site_fraction_differential(CompsetState csst, double[::1] delta_chempots, 
 @cython.boundscheck(False)
 cdef void bracket_state_variables(SystemSpecification spec, SystemState state, double[::1] equilibrium_soln) noexcept:
     """
-    Cut the solution of the equilibrium system back where the step of a free state variable would leave its bracket,
-    and tell whether the free state variables are resolved (state.statevars_resolved).
+    Shorten the solution of the equilibrium system where the step of a free state variable would leave its bracket, and
+    set whether the free state variables are resolved (state.statevars_resolved).
 
-    The energies jump at the breakpoints of their functions of the state variables: by 1e-3 J/mol at the melting
-    point of an element in the unary data. Where the composition sets would come onto one hyperplane at such a jump
-    (an element that melts next to a compound), no state has them there, and the step from either side leads to the
-    other. The bracket of a state variable is the last state from which its step pointed up and the last from which
-    it pointed down. A step back to or beyond the other end goes half way, or onto that end once it is as near as
-    state variables are resolved (STATEVAR_RTOL). If the step from there points back, the jump is between the two and
-    the state variable is resolved: it stays (solve_state). If the step goes on, that end was out of date.
+    The energies jump at the breakpoints of their functions of the state variables, for example by 1e-3 J/mol at the
+    melting point of an element in the unary data. Where the composition sets would come onto one hyperplane at such a
+    jump, for example where an element melts next to a compound, no state has the composition sets on one hyperplane,
+    and the step from either side leads to the other side. The bracket of a state variable is the last state from which
+    its step pointed up and the last state from which its step pointed down. A step back to the other end of the
+    bracket, or beyond that end, goes half way, or onto that end if the end is within STATEVAR_RTOL. If the step from
+    that end points back, the jump is between the two ends. Then the state variable is resolved and does not change
+    (solve_state). If the step continues, that end was out of date.
     """
     cdef int offset = spec.free_chemical_potential_indices.shape[0] + state.free_stable_compset_indices.shape[0]
     cdef int i, idx
@@ -1421,8 +1448,9 @@ cpdef double[::1] solve_state(SystemSpecification spec, SystemState state):
     equilibrium_soln = state._equilibrium_rhs
     fill_equilibrium_system(equilibrium_matrix, equilibrium_soln, spec, state, spec.balance_coefficients, spec.balance_rhs)
 
-    # The system is written for the chemical potentials. Solving for their change instead keeps the error of the
-    # solve relative to the step: against potentials of 1e5 J/mol, phase amounts would stay above the mass tolerance.
+    # The system is written for the chemical potentials. The solve is for the changes of the chemical potentials, so
+    # that the error of the solve is relative to the step. Relative to chemical potentials of 1e5 J/mol, the error of
+    # the phase amounts would stay above the mass tolerance.
     for i in range(spec.free_chemical_potential_indices.shape[0]):
         chempot_idx = spec.free_chemical_potential_indices[i]
         for row in range(size):
@@ -1440,7 +1468,7 @@ cpdef double[::1] solve_state(SystemSpecification spec, SystemState state):
     state.largest_phase_residual = 0
     for row in range(num_phase_rows):
         state.largest_phase_residual = fmax(state.largest_phase_residual, fabs(equilibrium_soln[row]))
-    # So are the last rows from the prescribed combinations of chemical potentials
+    # The last rows are the residuals of the prescribed combinations of chemical potentials
     for row in range(size - spec.fixed_chempot_rhs.shape[0], size):
         state.largest_phase_residual = fmax(state.largest_phase_residual, fabs(equilibrium_soln[row]))
 
@@ -1457,8 +1485,8 @@ cpdef double[::1] solve_state(SystemSpecification spec, SystemState state):
         for i in range(size):
             state._phase_rows[row, i] = equilibrium_matrix[row, i]
     rank = lstsq(&equilibrium_matrix[0,0], size, size, &equilibrium_soln[0], size * DBL_EPSILON)
-    # What the solution leaves of the distances: nothing but its rounding error, unless a direction of the system was
-    # dropped. The composition sets then cannot all be on one hyperplane.
+    # The distances that the solution does not remove. They are only rounding error unless the solve dropped a direction
+    # of the system. If the solve dropped a direction, the composition sets cannot all be on one hyperplane.
     for row in range(num_phase_rows):
         for i in range(size if rank < size else 0):
             state.unreached_distances[row] -= state._phase_rows[row, i] * equilibrium_soln[i]
@@ -1481,10 +1509,11 @@ cdef bint step_site_fractions(CompositionSet compset, CompsetState csst, double[
     constraints and phase-local conditions hold at the new point.
 
     Each site fraction changes by a factor. With delta = step_size * delta_y / y, a decrease is y * exp(delta), which
-    cannot cross zero. An increase is y * (1 + delta), the Newton step, or with exponential_growth y * exp(delta) too:
-    the Newton step in ln(y), which is exact for an ideal solution at fixed potentials and takes a constituent off the
-    lower limit in a few steps. The constraints, linear in y, are then restored by Gauss-Newton steps in the metric of
-    the site fractions (for a site fraction balance: dividing its sublattice by its sum).
+    cannot cross zero. An increase is y * (1 + delta), which is the Newton step. With exponential_growth, an increase is
+    y * exp(delta) too. That is the Newton step in ln(y), which is exact for an ideal solution at fixed chemical
+    potentials and takes a constituent away from the lower limit in a few steps. Then Gauss-Newton steps in the metric
+    of the site fractions restore the constraints, which are linear in y. For a site fraction balance, such a step
+    divides the site fractions of the sublattice by their sum.
     """
     cdef int num_statevars = compset.phase_record.num_statevars
     cdef int num_dof = csst.delta_y.shape[0]
@@ -1527,8 +1556,9 @@ cdef bint step_site_fractions(CompositionSet compset, CompsetState csst, double[
 @cython.boundscheck(False)
 cdef double free_energy(CompsetState csst, double[::1] chemical_potentials, double* resolution):
     """
-    G - mu.N per formula unit: negative when the composition set is below the hyperplane of the chemical potentials.
-    `resolution` is the rounding error of the difference, which is small against its terms near the hyperplane.
+    G - mu.N per formula unit, which is negative when the composition set is below the hyperplane of the chemical
+    potentials. `resolution` receives the rounding error of the difference. Near the hyperplane the difference is small
+    relative to its terms.
     """
     cdef double result = csst.energy
     cdef int comp_idx
@@ -1543,11 +1573,12 @@ cdef double free_energy(CompsetState csst, double[::1] chemical_potentials, doub
 @cython.boundscheck(False)
 cdef bint is_vacant_lattice(PhaseRecord phase_record, double[::1] site_fractions) noexcept:
     """
-    Whether every sublattice holds more vacancies than atoms: the pure vacancy endmember with something dissolved in
-    it. Like that endmember, which the grid leaves out (calculate), it is not a phase.
+    Whether each sublattice holds more vacancies than atoms. Such a configuration is the pure vacancy endmember with a
+    dilute solution of atoms in it. The grid does not include that endmember (calculate), and the configuration is not a
+    phase.
 
-    Where the endmember has no energy of its own, G(VA:VA) = 0, the dilute lattice gas in it is RT per mole of atoms
-    below every hyperplane and can be on none: the Gibbs energy has no lower bound there.
+    If the endmember has no energy of its own, G(VA:VA) = 0, the dilute lattice gas in it is RT per mole of atoms below
+    each hyperplane and cannot be on a hyperplane. There the Gibbs energy has no lower bound.
     """
     cdef int sublattice_idx, k
     cdef double vacancies
@@ -1564,13 +1595,14 @@ cdef bint is_vacant_lattice(PhaseRecord phase_record, double[::1] site_fractions
 cdef double refine_site_fractions(CompsetState csst, CompositionSet compset, double[::1] x,
                                   double[::1] chemical_potentials):
     """
-    Minimize G - mu.N of a composition set over its site fractions (x: state variables, then site fractions) at fixed
-    chemical potentials and state variables. Returns its driving force per mole of atoms at the minimum.
+    Minimize G - mu.N of a composition set over its site fractions at fixed chemical potentials and state variables. x
+    has the state variables, then the site fractions. Returns the driving force per mole of atoms at the minimum.
 
-    Newton steps with the curvature correction, taken in ln(y) (step_site_fractions) with a backtracking line search,
-    descend to a minimum. A stationary point with negative curvature left (reached from a symmetric start, like the
-    disordered state of an ordered phase) is left along that curvature. A step into the vacant lattice
-    (is_vacant_lattice) ends it: from there the phase has no minimum that holds atoms.
+    Newton steps with the curvature correction, in ln(y) (step_site_fractions) and with a backtracking line search, go
+    down to a minimum. At a stationary point with negative curvature, for example the disordered state of an ordered
+    phase from a symmetric start, a step along the negative curvature leaves the stationary point. A step into the
+    vacant lattice (is_vacant_lattice) stops the minimization, because from there the phase has no minimum that holds
+    atoms.
     """
     cdef int num_statevars = compset.phase_record.num_statevars
     cdef int num_dof = compset.phase_record.phase_dof
@@ -1594,7 +1626,8 @@ cdef double refine_site_fractions(CompsetState csst, CompositionSet compset, dou
             slope += gradient * csst.delta_y[k]
         descended = False
         if largest_relative_step(csst, y) > SITE_FRACTION_RTOL:
-            # Near the minimum the energy cannot resolve the decrease of a step: steps within its resolution pass
+            # Near the minimum, the decrease of a step can be smaller than the resolution of the energy. A step within
+            # that resolution is accepted.
             step_size = 1
             while step_size > 1e-10 and not descended:
                 feasible = step_site_fractions(compset, csst, x, step_size, True)
@@ -1634,8 +1667,9 @@ cdef double refine_site_fractions(CompsetState csst, CompositionSet compset, dou
 cpdef double refine(CompositionSet compset, double[::1] chemical_potentials, CompsetState work=None):
     """
     Minimize the Gibbs energy of a composition set over its site fractions at fixed chemical potentials and state
-    variables (the composition set is modified), and return its driving force per mole of atoms: positive when the
-    minimum is below the hyperplane of the chemical potentials. `work` can be reused for composition sets of the phase.
+    variables, and return the driving force per mole of atoms. The function changes the composition set. The driving
+    force is positive when the minimum is below the hyperplane of the chemical potentials. `work` can be used again for
+    other composition sets of the phase.
     """
     cdef int num_statevars = compset.phase_record.num_statevars
     cdef double[::1] x = compset.dof
@@ -1650,14 +1684,15 @@ cpdef double refine(CompositionSet compset, double[::1] chemical_potentials, Com
 @cython.boundscheck(False)
 cdef double largest_relative_step(CompsetState csst, double[::1] y) noexcept nogil:
     """
-    Largest step of a site fraction (csst.delta_y) relative to its value. Steps count down to the resolution of the
-    constraints (MIN_SITE_FRACTION), so the noise of a dilute constituent that balances charge or mass does not.
+    Largest step of a site fraction (csst.delta_y) relative to the site fraction. The relative steps count down to the
+    resolution of the constraints (MIN_SITE_FRACTION). Thus the noise of a dilute constituent that balances charge or
+    mass does not count.
 
-    A step within the rounding error of its own computation is not a step either. The step is the inverse phase
-    matrix times the gradient of G - mu.N, which is what is left of terms that cancel (Eq. 43 of Sundman 2015: what
-    the energy asks for against what the chemical potentials ask for). Along a nearly flat direction the inverse is
-    large, and so is its product with the rounding error of those terms: the cations of an ionic liquid whose cation
-    sublattice has almost no sites move by 1e-6 of their site fractions at every iteration, for no force at all.
+    A step within the rounding error of its own computation does not count either. The step is the inverse phase matrix
+    times the gradient of G - mu.N, and that gradient is the difference of two terms that nearly cancel, the gradient of
+    G and the gradient of mu.N (Eq. 43 of Sundman 2015). Along a nearly flat direction the inverse is large, and the
+    product of the inverse with the rounding error of those terms is large too. For example, the cations of an ionic
+    liquid with almost no cation sites move by 1e-6 of their site fractions at each iteration without a driving force.
     """
     cdef int num_dof = y.shape[0]
     cdef int j, k
@@ -1677,10 +1712,11 @@ cdef double largest_relative_step(CompsetState csst, double[::1] y) noexcept nog
 @cython.boundscheck(False)
 cdef void compute_step(SystemSpecification spec, SystemState state, double[::1] equilibrium_soln):
     """
-    The Newton step of the solution of the equilibrium system (solve_state), not yet taken: its size and the changes
-    of the state variables and site fractions (CompsetState.delta_y). The chemical potentials are updated.
+    Compute the Newton step from the solution of the equilibrium system (solve_state), without taking the step. The
+    function sets the step size, the changes of the state variables and the changes of the site fractions
+    (CompsetState.delta_y), and it updates the chemical potentials.
 
-    The step stops where the first phase amount reaches zero. Everything is cut back with it.
+    The step stops where the first phase amount becomes zero. All changes are shortened by the same factor.
     """
     cdef int num_free_chempots = spec.free_chemical_potential_indices.shape[0]
     cdef int num_stable = state.free_stable_compset_indices.shape[0]
@@ -1714,9 +1750,9 @@ cdef void advance_state(SystemSpecification spec, SystemState state, double[::1]
     """
     Take the step of compute_step in the phase amounts, state variables and site fractions (step_site_fractions).
 
-    The site fraction step of a composition set is a Newton step down its G - mu.N at the new chemical potentials.
-    Where the curvature is nearly zero (an ordering about to set in) it can overshoot, so it is halved until it
-    does go down.
+    The site fraction step of a composition set is a Newton step down its G - mu.N at the new chemical potentials. Where
+    the curvature is nearly zero, for example where an ordering starts, the site fraction step can go too far. The step
+    is then halved until G - mu.N decreases.
     """
     cdef int num_free_chempots = spec.free_chemical_potential_indices.shape[0]
     cdef int num_statevars = spec.num_statevars
@@ -1729,7 +1765,8 @@ cdef void advance_state(SystemSpecification spec, SystemState state, double[::1]
     for i in range(state.free_stable_compset_indices.shape[0]):
         idx = state.free_stable_compset_indices[i]
         amount = state.phase_amt[idx] + state.step_size * equilibrium_soln[num_free_chempots + i]
-        # The composition set that stops the step (compute_step) has none left: the rest is its rounding error
+        # The composition set that stops the step (compute_step) has no amount left. A remainder is the rounding error
+        # of that amount.
         state.phase_amt[idx] = amount if amount > DBL_EPSILON * state.phase_amt[idx] else 0
     for idx in range(len(state.compsets)):
         for statevar_idx in range(state.delta_statevars.shape[0]):
@@ -1749,8 +1786,8 @@ cdef void advance_state(SystemSpecification spec, SystemState state, double[::1]
                 gradient -= state.chemical_potentials[comp_idx] * csst.mass_jac[comp_idx, num_statevars + k]
             slope += gradient * csst.delta_y[k]
         step_size = state.step_size
-        # A step that restores constraints need not go down. With free state variables the energy before the step
-        # is that of other state variables.
+        # A step that restores the constraints need not go down. With free state variables, the energy before the step
+        # is the energy at other state variables.
         descended = slope >= 0 or spec.free_statevar_indices.shape[0] > 0
         step_site_fractions(compset, csst, x, step_size, False)
         while not descended and step_size > 1e-3 * state.step_size:
@@ -1763,9 +1800,9 @@ cdef void advance_state(SystemSpecification spec, SystemState state, double[::1]
 
 cdef void take_last_step(SystemSpecification spec, SystemState state, double[::1] equilibrium_soln):
     """
-    Take the Newton step from a state within the tolerances, which leads to rounding error, if it is small. A step
-    that is not small is the rounding error of the solve, where the conditions hardly determine an amount or a
-    potential: the state then stays as it was checked.
+    Take the Newton step from a state within the tolerances if the step is small. That step takes the state to the
+    rounding error. A step that is not small is the rounding error of the solve where the conditions hardly determine an
+    amount or a chemical potential. Then the state stays as check_convergence accepted it.
     """
     cdef double SMALL_STEP = 1e-6
     cdef int num_free_chempots = spec.free_chemical_potential_indices.shape[0]
@@ -1806,11 +1843,13 @@ cdef void take_last_step(SystemSpecification spec, SystemState state, double[::1
 
 cdef bint remove_depleted_phase(SystemSpecification spec, SystemState state, double[::1] equilibrium_soln):
     """
-    Remove from the equilibrium the composition set with no amount left that the Newton step would take the most from.
+    Remove from the equilibrium the composition set that has no amount left and that the Newton step would decrease the
+    most.
 
-    A composition set whose amount reaches zero stays for the next step. Where the state then meets the conditions
-    (check_convergence), it is stable with zero amount and its row keeps the chemical potentials on its hyperplane.
-    Where it does not and the step would take more from it, the others can only meet the conditions without it.
+    A composition set whose amount becomes zero stays for the next step. If the state then meets the conditions
+    (check_convergence), the composition set is stable with zero amount, and its row keeps the chemical potentials on
+    its hyperplane. If the state does not meet the conditions and the step would decrease the composition set further,
+    the other composition sets can meet the conditions only without that composition set.
     """
     cdef int num_free_chempots = spec.free_chemical_potential_indices.shape[0]
     cdef int i, idx
@@ -1829,8 +1868,9 @@ cdef bint remove_depleted_phase(SystemSpecification spec, SystemState state, dou
 
 cdef bint merge_composition_sets(SystemSpecification spec, SystemState state):
     """
-    Composition sets of a phase that reach the same site fractions (a miscibility gap that closed) become one.
-    Returns False if one of them is fixed: its condition then asks for a phase that is not there.
+    Composition sets of a phase that have the same site fractions, for example in a miscibility gap that closed, become
+    one composition set. Returns False if one of them is fixed, because then its condition requires a phase that does
+    not exist.
     """
     cdef int i, j, k, idx, idx2
     cdef CompositionSet compset, compset2
@@ -1871,8 +1911,8 @@ cdef bint amounts_met(SystemSpecification spec, SystemState state) noexcept:
             residual += term
             scale += fabs(term)
             largest = fmax(largest, fabs(spec.prescribed_mole_amount_coefficients[row_idx, comp_idx]))
-        # Mole fractions that are only what the lower limit of the site fractions leaves are zero (Conditions): an
-        # amount is not met by any amount of that
+        # A mole fraction that the lower limit of the site fractions leaves of a component is zero (Conditions). Such
+        # mole fractions do not meet a prescribed amount.
         met = met and fabs(residual) < MASS_RESIDUAL_RTOL * scale and scale > COMPOSITION_RESOLUTION * largest * state.system_amount
     for row_idx in range(spec.prescribed_mole_fraction_rhs.shape[0]):
         residual = -spec.prescribed_mole_fraction_rhs[row_idx]
@@ -1888,15 +1928,17 @@ cdef bint amounts_met(SystemSpecification spec, SystemState state) noexcept:
 @cython.boundscheck(False)
 cdef void release_unneeded_amounts(SystemSpecification spec, SystemState state):
     """
-    Composition sets that the conditions do not need have no amount. While the others can meet the prescribed amounts
-    without the one that has the least, the conditions do not tell its amount from none (1e-10 of a neighbour of a
-    stoichiometric phase whose composition is given to ten digits) or do not determine it (two composition sets of
-    one composition, as the two ways to order a phase with equivalent sublattices). It stays in the equilibrium with
-    no amount, where it holds the chemical potentials.
+    Composition sets that the conditions do not need get zero amount. Take the composition set with the least amount. If
+    the other composition sets can meet the prescribed amounts without it, the conditions cannot distinguish its amount
+    from zero, or do not determine its amount. Examples are 1e-10 of a neighbour of a stoichiometric phase whose
+    composition is given to ten digits, and two composition sets of one composition, such as the two orderings of a
+    phase with equivalent sublattices. The composition set stays in the equilibrium with zero amount, and its row keeps
+    the chemical potentials on its hyperplane.
 
-    The conditions are linear in the amounts N of the composition sets, with their moles M per formula unit:
-    sum(N c.M) = rhs where c.n = rhs is prescribed of the moles n of the components (of all of them: the amount of
-    the system), and sum(N (c.M - rhs sum(M))) = 0 where c.x = rhs is prescribed of their mole fractions.
+    The conditions are linear in the amounts N of the composition sets, with their moles M per formula unit. For a
+    prescribed combination of the moles n of the components, c.n = rhs, the row is sum(N c.M) = rhs. The moles of the
+    system are such a combination. For a prescribed combination of the mole fractions, c.x = rhs, the row is sum(N (c.M
+    - rhs sum(M))) = 0.
     """
     cdef int num_amounts = spec.prescribed_mole_amount_rhs.shape[0]
     cdef int num_rows = num_amounts + spec.prescribed_mole_fraction_rhs.shape[0]
@@ -1920,7 +1962,8 @@ cdef void release_unneeded_amounts(SystemSpecification spec, SystemState state):
         others.remove(least)
         for row in range(num_rows):
             amounts[row] = spec.prescribed_mole_amount_rhs[row] if row < num_amounts else 0
-        # Columns of the others, and what the composition sets with fixed amounts take of the prescribed amounts
+        # The columns of the other composition sets, and the parts of the prescribed amounts that the composition sets
+        # with fixed amounts hold
         for j, idx in enumerate(others + list(spec.fixed_stable_compset_indices)):
             csst = state.cs_states[idx]
             moles = 0
@@ -1938,13 +1981,13 @@ cdef void release_unneeded_amounts(SystemSpecification spec, SystemState state):
                         term += spec.prescribed_mole_fraction_coefficients[row - num_amounts, comp_idx] * csst.masses[comp_idx]
                         scale += fabs(spec.prescribed_mole_fraction_coefficients[row - num_amounts, comp_idx] * csst.masses[comp_idx])
                     if fabs(term) < 8 * DBL_EPSILON * scale:
-                        # Cancelled to rounding error: a composition set at the prescribed composition
+                        # The term cancels to rounding error for a composition set at the prescribed composition
                         term = 0
                 if j < len(others):
                     matrix[row + j * num_rows] = term
                 else:
                     amounts[row] -= state.phase_amt[idx] * term
-        # In units of the terms of each condition, which is how they are judged to be met (amounts_met)
+        # Scale each row by the magnitudes of the terms of its condition, as amounts_met does
         for row in range(num_rows):
             scale = 0
             for comp_idx in range(spec.num_components):
@@ -1983,10 +2026,10 @@ cdef void release_unneeded_amounts(SystemSpecification spec, SystemState state):
 @cython.boundscheck(False)
 cdef void scale_to_system_amount(SystemSpecification spec, SystemState state):
     """
-    Scale the amounts of the free composition sets so that the system has its prescribed amount to rounding error
-    (the first of the prescribed amounts). Amounts are judged to half the digits (amounts_met) and the Newton step
-    that gives the rest is not always taken (take_last_step). The amount of the system is only a scale: nothing else
-    changes with it.
+    Scale the amounts of the free composition sets so that the system has its prescribed amount to rounding error. The
+    prescribed amount is the first of the prescribed amounts. amounts_met accepts amounts to half the digits, and
+    take_last_step does not always take the Newton step that gives the remaining digits. The amount of the system is
+    only a scale, so no other property changes with it.
     """
     cdef int i, idx, comp_idx
     cdef double moles, factor, coefficient
@@ -2020,10 +2063,12 @@ cdef void scale_to_system_amount(SystemSpecification spec, SystemState state):
 
 cdef int ratio_test(SystemSpecification spec, SystemState state, list stable, int entering_cs_idx):
     """
-    Return which of the `stable` composition sets the entering composition set replaces, or -1 if none gives way. By
-    the simplex ratio test, that is the first to run out as the entering one grows under the prescribed amounts and
-    compositions. Those are rows of the equilibrium system, whose columns for the phase amounts give the change of
-    every stable amount. The amounts are moved to where it runs out (the pivot), so that none is lost with it.
+    Return the composition set of `stable` that the entering composition set replaces, or -1 if no composition set
+    leaves. By the simplex ratio test, the leaving composition set is the first whose amount becomes zero as the
+    entering composition set grows under the prescribed amounts and compositions. The prescribed amounts and
+    compositions are rows of the equilibrium system, and the columns of these rows for the phase amounts give the change
+    of each stable amount. The amounts move to the pivot, where the leaving amount becomes zero, so that no amount is
+    lost.
     """
     cdef int[::1] stable_cs_indices = state.free_stable_compset_indices
     cdef int num_stable = len(stable)
@@ -2051,10 +2096,11 @@ cdef int ratio_test(SystemSpecification spec, SystemState state, list stable, in
 
 cdef bint replace_unreachable_phase(SystemSpecification spec, SystemState state):
     """
-    Where the solution of the equilibrium system leaves stable composition sets off the hyperplane, they cannot all be
-    on one: their compositions depend on each other (two of the same composition, as when phases of a database
-    describe the same one) and their energies do not agree. The one left the furthest below then grows at the
-    expense of the others until one of them runs out and leaves the equilibrium (ratio_test). Returns whether one
+    If the solution of the equilibrium system leaves stable composition sets off the hyperplane, the composition sets
+    cannot all be on one hyperplane. Their compositions are linearly dependent, and their energies do not agree with
+    that dependence. An example is two composition sets of one composition, as when two phases of a database describe
+    the same phase. The composition set that is furthest below the hyperplane then grows, and the other composition sets
+    decrease, until one of them has no amount and leaves the equilibrium (ratio_test). Returns whether a composition set
     left.
     """
     cdef int i, leaving_idx
@@ -2078,13 +2124,13 @@ cdef bint replace_unreachable_phase(SystemSpecification spec, SystemState state)
 
 cdef bint add_metastable_phase(SystemSpecification spec, SystemState state, bint refined):
     """
-    Add to the equilibrium, with zero amount, the metastable composition set with the largest driving force. At the
-    Gibbs phase rule limit it takes the place of the stable composition set that the simplex ratio test picks
-    (ratio_test).
+    Add the metastable composition set with the largest driving force to the equilibrium, with zero amount. At the limit
+    of the Gibbs phase rule, it replaces the stable composition set that the simplex ratio test selects (ratio_test).
 
-    At convergence each is first minimized at the chemical potentials (`refined`, refine_site_fractions). Between
-    steps only the configurations as they were left are judged: a composition set whose amount ran out on the way
-    comes back when the hyperplane moves above it, without which the others may not be able to meet the conditions.
+    At convergence (`refined`), each metastable composition set is first minimized at the chemical potentials
+    (refine_site_fractions). Between steps, the configurations are tested as they are. Thus a composition set whose
+    amount became zero during the iterations comes back when the hyperplane moves above it. Without that composition
+    set, the other composition sets possibly cannot meet the conditions.
     """
     cdef int MAX_TIMES_COMPSET_ADDED = 4
     cdef int idx, leaving_idx
@@ -2096,7 +2142,7 @@ cdef bint add_metastable_phase(SystemSpecification spec, SystemState state, bint
     cdef double[::1] x
     cdef list stable = list(state.free_stable_compset_indices)
     if not refined and spec.free_statevar_indices.shape[0] > 0:
-        # The energies of the configurations left behind are those of other state variables
+        # The energies of the metastable configurations are at other state variables
         return False
     for idx in range(len(state.compsets)):
         compset = state.compsets[idx]

@@ -17,8 +17,8 @@ from copy import copy
 
 def _component_rows(species, phase_record):
     """
-    Over the nonvacant elements: the coefficients of the moles of `species`, those of the moles that it is a fraction
-    of, and its molar mass (PhaseRecordFactory.component_rows).
+    The coefficients over the nonvacant elements of the moles of `species` and of the moles that `species` is a fraction
+    of, and the molar mass of `species` (PhaseRecordFactory.component_rows).
     """
     factory = getattr(phase_record, 'phase_record_factory', phase_record)
     try:
@@ -566,17 +566,17 @@ class PhaseFraction(StateVariable):
 
 class MolesRatio(StateVariable):
     """
-    A linear combination of the moles of the elements or the ratio of two, for the system or for one phase: the
-    moles, the mass or a fraction of a component. A subclass has the coefficients (`coefficients`). The value, its
-    Jansson derivative and its row among the equilibrium conditions (pycalphad.core.conditions.condition_rows)
-    follow from them.
+    A linear combination of the moles of the elements, or the ratio of two such combinations, for the system or for one
+    phase. Examples are the moles, the mass and a fraction of a component. A subclass gives the coefficients
+    (`coefficients`). The value, the Jansson derivative and the row among the equilibrium conditions
+    (pycalphad.core.conditions.condition_rows) follow from the coefficients.
     """
     _prefix = ''
 
     def __init__(self, *args):
         if len(args) not in (1, 2):
             raise ValueError(f'{type(self).__name__} is not defined for arguments: {args!r}')
-        # A component of the system, or of one phase: (phase name, component)
+        # The arguments are a component of the system, or a phase name and a component of one phase
         phase_name = args[0].upper() if len(args) == 2 else None
         species = Component(args[-1])
         super().__init__('_'.join(filter(None, (self._prefix, phase_name, species.escaped_name.upper()))))
@@ -603,8 +603,8 @@ class MolesRatio(StateVariable):
 
     def _moles(self, compsets, deltas=None):
         """
-        The coefficients, the moles of the elements that the property is of and, with the deltas of a Jansson
-        derivative, their change; None where no composition set has a part in it.
+        The coefficients, the moles of the elements of the property and, with the deltas of a Jansson derivative, the
+        change of those moles. None if no composition set is part of the property.
         """
         selected = list(self.filtered(compsets))
         if len(selected) == 0:
@@ -620,7 +620,7 @@ class MolesRatio(StateVariable):
             amount = 1.0 if of_phase else compset.NP
             moles += amount * np.asarray(compset.X)
             if deltas is not None:
-                # The moles of the elements in the composition set are NP x: they change by dNP x + NP dx
+                # The moles of the elements in the composition set are NP x, which change by dNP x + NP dx
                 formula_moles = np.zeros(len(numerator))
                 jacobian = np.zeros((len(numerator), compset.dof.shape[0]))
                 compset.phase_record.formulamoles(formula_moles, compset.dof)
@@ -649,7 +649,7 @@ class MolesRatio(StateVariable):
         numerator, denominator, moles, change = of
         if denominator is None:
             return numerator @ change
-        # The quotient rule: the denominator changes too, unless the moles of the system are what is prescribed
+        # By the quotient rule. The denominator changes too, unless the moles of the system are prescribed.
         value = numerator @ moles / (denominator @ moles)
         return (numerator @ change - value * (denominator @ change)) / (denominator @ moles)
 
@@ -659,7 +659,8 @@ class MolesRatio(StateVariable):
         if denominator is None:
             raise ValueError(f'Derivatives with respect to {self} are not implemented')
         row = spec.fraction_names.index(str(self)) if str(self) in spec.fraction_names else -1
-        # Its row has (numerator - value * denominator) . x: a unit change of the value is denominator . x of that
+        # The row of the fraction is (numerator - value * denominator) . x. A unit change of the value changes the row
+        # by denominator . x.
         moles = sum(compset.NP * np.asarray(compset.X) for compset in state.compsets)
         scale = denominator @ moles / moles.sum()
         return _jansson_deltas(state, *(scale * delta for delta in fixed_condition_row_differential(spec, state, row)))
@@ -900,13 +901,13 @@ class Moles(MolesRatio):
     _prefix = 'N'
 
     def __new__(cls, *args):
-        # Without arguments: the moles of the system (``Moles() is v.N``) or its mass (``Mass() is v.B``), which
-        # have types of their own that ``isinstance`` identifies them by.
+        # Without arguments, the result is the moles of the system (``Moles() is v.N``) or the mass of the system
+        # (``Mass() is v.B``). These have their own types, so that ``isinstance`` can identify them.
         if len(args) == 0 and cls in (Moles, Mass):
             return (SystemMolesType if cls is Moles else SystemMassType)()
         return StateVariable.__new__(cls, *args)
-    # StateVariable.__copy__ bypasses the __new__ lru_cache via ``cls.__new__.__wrapped__``;
-    # our override would otherwise hide it, so re-expose the unwrapped constructor.
+    # StateVariable.__copy__ calls the unwrapped constructor, cls.__new__.__wrapped__, which is not in the lru_cache.
+    # This __new__ would hide that attribute, so the attribute is set again.
     __new__.__wrapped__ = StateVariable.__new__.__wrapped__
 
     @property
@@ -921,8 +922,8 @@ class Moles(MolesRatio):
 
 class SystemMolesType(Moles):
     """
-    Moles of atoms in the system (the ``N`` condition). It has no ``species`` and no ``phase_name``:
-    ``hasattr(v.N, 'species')`` is how code tells a composition variable from the others.
+    Moles of atoms in the system (the ``N`` condition). It has no ``species`` and no ``phase_name``. Code uses
+    ``hasattr(v.N, 'species')`` to identify a composition variable.
     """
     display_name = 'No. Moles'
 
@@ -933,7 +934,7 @@ class SystemMolesType(Moles):
         return np.ones(len(phase_record.nonvacant_elements)), None
 
     def compute_property(self, compsets, cur_conds, chemical_potentials):
-        # A scalar like the state variables T and P, for callers that treat N as one of them (mapping)
+        # A scalar like the state variables T and P, for callers that use N as a state variable (mapping)
         return float(MolesRatio.compute_property(self, compsets, cur_conds, chemical_potentials)[0])
 
     def __reduce__(self):
@@ -942,8 +943,8 @@ class SystemMolesType(Moles):
 
 class Mass(Moles):
     """
-    Mass of a component in the system, in grams: its moles times its molar mass (``Mass('AL')``, symbol ``B_AL``).
-    ``Mass()`` is the mass of the system (a ``SystemMassType``, ``v.B``).
+    Mass of a component in the system, in grams, which is its moles times its molar mass (``Mass('AL')``, symbol
+    ``B_AL``). ``Mass()`` is the mass of the system (a ``SystemMassType``, ``v.B``).
     """
     implementation_units = 'g'
     display_units = 'g'

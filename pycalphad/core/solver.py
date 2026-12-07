@@ -117,7 +117,8 @@ class Solver(SolverBase):
         converged = spec.run_loop(state, self.options.get("max_iterations", 100))
 
         if self.remove_metastable:
-            # A composition set can be in the equilibrium with zero amount (it holds the chemical potentials)
+            # A composition set can be in the equilibrium with zero amount, where its row keeps the chemical potentials
+            # on its hyperplane
             stable = set(np.asarray(state.stable_compset_indices).tolist())
             composition_sets[:] = [compset for idx, compset in enumerate(composition_sets) if idx in stable]
 

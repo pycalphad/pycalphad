@@ -11,9 +11,9 @@ import numpy as np
 
 def candidate_energies(compositions, energies, chemical_potentials, fixed_chempot_indices):
     """
-    The energies of the points for hyperplane(), infinite where a point holds a component that is absent (one with the
-    chemical potential ABSENT_POTENTIAL). That potential does not keep such a point out of a search that starts
-    from fictitious points with an energy a thousand times larger. The first points are those fictitious ones.
+    The energies of the points for hyperplane(). The energy is infinite where a point holds an absent component, which
+    has the chemical potential ABSENT_POTENTIAL. ABSENT_POTENTIAL alone does not keep such a point out of a search that
+    starts from fictitious points with an energy a thousand times larger. The first points are the fictitious points.
     """
     absent = [idx for idx in fixed_chempot_indices if chemical_potentials[idx] == ABSENT_POTENTIAL]
     if len(absent) == 0:
@@ -25,10 +25,11 @@ def candidate_energies(compositions, energies, chemical_potentials, fixed_chempo
 
 def potential_basis(rows, chemical_potentials):
     """
-    A basis of the composition space (its rows over the elements) in which every prescribed chemical potential of
-    the ConditionRows is that of a basis vector: each prescribed combination of chemical potentials takes the place
-    of an element that it has and whose own chemical potential is not prescribed. Returns the basis, the potentials
-    in it (only the prescribed ones are set) and the indices of the prescribed ones.
+    A basis of the composition space, with its rows over the elements, in which each prescribed chemical potential of
+    the ConditionRows is the chemical potential of a basis vector. Each prescribed combination of chemical potentials
+    replaces an element that is in the combination and whose own chemical potential is not prescribed. Returns the
+    basis, the chemical potentials in the basis (only the prescribed chemical potentials are set) and the indices of the
+    prescribed chemical potentials.
     """
     num_elements = rows.chempot_coefficients.shape[1]
     basis = np.eye(num_elements)
@@ -130,9 +131,10 @@ def lower_convex_hull(global_grid, state_variables, conds_keys, phase_record_fac
         idx_result_array_points_values = result_array_points_values[it.multi_index]
 
         if len(rows.chempot_rhs) > 0:
-            # hyperplane() fixes potentials along composition axes: in the basis of potential_basis every
-            # prescribed combination of chemical potentials is one. Compositions are x inv(basis) there, a
-            # condition c.x = rhs is (c basis.T).y = rhs, and the potentials are basis mu
+            # hyperplane() fixes chemical potentials along composition axes. In the basis of potential_basis, each
+            # prescribed combination of chemical potentials is the chemical potential of an axis. In that basis the
+            # compositions are x inv(basis), a condition c.x = rhs is (c basis.T).y = rhs, and the chemical potentials
+            # are basis mu.
             basis, potentials, fixed = potential_basis(rows, idx_result_array_MU_values)
             if grid_index not in basis_compositions:
                 basis_compositions[grid_index] = np.ascontiguousarray(idx_global_grid_X_values @ np.linalg.inv(basis))

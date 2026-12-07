@@ -253,11 +253,12 @@ def _compute_phase_values(components, statevar_dict, str_phase_local_conditions,
                          f'{phase_record.state_variables}, got {list(statevar_dict)}')
     plc_shape = tuple(len(x) for x in str_phase_local_conditions.values())
     if points.size == 0:
-        # np.atleast_2d makes a (1, N) array even if its size is zero: no points
+        # np.atleast_2d makes a (1, N) array even if its size is zero, so an array of no points gets the shape (0, N)
         points = points.reshape(points.shape[:-2] + (0, points.shape[-1],))
     if broadcast:
-        # Every point at every combination of the state variables. Only the output depends on them: compositions,
-        # site fractions and phase names are computed once and repeat along the state variable axes
+        # Each point at each combination of the state variables. Only the output depends on the state variables. The
+        # compositions, site fractions and phase names are computed once and repeat along the axes of the state
+        # variables.
         statevar_shape = tuple(len(np.atleast_1d(x)) for x in statevar_dict.values())
         leading = np.array(list(itertools.product(*map(np.atleast_1d, statevar_dict.values()))), dtype=np.float64)
         points = np.expand_dims(points, axis=tuple(range(len(plc_shape), len(plc_shape) + len(statevar_shape))))

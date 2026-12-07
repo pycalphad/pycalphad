@@ -688,7 +688,10 @@ def test_intensive_only_conditions_raises(load_database):
 
 @select_database("alzn_mey.tdb")
 def test_starting_amounts_add_up_to_the_moles_of_the_system(load_database):
-    "The hull of the composition sets gives them the amounts of the system (N), not of one mole: the solve starts where it ends."
+    """
+    The hull of the composition sets gives them the amounts of the system (N), not of one mole, so the solve starts at
+    its end.
+    """
     dbf = load_database()
     conds = {v.T: 600, v.P: 1e5, v.N: 2, v.X('ZN'): 0.3}
     wks = Workspace(dbf, ['AL', 'ZN', 'VA'], ['FCC_A1', 'HCP_A3', 'LIQUID'], conds)
@@ -702,7 +705,10 @@ def test_starting_amounts_add_up_to_the_moles_of_the_system(load_database):
 
 @select_database("alzn_mey.tdb")
 def test_jansson_derivatives_with_the_moles_of_a_component_prescribed(load_database):
-    "The moles of the system then change with a fraction of the other component: the derivatives of molar properties, fractions and amounts are the finite differences."
+    """
+    With N(AL) prescribed, the moles of the system change with X(ZN), and the derivatives of molar properties, fractions
+    and amounts are the finite differences.
+    """
     dbf = load_database()
     properties = [as_property('GM'), v.X('AL'), v.W('AL'), v.N, v.B, v.NP('FCC_A1')]
     for fraction, value in ((v.X('ZN'), 0.3), (v.W('ZN'), 0.5)):
@@ -738,7 +744,7 @@ def test_empty_starting_point_does_not_crash(load_database):
     dbf = load_database()
     wks = Workspace(dbf, ['AL', 'ZN', 'VA'], ['FCC_A1'],
                     {v.P: 1e5, v.T: 600.0, v.X('AL'): 0.5, v.Moles('AL'): 0.3})
-    # Must not raise IndexError. (Before Phase 4 this is NaN; after Phase 4 it is a finite value.)
+    # The calculation does not raise IndexError
     gm = np.squeeze(wks.get('GM'))
     assert gm is not None  # the call completed without crashing
 
@@ -771,7 +777,7 @@ def test_chempot_plus_component_amount_feasible(load_database):
 def test_chempot_plus_component_amount_infeasible_is_nan(load_database):
     """An infeasible potential (drives X(component)->0) yields NaN, not a crash."""
     dbf = load_database()
-    # MU(ZN)=-15000 drives FCC to ~pure ZN, so N(AL)=0.3 needs NP->inf: infeasible.
+    # MU(ZN)=-15000 makes FCC nearly pure ZN, so N(AL)=0.3 needs an infinite amount
     wks = Workspace(dbf, ['AL', 'ZN', 'VA'], ['FCC_A1'],
                     {v.P: 1e5, v.T: 600.0, v.MU('ZN'): -15000.0, v.Moles('AL'): 0.3})
     assert np.all(np.isnan(np.atleast_1d(np.squeeze(wks.get('GM')))))

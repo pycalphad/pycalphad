@@ -5,14 +5,19 @@ from pycalphad.core.utils import get_pure_elements, unpack_species, \
 from pycalphad.core.phase_rec import PhaseRecord
 from pycalphad.core.constraints import build_constraints
 from pycalphad.core.errors import ConditionError
+from pycalphad.io.database import Database
 from itertools import repeat
 from functools import wraps
 from symengine import sympify
+from typing import Sequence, Union
 import numpy as np
 
 
 def _cached(method):
-    "Cache a method's results on its instance: they are never evicted and are freed with the instance."
+    """
+    Cache the results of a method on its instance. The cache does not evict results, and the cache is freed with the
+    instance.
+    """
     @wraps(method)
     def wrapper(self, *args, **kwargs):
         key = (method.__name__, args, tuple(kwargs.items()))
@@ -42,24 +47,33 @@ class PhaseRecordFactory(object):
         # Cached phase records refer back to the factory and are rebuilt on demand
         return {**self.__dict__, '_cache': {}}
 
-    def _build_component_basis(self, dbf, comps):
-        """Build the change-of-basis matrix S (components x non-vacant elements).
+    def _build_component_basis(self, dbf: Database, comps: Sequence[Union[str, v.Species, v.Component]]) -> None:
+        """
+        Set the basis of the components over the nonvacant elements and the coefficients of each component.
 
-        ``S[c, e]`` is the number of atoms of non-vacant element ``e`` per formula unit
-        of component ``c``. A *redefined* (non-trivial) component basis must be exactly
-        square and invertible: one component per non-vacant element, spanning the element
-        space independently (e.g. AL2O3, ND2O3, ZRO2, O2 over {AL, ND, O, ZR}).
+        A redefined basis has one component for each nonvacant element, and the components are linearly independent,
+        for example AL2O3, ND2O3, ZRO2 and O2 over AL, ND, O and ZR. Otherwise the components are the nonvacant
+        elements, and the basis is the identity.
 
-        For ordinary calculations the components reduce to the pure elements, giving the
-        identity basis ("trivial"), in which case all downstream code uses the original
-        element-basis paths unchanged. Normal component/species lists are frequently
-        over-determined relative to the elements (charged species, or species lists
-        expanded by ``unpack_species`` in ``calculate``); those are not redefined bases
-        and fall back to the trivial element basis without error.
+        The function sets these attributes.
+
+        basis_components : list[v.Component]
+            The components, sorted by name.
+        basis_component_index : dict[str, int]
+            The row of each component in the basis.
+        component_basis : np.ndarray, shape (components, nonvacant elements)
+            S. S[c, e] is the number of atoms of element e in one formula unit of component c.
+        component_basis_inv_T : np.ndarray, shape (components, nonvacant elements)
+            inv(S.T). Row c has the moles of component c for one mole of each element.
+        component_molar_masses : np.ndarray, shape (components,)
+            The molar mass of each component.
+        component_rows : dict[str, tuple[np.ndarray, np.ndarray, float]]
+            For each component and each nonvacant element, the coefficients over the elements of its moles, the
+            coefficients of the moles that it is a fraction of, and its molar mass.
         """
         elements = self.nonvacant_elements
-        # Charged species (e.g. F and F-1.0) share the same neutral elemental composition and are redundant for a
-        # basis over neutral elements; collapse them. Vacancies are not components of the basis.
+        # Charged species, for example F and F-1.0, have the same elements and are one component of a basis over the
+        # neutral elements. Vacancies are not components of the basis.
         by_composition = {}
         for c in v.unpack_components(comps, dbf):
             if c.number_of_atoms > 0:
@@ -72,10 +86,10 @@ class PhaseRecordFactory(object):
                 f"{[str(c) for c in components]} cannot span {len(elements)} non-vacant "
                 f"element(s) {elements}. Provide exactly one component per non-vacant "
                 f"element to redefine the basis.")
-        # An empty system, or more components than elements (an ordinary list of species, charged or expanded by
-        # unpack_species), is not a redefined basis: the components are the elements
-        self.basis_is_trivial = len(components) != len(elements) or np.allclose(S, np.eye(len(elements)))
-        if self.basis_is_trivial:
+        # An empty system, or more components than elements, is not a redefined basis, and the components are the
+        # elements. More components than elements come from an ordinary list of species, with charged species or
+        # expanded by unpack_species.
+        if len(components) != len(elements) or np.allclose(S, np.eye(len(elements))):
             components, S = [v.Component(el, {el: 1.0}) for el in elements], np.eye(len(elements))
         elif np.linalg.matrix_rank(S) < len(components):
             raise ConditionError(
@@ -87,8 +101,9 @@ class PhaseRecordFactory(object):
         self.component_basis = S
         self.component_basis_inv_T = np.linalg.inv(S.T)
         self.component_molar_masses = S @ self.molar_masses
-        # Over the elements: the coefficients of the moles of a component, those of the moles that it is a fraction
-        # of, and its molar mass. An element that is not a component is a fraction of the atoms.
+        # For each component and each element, the coefficients over the elements of its moles and of the moles that it
+        # is a fraction of, and its molar mass. The mole fraction of an element is a fraction of the moles of atoms,
+        # also if the element is not a component.
         moles_of_all = self.component_basis_inv_T.sum(axis=0)
         self.component_rows = {el: (row, np.ones(len(elements)), mass)
                                for el, row, mass in zip(elements, np.eye(len(elements)), self.molar_masses)}
@@ -112,9 +127,10 @@ class PhaseRecordFactory(object):
     @_cached
     def get_phase_moles(self, phase_name, per_formula_unit=True):
         """
-        Functions of the moles of every nonvacant element (ConstraintFunctions). The solver balances the moles per
-        formula unit: they come with their Jacobian, and with their Hessians unless they are linear in the site
-        fractions (they are not in ionic liquids). Mole fractions are only evaluated.
+        Functions of the moles of each nonvacant element (ConstraintFunctions). The solver balances the moles per
+        formula unit, so these functions have their Jacobian, and their Hessians unless the moles are linear in the site
+        fractions. The moles are not linear in the site fractions of an ionic liquid. The mole fractions have no
+        derivatives.
         """
         mod = self.models[phase_name]
         # TODO: In principle, we should also check for undefs in mod.moles()

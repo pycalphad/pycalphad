@@ -134,11 +134,12 @@ def test_cpf_driving_force(load_database):
 
 @select_database("NiTi-22Sun.tdb")
 def test_dormant_phase_driving_force_from_partially_ordered_configuration(load_database):
-    "DormantPhase of BCC_B2 from slight order, at the chemical potentials of disordered BCC_A2, descends to full order."
+    "DormantPhase of BCC_B2 from slight order, at the chemical potentials of disordered BCC_A2, goes to full order."
     dbf = load_database()
     conds = {v.N: 1, v.P: 101325, v.T: 600, v.X('NI'): 0.5}
     compset = CompositionSet(Workspace(dbf, ['NI', 'TI', 'VA'], ['BCC_B2'], conds).phase_record_factory['BCC_B2'])
-    # (NI, TI) on each of the two equivalent sublattices, then VA: 0.05 more Ni on the first sublattice than disorder
+    # (NI, TI) on each of the two equivalent sublattices, then VA, with 0.05 more Ni on the first sublattice than in
+    # disorder
     compset.update(np.array([0.55, 0.45, 0.45, 0.55, 1.0]), 1.0, np.array([101325.0, 600.0]))
     wks = Workspace(dbf, ['NI', 'TI', 'VA'], ['BCC_A2'], conds)
     # Not 0 J/mol, the driving force of the disordered configuration (BCC_A2 itself)
@@ -357,6 +358,6 @@ def test_isolated_phase_heat_capacity_inside_composition_spinodal(load_database)
                     {v.N: 1, v.P: 101325, v.T: [1099.9, 1100, 1100.1], v.X('NI'): 0.3})
     isolated_b2 = IsolatedPhase('BCC_B2', wks)
     hm, cpm = np.ravel(wks.get(isolated_b2('HM'))), np.ravel(wks.get(isolated_b2('HM.T')))
-    # BCC_B2 curves down at fixed chemical potentials here: Newton steps need the curvature correction, derivatives the
-    # exact phase matrix
+    # BCC_B2 has negative curvature at fixed chemical potentials here. Newton steps need the curvature correction, and
+    # derivatives need the exact phase matrix.
     np.testing.assert_allclose(cpm[1], (hm[2] - hm[0]) / 0.2, rtol=1e-4)
