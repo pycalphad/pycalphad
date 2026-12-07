@@ -122,7 +122,7 @@ cdef CompositionSet new_composition_set(PhaseRecord phase_record, const double[:
 
 def add_candidates(list composition_sets, object phase_records, object grid, object current_idx,
                    np.ndarray[ndim=1, dtype=np.float64_t] chemical_potentials, double[::1] state_variables,
-                   object conditions, dict work, dict searched, bint verbose):
+                   object conditions, dict work, dict last_searches, bint verbose):
     """
     Add to composition_sets, with zero amount, the configurations found below the hyperplane of the chemical potentials.
 
@@ -131,9 +131,10 @@ def add_candidates(list composition_sets, object phase_records, object grid, obj
     led to states that composition_sets does not have (same_state). Any composition set with a driving force left
     after that proves that composition_sets is not the equilibrium. Returns whether one was found.
 
-    The driving force of a configuration, mu.x - G, rises by no more than the chemical potentials do. A phase is not
-    searched again (`searched`: its largest driving force and the chemical potentials of that search, at the same
-    state variables) until one of them has risen by what its minima were above the hyperplane.
+    The driving force of a configuration, mu.x - G, increases by no more than the largest increase of a chemical
+    potential. `last_searches` has, for each phase, the largest driving force of its last search and the chemical
+    potentials of that search, at the same state variables. A phase is searched again only if that driving force plus
+    the largest increase of a chemical potential since that search is at least MIN_DRIVING_FORCE.
     """
     cdef int NUM_MINIMA = 2
     cdef int MAX_STARTS = 4
@@ -150,8 +151,8 @@ def add_candidates(list composition_sets, object phase_records, object grid, obj
     # Only these matter to a new composition set, and there are many starts
     phase_local_conditions = {key: value for key, value in conditions.items() if getattr(key, 'phase_name', None) is not None}
     for phase_name in sorted(phase_records.keys()):
-        if phase_name in searched:
-            largest, potentials = searched[phase_name]
+        if phase_name in last_searches:
+            largest, potentials = last_searches[phase_name]
             if id(potentials) not in rises:
                 rises[id(potentials)] = np.max(chemical_potentials - potentials)
             if largest + rises[id(potentials)] < MIN_DRIVING_FORCE:
@@ -183,7 +184,7 @@ def add_candidates(list composition_sets, object phase_records, object grid, obj
                 if verbose:
                     print('Adding metastable ' + repr(compset) + ' Driving force: ' + str(driving_force))
         if largest > -INFINITY:
-            searched[phase_name] = (largest, chemical_potentials)
+            last_searches[phase_name] = (largest, chemical_potentials)
     return added
 
 
@@ -244,16 +245,27 @@ def lower_hull(list composition_sets, object conditions, object phase_records, o
 
 
 def equilibrate(list composition_sets, object conditions, object solver, object phase_records, object grid,
-                object current_idx, double[::1] state_variables, dict work, dict searched, bint verbose, bint on_grid):
+                object current_idx, double[::1] state_variables, dict work, dict last_searches, bint verbose,
+                bint grid_at_state_variables):
     """
-    Take the composition sets to the equilibrium under the conditions: the solver from the amounts they have, then
-    candidates from the grid (add_candidates) and the amounts of the lower convex hull with them, until none is
-    below the hyperplane. Returns the last result of the solver and whether it is the equilibrium.
+    Take the composition sets to the equilibrium under the conditions. Each round runs the solver from the amounts
+    that the composition sets have, adds the candidates that are below the hyperplane (add_candidates), and gives all
+    composition sets the amounts of their lower convex hull (lower_hull). The rounds stop when no candidate is below
+    the hyperplane. Returns the last result of the solver and whether that result is the equilibrium.
 
-    Composition sets are exchanged at a prescribed composition, where every exchange lowers the Gibbs energy. With a
-    prescribed chemical potential nothing has to go down: the solver can end on a branch where candidates stay below
-    the hyperplane however they are exchanged. When they keep coming back, the equilibrium is looked for by
-    composition (at_prescribed_potential).
+    At a prescribed composition, each exchange of composition sets lowers the Gibbs energy. At a prescribed chemical
+    potential, an exchange does not always lower the Gibbs energy, and the solver can stop on a branch where
+    candidates stay below the hyperplane after each exchange. If candidates come back after
+    ROUNDS_BEFORE_COMPOSITION_SEARCH rounds, the search continues by composition (at_prescribed_potential).
+
+    Parameters
+    ----------
+    last_searches : dict
+        Phase name to the largest driving force and the chemical potentials of the last candidate search of the phase
+        (add_candidates). The function adds to it.
+    grid_at_state_variables : bool
+        True if the energies of the grid are at the state variables of the conditions. False if a state variable is
+        free. Then the grid points do not have a lower convex hull at the conditions.
     """
     cdef int MAX_ROUNDS = 20
     cdef int ROUNDS_BEFORE_COMPOSITION_SEARCH = 2
@@ -266,21 +278,21 @@ def equilibrate(list composition_sets, object conditions, object solver, object 
         # hyperplane, such as it is, gives the next solve more to work with
         if not (np.all(np.isfinite(chemical_potentials)) and add_candidates(
                 composition_sets, phase_records, grid, current_idx, chemical_potentials, state_variables, conditions,
-                work, searched, verbose)):
+                work, last_searches, verbose)):
             return result, result.converged
-        if on_grid and len(potential_conditions) == 0:
+        if grid_at_state_variables and len(potential_conditions) == 0:
             lower_hull(composition_sets, conditions, phase_records, grid, current_idx, state_variables, work)
         if len(potential_conditions) == 1 and len(set(potential_conditions[0].species.constituents) - {'VA'}) == 1 \
                 and round_idx >= ROUNDS_BEFORE_COMPOSITION_SEARCH and not at_prescribed_potential(
                 composition_sets, conditions, potential_conditions[0], solver, phase_records, grid, current_idx,
-                state_variables, work, searched, verbose, on_grid):
+                state_variables, work, last_searches, verbose, grid_at_state_variables):
             break
     return result, False
 
 
 def at_prescribed_potential(list composition_sets, object conditions, object potential, object solver,
                             object phase_records, object grid, object current_idx, double[::1] state_variables,
-                            dict work, dict searched, bint verbose, bint on_grid):
+                            dict work, dict last_searches, bint verbose, bint grid_at_state_variables):
     """
     Take the composition sets to an equilibrium at a prescribed mole fraction of the component of `potential` (a
     chemical potential condition) where the component has that chemical potential, within a tolerance that the solver
@@ -305,11 +317,11 @@ def at_prescribed_potential(list composition_sets, object conditions, object pot
     mole_fraction = MoleFraction(name).compute_property(composition_sets, conditions, None)[0]
     for _ in range(MAX_STEPS):
         closed[MoleFraction(name)] = mole_fraction
-        if on_grid:
+        if grid_at_state_variables:
             # The composition sets were found at another composition
             lower_hull(composition_sets, closed, phase_records, grid, current_idx, state_variables, work)
         result, converged = equilibrate(composition_sets, closed, solver, phase_records, grid, current_idx,
-                                        state_variables, work, searched, verbose, on_grid)
+                                        state_variables, work, last_searches, verbose, grid_at_state_variables)
         residual = target - result.chemical_potentials[component_idx]
         if not converged or abs(residual) < POTENTIAL_TOLERANCE:
             return converged
