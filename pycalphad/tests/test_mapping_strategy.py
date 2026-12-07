@@ -775,7 +775,7 @@ def test_degenerate_tieline_rejected_above_congruent_melting(load_database):
     conds = copy.deepcopy(below_results[0].global_conditions)
     conds[v.T] = 1140
     above_results = update_equilibrium_with_new_conditions(below_results[0], conds, v.X("TE"))
-    # No liquid is in equilibrium with AL2TE3_BETA above its melting point: the solve fails or ends at zero width
+    # No liquid is in equilibrium with AL2TE3_BETA above its melting point, so the solve fails or ends at zero width
     assert above_results is None or _degenerate_zero_width_tieline(above_results[0].stable_composition_sets)
 
 def test_unary_pt_mapping_not_flagged_as_degenerate():
@@ -1372,8 +1372,8 @@ def _invariant_temperatures(strategy):
 @select_database("AlCo-13Ste.tdb")
 def test_node_where_fixed_composition_set_crosses_its_miscibility_gap(load_database):
     """
-    Al-Co B2+fcc going down to the monotectoid at 1141.66 K, where fcc splits: below it the fcc of the boundary is
-    the other one. The step that crosses it ends on that fcc, 0.02 in x(CO) from where the line leads
+    Al-Co B2+fcc down to the monotectoid at 1141.66 K, where fcc splits. Below the monotectoid the fcc of the boundary
+    is the other fcc. The step that crosses the monotectoid ends on that fcc, 0.02 in x(CO) from the line.
     """
     dbf = load_database()
     conds = {v.P: 1e5, v.N: 1, v.T: (1100, 1200, 5), v.X("CO"): (0.5, 1, 0.01)}
@@ -1389,7 +1389,7 @@ def test_node_where_fixed_composition_set_crosses_its_miscibility_gap(load_datab
 def test_node_just_before_the_end_of_a_region(load_database):
     """
     Am-Pu bcc+fcc ends at pure Pu at 754.9 K, 0.2 K below the invariant with tetragonal Pu (755.10 K). Steps beyond
-    the end have no equilibrium: they are halved until one lands between the two
+    the end have no equilibrium, so the steps are halved until one step lands between the two temperatures.
     """
     dbf = load_database()
     conds = {v.P: 1e5, v.N: 1, v.T: (740, 770, 5), v.X("PU"): (0.98, 1, 0.01)}
@@ -1405,9 +1405,9 @@ def test_node_just_before_the_end_of_a_region(load_database):
 @select_database("ao2_b2o3_fictitious.tdb")
 def test_pseudobinary_of_an_oxide_join(load_database):
     """
-    The AO2-B2O3 join mapped as a binary of its oxides at a prescribed MU(O2): the eutectic of the two solid solutions
-    at 1415.2 K, and no line with the gas (gh-438). With X(O2) = 0 in place of MU(O2), the tie-lines of the gas leave
-    the plane of the axes, and TielineStrategy raises.
+    The AO2-B2O3 join as a binary of its oxides at a prescribed MU(O2) has the eutectic of the two solid solutions at
+    1415.2 K and no line with the gas (gh-438). With X(O2) = 0 in place of MU(O2), the tie-lines of the gas leave the
+    plane of the axes, and TielineStrategy raises.
     """
     dbf = load_database()
     AO2, B2O3, O2 = v.Component("AO2", {"A": 1, "O": 2}), v.Component("B2O3", {"B": 2, "O": 3}), v.Component("O2", {"O": 2})
@@ -1427,7 +1427,10 @@ def test_pseudobinary_of_an_oxide_join(load_database):
 
 @select_database("KLiNdCl.tdb")
 def test_pseudoternary_of_a_salt(load_database):
-    "A section of three chlorides at a prescribed MU(CL2): the component left to the others is KCl, which no condition is about, not the first by name."
+    """
+    In a section of three chlorides at a prescribed MU(CL2), the dependent component is KCl, which has no condition, not
+    the first by name.
+    """
     dbf = load_database()
     KCL, LICL, NDCL3, CL2 = (v.Component(name, constituents) for name, constituents in (
         ("KCL", {"K": 1, "CL": 1}), ("LICL", {"LI": 1, "CL": 1}), ("NDCL3", {"ND": 1, "CL": 3}), ("CL2", {"CL": 2})))

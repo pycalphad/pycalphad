@@ -418,8 +418,8 @@ class MapStrategy:
                 _log.info(f"ZPF line {zpf_line.fixed_phases}, {zpf_line.free_phases} ended with {zpf_line.status}")
                 break
 
-        # If the zpf line reached a limit (axis limits or similar phase composition), then we
-        # can still add the point (there is none where the line ends because its region does)
+        # If the zpf line reached a limit, for example an axis limit or a similar phase composition, the point can still
+        # be added. No point exists where the line ends because its region ends.
         valid_statuses = [ZPFState.NOT_FINISHED, ZPFState.REACHED_LIMIT]
         if zpf_line.status in valid_statuses and step_results is not None:
             new_point, _ = step_results
