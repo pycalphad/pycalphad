@@ -72,8 +72,8 @@ def _sample_phase_constitution(model, sampler, fixed_grid, pdens, phase_local_co
         Instance of a pycalphad Model
     sampler : Callable
         Callable returning an ArrayLike of points
-    fixed_grid : bool
-        If True, sample pdens points between each pair of endmembers
+    fixed_grid : bool or int
+        Points between each pair of endmembers: pdens points if True, none if False, or this number of points
     pdens : int
         Number of points to sample in each sampled dimension
 
@@ -143,12 +143,13 @@ def _sample_phase_constitution(model, sampler, fixed_grid, pdens, phase_local_co
         # Charge neutral endmembers and mixed pseudo-endmembers
         points = np.asarray(em_pts)
 
-    if (fixed_grid is True) and not linearly_constrained_space:
+    line_points = pdens if fixed_grid is True else int(fixed_grid)
+    if line_points > 0 and not linearly_constrained_space:
         # Sample along the edges of the endmembers
         # These constitution space edges are often the equilibrium points!
         em_pairs = list(itertools.combinations(points, 2))[:MAX_ENDMEMBER_PAIRS]
         if len(em_pairs) > 0:
-            lingrid = np.linspace(0, 1, int(min(pdens, MAX_EXTRA_POINTS/len(em_pairs))))
+            lingrid = np.linspace(0, 1, int(min(line_points, MAX_EXTRA_POINTS/len(em_pairs))))
             extra_points = [first_em * lingrid[np.newaxis].T +
                             second_em * lingrid[::-1][np.newaxis].T
                             for first_em, second_em in em_pairs]
@@ -380,9 +381,9 @@ def calculate(dbf, comps, phases, mode=None, output='GM', fake_points=False, bro
     sampler : callable, a dict of phase names to callable, or a seq of both, optional
         Function to sample phase constitution space.
         Must have same signature as 'pycalphad.core.utils.point_sample'
-    grid_points : bool, a dict of phase names to bool, or a seq of both, optional (Default: True)
-        Whether to add evenly spaced points between end-members.
-        The density of points is determined by 'pdens'
+    grid_points : bool or int, a dict of phase names to bool or int, or a seq of both, optional (Default: True)
+        Whether to add evenly spaced points between end-members, or the number of points between two end-members.
+        With True, the number of points between two end-members is 'pdens'
     parameters : dict, optional
         Maps SymEngine Symbol to numbers, for overriding the values of parameters in the Database.
     phase_records : Optional[Mapping[str, PhaseRecord]]

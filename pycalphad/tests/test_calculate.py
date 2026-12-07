@@ -26,6 +26,16 @@ def test_surface(load_database):
                 T=1273., mode='numpy')
 
 
+@select_database("alzn_mey.tdb")
+def test_grid_points_is_the_number_of_points_between_two_endmembers(load_database):
+    "grid_points=n puts n points between two endmembers, as grid_points=True puts pdens of them."
+    dbf = load_database()
+    # Two endmembers, pdens points of the sample of one degree of freedom, then the line between the endmembers
+    sizes = [calculate(dbf, ['AL', 'ZN'], 'LIQUID', T=300, P=101325, pdens=3, grid_points=grid_points).GM.shape[-1]
+             for grid_points in (False, True, 7)]
+    assert sizes == [2 + 3, 2 + 3 + 3, 2 + 3 + 7]
+
+
 @select_database("alcrni.tdb")
 def test_unknown_model_attribute(load_database):
     "Sampling an unknown model attribute raises exception."
