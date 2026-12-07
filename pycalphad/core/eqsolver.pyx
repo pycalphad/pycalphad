@@ -371,7 +371,7 @@ def _solve_eq_at_conditions(properties, phase_records, grid, conds_keys, state_v
     properties : Dataset
         Modified with equilibrium values.
     """
-    cdef double indep_sum, phase_amt, system_amount
+    cdef double phase_amt, system_amount
     cdef int phase_idx
     cdef bint converged
     cdef PhaseRecord phase_record
@@ -404,21 +404,6 @@ def _solve_eq_at_conditions(properties, phase_records, grid, conds_keys, state_v
         curr_idx = local_idx + sv_idx
         state_variable_values = [cur_conds[state_variables[str_state_variables.index(key)]] for key in str_state_variables]
         state_variable_values = np.array(state_variable_values)
-        # sum of independently specified components
-        indep_sum = np.sum([float(val) for i, val in cur_conds.items() if str(i).startswith('X_')])
-        if indep_sum > 1 + MIN_COMPOSITION:
-            # Sum of independent component mole fractions greater than one
-            # Skip this condition set
-            # We silently allow this to make 2-D composition mapping easier
-            prop_MU_values[it.multi_index] = np.nan
-            prop_NP_values[it.multi_index + np.index_exp[:]] = np.nan
-            prop_Phase_values[it.multi_index + np.index_exp[:]] = ''
-            prop_X_values[it.multi_index + np.index_exp[:]] = np.nan
-            prop_Y_values[it.multi_index] = np.nan
-            prop_GM_values[it.multi_index] = np.nan
-            it.iternext()
-            continue
-
         chemical_potentials = prop_MU_values[it.multi_index]
         composition_sets = []
         for phase_idx, phase_name in enumerate(prop_Phase_values[it.multi_index]):

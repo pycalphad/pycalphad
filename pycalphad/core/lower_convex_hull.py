@@ -2,7 +2,7 @@
 The lower_convex_hull module handles geometric calculations associated with
 equilibrium calculation.
 """
-from pycalphad.core.conditions import condition_rows
+from pycalphad.core.conditions import condition_rows, fixed_composition_is_negative
 from pycalphad.core.errors import ConditionError
 from pycalphad.core.constants import ABSENT_POTENTIAL, COMPOSITION_RESOLUTION
 from .hyperplane import hyperplane
@@ -124,6 +124,14 @@ def lower_convex_hull(global_grid, state_variables, conds_keys, phase_record_fac
                        for coord_idx, str_cond_key in enumerate(sorted(result_array.coords.keys())) if str_cond_key in str_conds_keys}
         rows = condition_rows(point_conds, phase_record_factory, idx_result_array_MU_values)
         idx_fixed_lincomb_molefrac_coefs, idx_fixed_lincomb_molefrac_rhs = rows.of_mole_fractions()
+        if fixed_composition_is_negative(idx_fixed_lincomb_molefrac_coefs, idx_fixed_lincomb_molefrac_rhs):
+            # No result, and no error, so that a grid of compositions can go past the edge of the composition space
+            for values in (result_array_GM_values, result_array_MU_values, result_array_NP_values,
+                           result_array_X_values, result_array_Y_values):
+                values[it.multi_index] = np.nan
+            result_array_Phase_values[it.multi_index] = ''
+            it.iternext()
+            continue
         idx_fixed_chempot_indices = rows.fixed_chempot_indices.astype(np.uintp)
         idx_energies = candidate_energies(idx_global_grid_X_values, idx_global_grid_GM_values, idx_result_array_MU_values, idx_fixed_chempot_indices)
 

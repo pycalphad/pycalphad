@@ -75,6 +75,21 @@ class ConditionRows(NamedTuple):
         return coefficients, np.concatenate([self.fraction_rhs, [1.0], np.zeros(len(ratios))])
 
 
+def fixed_composition_is_negative(coefficients: np.ndarray, rhs: np.ndarray) -> bool:
+    """
+    Whether the rows on the mole fractions of the elements (ConditionRows.of_mole_fractions) fix all mole fractions, and
+    the mole fraction of an element is negative. No composition meets the rows then, for example X(A) + X(B) > 1 in
+    A-B-C. In the basis AO2, B2O3, O2, the composition X(AO2) = 0.6, X(B2O3) = 0.5 exists, because the fraction
+    X(O2) = -0.1 leaves positive fractions of the elements.
+    """
+    if coefficients.shape[0] != coefficients.shape[1]:
+        return False
+    try:
+        return bool(np.any(np.linalg.solve(coefficients, rhs) < -COMPOSITION_RESOLUTION))
+    except np.linalg.LinAlgError:
+        return False
+
+
 def condition_rows(conds, phase_records, chemical_potentials):
     """
     The conditions at one point, a dict of property to value, as ConditionRows. The function writes the prescribed
@@ -137,7 +152,12 @@ def condition_rows(conds, phase_records, chemical_potentials):
             # can then use the balance of the dependent element in place of the balance of the element with the
             # largest fraction.
             plain = np.all(denominator == 1) and sorted(numerator)[-2:] == [0, 1]
-            fractions.append((numerator, value) if plain else (numerator - value * denominator, 0.0))
+            row = numerator if plain else numerator - value * denominator
+            # No composition of the elements meets a fraction whose row has coefficients of one sign, for example a
+            # negative fraction of an element. A fraction of a component can be negative.
+            if isinstance(key, v.MolesRatio) and ((not 0 <= value <= 1) if plain else (min(row) > 0 or max(row) < 0)):
+                raise ConditionError(f'No composition of the elements has {key} = {value}')
+            fractions.append((row, value if plain else 0.0))
             names.append(str(key))
 
     def rows(pairs):
@@ -174,10 +194,11 @@ class Conditions:
         for kind in (v.MoleFraction, v.MassFraction):
             fractions = [(key, float(np.asarray(value).flat[0])) for key, value in conds.items()
                          if isinstance(key, kind) and key.phase_name is None]
-            present = [(key, value) for key, value in fractions if value > 0]
-            removed = [key for key, value in fractions if not value > 0]
+            present = [(key, value) for key, value in fractions if value != 0]
+            removed = [key for key, value in fractions if value == 0]
             absent.extend(str(key.species) for key in removed)
-            if len(fractions) == len(components) - 1 and 1 - sum(value for _, value in present) < COMPOSITION_RESOLUTION:
+            total = sum(value for _, value in present)
+            if len(fractions) == len(components) - 1 and abs(1 - total) < COMPOSITION_RESOLUTION:
                 absent.extend(set(map(str, components)) - {str(key.species) for key, _ in fractions})
                 removed.append(max(present, key=lambda fraction: fraction[1])[0])
             if len(removed) > 0:
@@ -236,11 +257,15 @@ class Conditions:
         Fractions clipped to their limits. For the mole and mass fractions of the system, zero and one are exact,
         because a component with no amount is absent (without_absent_components). A fraction up to
         COMPOSITION_RESOLUTION, which is what the lower limit of the site fractions leaves of an absent component in a
-        result, is zero too.
+        result, is zero too. A fraction of the system below zero or above one is not clipped, because a fraction of a
+        component of several elements can be negative (an oxygen deficit is a negative X(O2) of the components AO2,
+        B2O3, O2). condition_rows raises for a fraction that no composition of the elements has.
         """
         minimum = MIN_SITE_FRACTION if isinstance(prop, v.SiteFraction) else self.minimum_composition
-        exact = COMPOSITION_RESOLUTION if not isinstance(prop, v.SiteFraction) and prop.phase_name is None else -np.inf
-        within = [0.0 if fraction < exact else 1.0 if 1 - fraction < exact else min(max(fraction, minimum), 1 - minimum)
+        of_system = not isinstance(prop, v.SiteFraction) and prop.phase_name is None
+        exact = COMPOSITION_RESOLUTION if of_system else -np.inf
+        within = [0.0 if abs(fraction) < exact else 1.0 if abs(1 - fraction) < exact
+                  else fraction if of_system and not 0 < fraction < 1 else min(max(fraction, minimum), 1 - minimum)
                   for fraction in fractions]
         # "Zero" composition is a common pattern. Do not warn for that case.
         if any(0 < fraction < minimum <= clipped for fraction, clipped in zip(fractions, within)):

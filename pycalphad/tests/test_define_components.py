@@ -533,3 +533,21 @@ def test_phase_local_fraction_of_a_component(load_database):
     # The moles of the components for the moles of the elements A, B, O of each point
     moles = x @ np.linalg.inv(np.array([[1, 0, 2], [0, 2, 3], [0, 0, 2]], dtype=float))
     np.testing.assert_allclose(moles[:, 1] / moles.sum(axis=1), 0.4)
+
+
+@select_database("ao2_b2o3_fictitious.tdb")
+def test_negative_fraction_of_a_component(load_database):
+    "X(O2) = -0.01 of the components AO2, B2O3, O2 is an oxygen deficit, with the gas of A. A negative X(A) raises."
+    dbf = load_database()
+    (AO2, B2O3, O2), phases = _oxide_join(dbf)
+    base = {v.N: 1, v.P: 1e5, v.T: 1300}
+    wks = Workspace(dbf, [AO2, B2O3, O2, 'VA'], phases, {**base, v.X(B2O3): 0.5, v.X(O2): -0.01})
+    # X(AO2) + X(B2O3) > 1 is the same composition
+    dependent = Workspace(dbf, [AO2, B2O3, O2, 'VA'], phases, {**base, v.X(B2O3): 0.5, v.X(AO2): 0.51})
+    # The same moles of the elements: A 0.51, B 1.0, O 2 * 0.51 + 3 * 0.5 - 2 * 0.01 = 2.5
+    elements = Workspace(dbf, ['A', 'B', 'O', 'VA'], phases, {**base, v.X('A'): 0.51 / 4.01, v.X('B'): 1.0 / 4.01})
+    assert 'GAS' in wks.eq.Phase
+    np.testing.assert_allclose(wks.get('GM'), elements.get('GM'), atol=1e-6)
+    np.testing.assert_allclose(dependent.get('GM'), elements.get('GM'), atol=1e-6)
+    with pytest.raises(ConditionError):
+        Workspace(dbf, ['A', 'B', 'O', 'VA'], phases, {**base, v.X('A'): -0.01, v.X('B'): 0.5}).get('GM')
