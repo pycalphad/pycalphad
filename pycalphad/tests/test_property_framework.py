@@ -50,6 +50,14 @@ def test_as_property_creation():
     assert as_property('X(ZN)') == v.X('ZN')
     assert as_property('X(FCC_A1#1,ZN)') == v.X('FCC_A1#1', 'ZN')
 
+def test_as_property_creation_of_amounts():
+    "N and B are of the system, and of a component with arguments (gh-696)."
+    assert as_property('N') is v.N and as_property('Moles') is v.N
+    assert as_property('B') is v.B and as_property('Mass') is v.B
+    assert as_property('N(AL)') == v.Moles('AL') and as_property('N(LIQUID,AL)') == v.Moles('LIQUID', 'AL')
+    assert as_property('B(AL)') == v.Mass('AL') and as_property('Mass(LIQUID,AL)') == v.Mass('LIQUID', 'AL')
+    assert as_property('B(AL).X(ZN)') == JanssonDerivative(v.Mass('AL'), v.X('ZN'))
+
 def test_as_property_jansson_derivative_creation():
     assert as_property('HM.T') == JanssonDerivative(ModelComputedProperty('HM'), v.T)
     assert as_property('HM.T') == JanssonDerivative('HM', 'T')

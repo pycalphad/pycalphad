@@ -257,6 +257,9 @@ def as_property(inp: Union[str, Basic, ComputableProperty]) -> ComputablePropert
     prop = getattr(v, specified_prop, None)
     if prop is None:
         prop = ModelComputedProperty
+    if isinstance(prop, v.Moles) and begin_parens != end_parens:
+        # N and B are the moles and the mass of the system. With arguments, they are those of a component.
+        prop = v.Mass if isinstance(prop, v.Mass) else v.Moles
     if begin_parens != end_parens:
         specified_args = tuple(x.strip() for x in inp[begin_parens+1:end_parens].split(','))
         if not isinstance(prop, type):
@@ -266,9 +269,12 @@ def as_property(inp: Union[str, Basic, ComputableProperty]) -> ComputablePropert
                 prop_instance = prop(*(specified_args))
             else:
                 prop_instance = prop(*((specified_prop,)+specified_args))
+    elif isinstance(prop, type) and issubclass(prop, v.Moles):
+        # Moles and Mass without arguments are those of the system (v.N, v.B)
+        prop_instance = prop()
+    elif isinstance(prop, type):
+        prop_instance = prop(specified_prop)
     else:
-        if isinstance(prop, type):
-            prop = prop(specified_prop)
         prop_instance = prop
     return prop_instance
 
