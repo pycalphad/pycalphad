@@ -94,6 +94,22 @@ def fixed_composition_is_negative(coefficients: np.ndarray, rhs: np.ndarray) -> 
         return False
 
 
+def _fraction_row(key, value: float, numerator: np.ndarray, denominator: np.ndarray) -> tuple[np.ndarray, float, str]:
+    """
+    The row of the condition `key` = value on a fraction, its right-hand side and its name. The row over the mole
+    fractions x of the elements is (numerator - value * denominator) . x = 0. The row of the mole fraction of one
+    element among all atoms is numerator . x = value. SystemSpecification can then use the balance of the dependent
+    element in place of the balance of the element with the largest fraction. No composition of the elements meets a
+    fraction whose row has coefficients of one sign, for example a negative fraction of an element, so the function
+    raises a ConditionError for it. A fraction of a component can be negative.
+    """
+    plain = np.all(denominator == 1) and sorted(numerator)[-2:] == [0, 1]
+    row = numerator if plain else numerator - value * denominator
+    if isinstance(key, v.MolesRatio) and ((not 0 <= value <= 1) if plain else (min(row) > 0 or max(row) < 0)):
+        raise ConditionError(f'No composition of the elements has {key} = {value}')
+    return row, value if plain else 0.0, str(key)
+
+
 def condition_rows(conds: Mapping, phase_records: "PhaseRecordFactory | PhaseRecord",
                    chemical_potentials: np.ndarray) -> ConditionRows:
     """
@@ -152,16 +168,7 @@ def condition_rows(conds: Mapping, phase_records: "PhaseRecordFactory | PhaseRec
         if denominator is None:
             amounts.append((numerator, value, str(key)))
         else:
-            # The row of the mole fraction of one element among all atoms is numerator . x = value. SystemSpecification
-            # can then use the balance of the dependent element in place of the balance of the element with the
-            # largest fraction.
-            plain = np.all(denominator == 1) and sorted(numerator)[-2:] == [0, 1]
-            row = numerator if plain else numerator - value * denominator
-            # No composition of the elements meets a fraction whose row has coefficients of one sign, for example a
-            # negative fraction of an element. A fraction of a component can be negative.
-            if isinstance(key, v.MolesRatio) and ((not 0 <= value <= 1) if plain else (min(row) > 0 or max(row) < 0)):
-                raise ConditionError(f'No composition of the elements has {key} = {value}')
-            fractions.append((row, value if plain else 0.0, str(key)))
+            fractions.append(_fraction_row(key, value, numerator, denominator))
 
     def rows(triples):
         return (np.array([coefficients for coefficients, _, _ in triples], dtype=np.float64).reshape(-1, len(elements)),
