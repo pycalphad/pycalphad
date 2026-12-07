@@ -530,8 +530,12 @@ cdef class SystemSpecification:
             total += prescribed_mole_fraction_rhs[row]
             if prescribed_mole_fraction_rhs[row] > prescribed_mole_fraction_rhs[largest_row]:
                 largest_row = row
+        # The components with a prescribed chemical potential must be absent. A present component with a prescribed
+        # chemical potential has a free mole fraction, so the dependent component does not have 1 - total.
+        for i in range(fixed_chemical_potential_indices.shape[0]):
+            mole_fractions = mole_fractions and initial_chemical_potentials[fixed_chemical_potential_indices[i]] == ABSENT_POTENTIAL
         if 0 < num_rows == free_chemical_potential_indices.shape[0] - 1 and num_dependent == 1 and mole_fractions \
-                and 1 - total < prescribed_mole_fraction_rhs[largest_row]:
+                and self.fixed_chempot_rhs.shape[0] == 0 and 1 - total < prescribed_mole_fraction_rhs[largest_row]:
             self.balance_coefficients[largest_row, :] = 0
             self.balance_coefficients[largest_row, dependent] = 1
             self.balance_rhs[largest_row] = 1 - total

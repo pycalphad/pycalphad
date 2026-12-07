@@ -1790,3 +1790,14 @@ def test_eq_fraction_that_the_formula_fixes_says_nothing_about_the_potentials(lo
     # The conditions do not determine the chemical potentials along (1, 1, -3), so that part of the chemical potentials
     # is zero
     assert_allclose(potentials @ [1, 1, -3], 0, atol=1e-3)
+
+
+@pytest.mark.solver
+@select_database("crtiv_ghosh.tdb")
+def test_eq_prescribed_potential_with_the_largest_fraction(load_database):
+    "MU(CR) and X(TI) = 0.6 at 1300 K are the BCC_A2 at X(CR) = 0.2 that has that MU(CR), not NaN."
+    dbf = load_database()
+    conds = {v.N: 1, v.P: 101325, v.T: 1300, v.X("TI"): 0.6, v.MU("CR"): -67574.78996604}
+    eq = equilibrium(dbf, ["CR", "TI", "V", "VA"], list(dbf.phases.keys()), conds)
+    assert_allclose(eq.GM.values.squeeze(), -71596.25386946, atol=1e-6)
+    assert_allclose(eq.X.values.squeeze()[0, 0], 0.2, atol=1e-8)
