@@ -337,7 +337,7 @@ def test_filter_ordered_disordered_phases_with_unmatched_constituents():
     """
 
     # different interstitial sublattice
-    # the interstitial sublattice of the ordered phase is extended to include E
+    # this will throw a value error during model construction
     TDB_I_D_SUPERSET = """
     ELEMENT A   PHASE             0.0                0.00            0.00      !
     ELEMENT B   PHASE             0.0                0.00            0.00      !
@@ -509,10 +509,12 @@ def test_filter_ordered_disordered_phases_with_unmatched_constituents():
         model = Model(dbf_i_different, comps, phases[0])
 
     # interstitials of d is superset of o
-    for candidates, expected in ((['BCC_A2'], 'BCC_A2'), (['BCC_B2'], 'BCC_B2'), (['BCC_A2', 'BCC_B2'], 'BCC_B2')):
-        phases = filter_phases(dbf_i_d_superset, unpack_species(dbf_i_d_superset, comps), candidates)
-        assert phases == [expected]
-        assert len(abcde_va_set.symmetric_difference(Model(dbf_i_d_superset, comps, phases[0]).components)) == 0
+    phases = filter_phases(dbf_i_d_superset, unpack_species(dbf_i_d_superset, comps), ['BCC_A2'])
+    assert len(phases) == 1 and phases[0] == 'BCC_A2'
+    assert len(abcde_va_set.symmetric_difference(Model(dbf_i_d_superset, comps, phases[0]).components)) == 0
+    with pytest.raises(ValueError):
+        phases = filter_phases(dbf_i_d_superset, unpack_species(dbf_i_d_superset, comps), ['BCC_B2'])
+        model = Model(dbf_i_d_superset, comps, phases[0])
 
     # interstitials of o is superset of d
     phases = filter_phases(dbf_i_o_superset, unpack_species(dbf_i_o_superset, comps), ['BCC_A2'])

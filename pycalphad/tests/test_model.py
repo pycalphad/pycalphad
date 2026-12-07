@@ -1,7 +1,7 @@
 """
 The test_model module contains unit tests for the Model object.
 """
-from pycalphad import Database, Model, calculate, variables as v, equilibrium
+from pycalphad import Database, Model, variables as v, equilibrium
 from pycalphad.tests.fixtures import select_database, load_database
 from pycalphad.core.errors import DofError
 from symengine import Piecewise, Symbol
@@ -134,18 +134,6 @@ def test_constituents_not_in_model(load_database):
     assert v.SiteFraction('ALPHA', 0, 'B') not in modA.ast.free_symbols
     assert v.SiteFraction('BETA', 1, 'D') not in modB.ast.free_symbols
     assert v.SiteFraction('BETA', 2, 'C') not in modB.ast.free_symbols
-
-
-@select_database("COST507.tdb")
-def test_ordered_phase_gets_interstitials_of_its_disordered_phase(load_database):
-    "An ordered phase is extended by the interstitials only its disordered phase has."
-    dbf = load_database()
-    comps = ['AL', 'C', 'FE', 'VA']
-    # BCC_A2 is (...)(B,C,N,VA), BCC_B2 is (...)(...)(VA)
-    assert [sorted(map(str, subl)) for subl in Model(dbf, comps, 'BCC_B2').constituents] == [['AL', 'FE'], ['AL', 'FE'], ['C', 'VA']]
-    ordered = calculate(dbf, comps, 'BCC_B2', T=1000, P=101325, points=[[0.3, 0.7, 0.3, 0.7, 0.05, 0.95]])
-    disordered = calculate(dbf, comps, 'BCC_A2', T=1000, P=101325, points=[[0.3, 0.7, 0.05, 0.95]])
-    assert np.isclose(ordered.GM.values.squeeze(), disordered.GM.values.squeeze(), rtol=1e-12)
 
 
 def test_order_disorder_interstital_sublattice_validation():

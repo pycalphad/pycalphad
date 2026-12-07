@@ -92,20 +92,26 @@ def _extend_ordered_if_subset_of_disorder(dbe: Database, active_species: list[st
         disordered_sub_sites = disordered_phase.sublattices[0]
         disordered_int_sites = 0
 
-        # the interstitial sublattice of the ordered model has some or all of the interstitials of the disordered model
-        active_constituents = [cons.intersection(active_species) for cons in phase.constituents]
-        is_interstitial = [interstitial_comps is not None and cons <= interstitial_comps and bool(cons) == bool(interstitial_comps)
-                           for cons in active_constituents]
+        # we'll require that the interstitial sublattice is the same for both order and disordered models
         if interstitial_comps is not None:
             disordered_int_sites = disordered_phase.sublattices[1]
-            if sum(is_interstitial) != 1:
+            num_equal = 0
+            for sub in phase.constituents:
+                if len(sub.intersection(active_species).symmetric_difference(interstitial_comps)) == 0:
+                    num_equal += 1
+            if num_equal != 1:
                 raise ValueError(f"Order ({phase.name}) and disorder ({disordered_phase_name}) model must have no interstitial sublattice or a single matching one")
 
-        # extend the constituents of every sublattice to the filtered components of its sublattice in the disordered model
-        phase.constituents = [cons.union(interstitial_comps if interstitial else disordered_phase_comps)
-                              for cons, interstitial in zip(phase.constituents, is_interstitial)]
-        ordered_int_sites = sum(sites for sites, interstitial in zip(phase.sublattices, is_interstitial) if interstitial)
-        ordered_sub_sites = sum(sites for sites, interstitial in zip(phase.sublattices, is_interstitial) if not interstitial)
+        # for all other sublattices, extend constituents to filtered components in disordered model
+        phase.constituents = [cons.union(disordered_phase_comps) if (interstitial_comps is None or len(cons.intersection(active_species).symmetric_difference(interstitial_comps)) != 0) else cons
+                              for cons in phase.constituents]
+        ordered_sub_sites = 0
+        ordered_int_sites = 0
+        for i in range(len(phase.constituents)):
+            if interstitial_comps is None or len(phase.constituents[i].intersection(active_species).symmetric_difference(interstitial_comps)) != 0:
+                ordered_sub_sites += phase.sublattices[i]
+            else:
+                ordered_int_sites += phase.sublattices[i]
 
         # check that ratio between substitutional and interstitial sublattices are the same
         ordered_ratio = ordered_int_sites/ordered_sub_sites
