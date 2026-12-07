@@ -51,8 +51,15 @@ cdef public class PhaseRecord(object)[type PhaseRecordType, object PhaseRecordOb
     cdef public double[::1] molar_masses
     cdef public double[::1] parameters
     cdef public int phase_dof
-    cdef public int[:, ::1] element_in_constituent
-    cdef public int[:, ::1] vacancy_in_sublattice
+    # Tables of 0 and 1 that the inner loops of the solver read for each constituent, without Python objects.
+    # CompsetState.evaluate uses them to find the constituents of an absent component, and is_vacant_lattice uses them
+    # to find the vacancies.
+    # constituent_holds_element[k, e] is 1 if constituent k holds nonvacant element e, also through a species that is
+    # made of species. The shape is (constituents, nonvacant elements).
+    cdef readonly int[:, ::1] constituent_holds_element
+    # constituent_is_vacancy[k, s] is 1 if constituent k is the vacancy of sublattice s. The shape is (constituents,
+    # sublattices).
+    cdef readonly int[:, ::1] constituent_is_vacancy
     cdef public int num_statevars
     cdef public unicode phase_name 
     cpdef void prop(self, double[::1] out, double[::1] dof, string property_name) except * nogil

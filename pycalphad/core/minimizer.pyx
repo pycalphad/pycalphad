@@ -808,7 +808,7 @@ cdef class CompsetState:
         # they have no say in the steps of the others
         for i in range(num_phase_dof):
             for comp_idx in range(num_components):
-                if chemical_potentials[comp_idx] == ABSENT_POTENTIAL_VALUE and compset.phase_record.element_in_constituent[comp_idx, i]:
+                if chemical_potentials[comp_idx] == ABSENT_POTENTIAL_VALUE and compset.phase_record.constituent_holds_element[i, comp_idx]:
                     self.phase_matrix[i, :] = 0
                     self.phase_matrix[:, i] = 0
                     self.phase_matrix[i, i] = 1
@@ -841,7 +841,7 @@ cdef class CompsetState:
         for comp_idx in range(num_components):
             if chemical_potentials[comp_idx] == ABSENT_POTENTIAL_VALUE:
                 for i in range(num_phase_dof):
-                    if compset.phase_record.element_in_constituent[comp_idx, i]:
+                    if compset.phase_record.constituent_holds_element[i, comp_idx]:
                         self.c_G[i] = x[num_statevars + i] * log(MIN_SITE_FRACTION_LIMIT / x[num_statevars + i])
                         self.c_statevars[i, :] = 0
                         self.c_component[:, i] = 0
@@ -1539,10 +1539,10 @@ cdef bint is_vacant_lattice(PhaseRecord phase_record, double[::1] site_fractions
     """
     cdef int sublattice_idx, k
     cdef double vacancies
-    for sublattice_idx in range(phase_record.vacancy_in_sublattice.shape[0]):
+    for sublattice_idx in range(phase_record.constituent_is_vacancy.shape[1]):
         vacancies = 0
         for k in range(phase_record.phase_dof):
-            vacancies += phase_record.vacancy_in_sublattice[sublattice_idx, k] * site_fractions[k]
+            vacancies += phase_record.constituent_is_vacancy[k, sublattice_idx] * site_fractions[k]
         if vacancies <= 0.5:
             return False
     return True

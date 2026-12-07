@@ -123,12 +123,18 @@ cdef double* alloc_dof_with_parameters_vectorized(double[:, ::1] dof, double[::1
     return dof_concat
 
 
-def _elements(species, components):
-    "The elements of a species. A constituent can be a species itself (name: Species), like the ions of a quadruplet."
+def _elements(species: v.Species, species_by_name: dict[str, v.Species]) -> set[str]:
+    """
+    The names of the elements of a species. A constituent of a species can be a species too (the ions of an MQMQA
+    quadruplet). Then its elements are found in species_by_name.
+    """
     elements = set()
     for name in species.constituents:
-        constituent = components.get(name)
-        elements |= {name} if constituent is None or name in constituent.constituents else _elements(constituent, components)
+        constituent = species_by_name.get(name)
+        if constituent is None or name in constituent.constituents:
+            elements.add(name)
+        else:
+            elements |= _elements(constituent, species_by_name)
     return elements
 
 
@@ -153,12 +159,14 @@ cdef public class PhaseRecord(object)[type PhaseRecordType, object PhaseRecordOb
         self.parameters = phase_record_factory.param_values
         
         self.phase_dof = len(phase_record_factory.models[phase_name].site_fractions)
-        species = {str(sp): sp for sp in self.components}
-        self.element_in_constituent = np.array([[element in _elements(variable.species, species) for variable in self.variables]
-                                                for element in self.nonvacant_elements], dtype=np.int32).reshape(-1, self.phase_dof)
+        species_by_name = {str(sp): sp for sp in self.components}
         sublattices = sorted({variable.sublattice_index for variable in self.variables})
-        self.vacancy_in_sublattice = np.array([[variable.sublattice_index == sublattice and variable.species.number_of_atoms == 0
-                                                for variable in self.variables] for sublattice in sublattices], dtype=np.int32).reshape(-1, self.phase_dof)
+        self.constituent_holds_element = np.array(
+            [[element in _elements(variable.species, species_by_name) for element in self.nonvacant_elements]
+             for variable in self.variables], dtype=np.int32).reshape(self.phase_dof, len(self.nonvacant_elements))
+        self.constituent_is_vacancy = np.array(
+            [[variable.sublattice_index == sublattice and variable.species.number_of_atoms == 0 for sublattice in sublattices]
+             for variable in self.variables], dtype=np.int32).reshape(self.phase_dof, len(sublattices))
 
         self.function_factory = FastFunctionFactory(phase_record_factory, phase_name)
 
