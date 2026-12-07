@@ -4,7 +4,7 @@ equilibrium calculation.
 """
 from pycalphad.core.conditions import condition_rows
 from pycalphad.core.errors import ConditionError
-from pycalphad.core.constants import ABSENT_POTENTIAL, MIN_SITE_FRACTION
+from pycalphad.core.constants import ABSENT_POTENTIAL, COMPOSITION_RESOLUTION
 from .hyperplane import hyperplane
 import numpy as np
 
@@ -18,7 +18,7 @@ def candidate_energies(compositions, energies, chemical_potentials, fixed_chempo
     absent = [idx for idx in fixed_chempot_indices if chemical_potentials[idx] == ABSENT_POTENTIAL]
     if len(absent) == 0:
         return energies
-    holds_absent = compositions[:, absent].sum(axis=1) > 100 * MIN_SITE_FRACTION
+    holds_absent = compositions[:, absent].sum(axis=1) > COMPOSITION_RESOLUTION
     holds_absent[:compositions.shape[1]] = False
     return np.where(holds_absent, np.inf, energies)
 

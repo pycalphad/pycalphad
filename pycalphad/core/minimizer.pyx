@@ -3,19 +3,24 @@ import numpy as np
 cimport numpy as np
 from pycalphad.core.composition_set cimport CompositionSet
 from pycalphad.core.phase_rec cimport PhaseRecord
-from pycalphad.core.constants import ABSENT_POTENTIAL, MIN_DRIVING_FORCE, MIN_SITE_FRACTION
+import pycalphad.core.constants as constants
 from scipy.linalg import block_diag
 cimport scipy.linalg.cython_lapack as cython_lapack
 from libc.stdlib cimport malloc, free
 from libc.math cimport isnan, sqrt, fabs, fmax, fmin, exp, log, frexp, ldexp, INFINITY
 from libc.float cimport DBL_EPSILON
 
-cdef double MIN_SITE_FRACTION_LIMIT = MIN_SITE_FRACTION
-# A site fraction counts as at its lower limit while it has less left to give than the limit itself, which is the
-# resolution of the constraints: the response of a held constituent to the chemical potentials moves it within that
-cdef double AT_LOWER_LIMIT = 2 * MIN_SITE_FRACTION
-cdef double ABSENT_POTENTIAL_VALUE = ABSENT_POTENTIAL
-cdef double POTENTIAL_SCALE = 8192  # J/mol
+# The constants as C doubles, for the loops that use them
+cdef double MIN_SITE_FRACTION = constants.MIN_SITE_FRACTION
+cdef double ABSENT_POTENTIAL = constants.ABSENT_POTENTIAL
+cdef double MIN_DRIVING_FORCE = constants.MIN_DRIVING_FORCE
+cdef double COMPOSITION_RESOLUTION = constants.COMPOSITION_RESOLUTION
+cdef double COMP_DIFFERENCE_TOL = constants.COMP_DIFFERENCE_TOL
+# The unit (J/mol) of the changes of the chemical potentials in the solve of the equilibrium system. It is near RT at
+# 1000 K, the size of a change of a chemical potential in one Newton step, so the unknowns of the solve are near one
+# like the changes of the amounts. In J/mol the rank cutoff of the solve would drop the response of a phase with a
+# small amount. The scale is a power of two, so it adds no rounding error.
+cdef double POTENTIAL_SCALE = 8192
 # Site fractions have converged when no Newton step is larger than this, relative to the site fraction
 cdef double SITE_FRACTION_RTOL = 1e-8
 # A stable composition set is on the hyperplane of the chemical potentials within this, in J/mol-formula
@@ -25,6 +30,14 @@ cdef double STATEVAR_RTOL = 1e-8
 # A prescribed amount is met within this, of the terms of its condition, so that trace amounts are met as well. Half
 # the digits of the arithmetic: a Newton step from there has them all (take_last_step).
 cdef double MASS_RESIDUAL_RTOL = sqrt(DBL_EPSILON)
+
+cdef inline bint at_lower_limit(double site_fraction) noexcept nogil:
+    """
+    Whether a site fraction is at its lower limit. It is at the limit while it has less left to give than the limit
+    itself. The limit is the resolution of the constraints, and the response of a held constituent to the chemical
+    potentials moves it within that resolution.
+    """
+    return site_fraction <= 2 * MIN_SITE_FRACTION
 
 @cython.boundscheck(False)
 cdef int lstsq(double *A, int M, int N, double* x, double rcond, bint equilibrate=True) noexcept nogil:
@@ -540,7 +553,7 @@ cdef class SystemSpecification:
             cs_idx = state.stable_compset_indices[idx]
             csst = state.cs_states[cs_idx]
             for k in range(csst.mass_jac.shape[1] - self.num_statevars):
-                if state.dof[cs_idx, self.num_statevars + k] <= AT_LOWER_LIMIT:
+                if at_lower_limit(state.dof[cs_idx, self.num_statevars + k]):
                     potential = 0
                     for i in range(self.free_chemical_potential_indices.shape[0]):
                         potential += state.chemical_potentials[self.free_chemical_potential_indices[i]] * \
@@ -808,7 +821,7 @@ cdef class CompsetState:
         # they have no say in the steps of the others
         for i in range(num_phase_dof):
             for comp_idx in range(num_components):
-                if chemical_potentials[comp_idx] == ABSENT_POTENTIAL_VALUE and compset.phase_record.constituent_holds_element[i, comp_idx]:
+                if chemical_potentials[comp_idx] == ABSENT_POTENTIAL and compset.phase_record.constituent_holds_element[i, comp_idx]:
                     self.phase_matrix[i, :] = 0
                     self.phase_matrix[:, i] = 0
                     self.phase_matrix[i, i] = 1
@@ -839,16 +852,16 @@ cdef class CompsetState:
                 self.moles_normalization_grad[i] += self.mass_jac[comp_idx, i]
         # The constituents of an absent component go to the lower limit
         for comp_idx in range(num_components):
-            if chemical_potentials[comp_idx] == ABSENT_POTENTIAL_VALUE:
+            if chemical_potentials[comp_idx] == ABSENT_POTENTIAL:
                 for i in range(num_phase_dof):
                     if compset.phase_record.constituent_holds_element[i, comp_idx]:
-                        self.c_G[i] = x[num_statevars + i] * log(MIN_SITE_FRACTION_LIMIT / x[num_statevars + i])
+                        self.c_G[i] = x[num_statevars + i] * log(MIN_SITE_FRACTION / x[num_statevars + i])
                         self.c_statevars[i, :] = 0
                         self.c_component[:, i] = 0
         # A site fraction at its lower limit stays there if it is held (invert_with_lower_limits) or if its step with the
         # others would lower it: its step is only its response to a change of the chemical potentials.
         for i in range(num_phase_dof):
-            if x[num_statevars + i] <= AT_LOWER_LIMIT:
+            if at_lower_limit(x[num_statevars + i]):
                 step = self.c_G[i]
                 for comp_idx in range(num_components):
                     step += self.c_component[comp_idx, i] * chemical_potentials[comp_idx]
@@ -881,7 +894,7 @@ cdef class CompsetState:
         for k in range(num_dof):
             self.held[k] = False
             self.gradient[k] = self.c_G[k]
-            num_at_limit += y[k] <= AT_LOWER_LIMIT
+            num_at_limit += at_lower_limit(y[k])
         if num_at_limit > 0:
             self.free_phase_matrix[:, :] = self.phase_matrix
         for attempt in range(2 * num_at_limit + 1):
@@ -901,7 +914,7 @@ cdef class CompsetState:
                     self.limit_step[i] -= self.full_e_matrix[i, num_dof + j] * self.constraints[j]
             changed = False
             for k in range(num_dof):
-                if y[k] <= AT_LOWER_LIMIT and not self.held[k] and self.free_phase_matrix[k, k] > 0 and self.limit_step[k] < 0:
+                if at_lower_limit(y[k]) and not self.held[k] and self.free_phase_matrix[k, k] > 0 and self.limit_step[k] < 0:
                     self.held[k] = 1
                     changed = True
             if not changed:
@@ -1055,7 +1068,7 @@ cdef class SystemState:
             if compset.num_phase_local_conditions > 0:
                 compset.phase_record.phase_local_cons_jac(csst.phase_local_jac_tmp, x, compset.phase_local_cons_jac)
             y = np.asarray(x)[num_statevars:]
-            metric = np.where(y > AT_LOWER_LIMIT, np.sqrt(y), 0)[:, np.newaxis]
+            metric = np.array([0.0 if at_lower_limit(value) else sqrt(value) for value in y])[:, np.newaxis]
             moles = np.asarray(csst.mass_jac)[:, num_statevars:]
             constraints = np.concatenate([csst.cons_jac_tmp, csst.phase_local_jac_tmp])[:, num_statevars:]
             of_potentials.append(metric * (moles[free].T @ open_directions))
@@ -1435,8 +1448,7 @@ cpdef double[::1] solve_state(SystemSpecification spec, SystemState state):
         print(f"equilibrium matrix:\n{np.asarray(equilibrium_matrix)}")
         print(f"equilibrium rhs: {np.asarray(equilibrium_soln)}")
 
-    # In J/mol the potentials are four orders of magnitude larger than the amounts, so the rank cutoff of the solve
-    # would drop how a phase with a small amount answers to them. They are solved in units near RT (a power of two).
+    # The changes of the free chemical potentials in units of POTENTIAL_SCALE
     for i in range(spec.free_chemical_potential_indices.shape[0]):
         for row in range(size):
             equilibrium_matrix[row, i] *= POTENTIAL_SCALE
@@ -1652,7 +1664,7 @@ cdef double largest_relative_step(CompsetState csst, double[::1] y) noexcept nog
     cdef double largest = 0
     cdef double step, rounding_error
     for k in range(num_dof):
-        step = fabs(csst.delta_y[k]) / (y[k] + MIN_SITE_FRACTION_LIMIT / SITE_FRACTION_RTOL)
+        step = fabs(csst.delta_y[k]) / (y[k] + MIN_SITE_FRACTION / SITE_FRACTION_RTOL)
         if step > largest:
             rounding_error = 0
             for j in range(num_dof):
@@ -1820,7 +1832,6 @@ cdef bint merge_composition_sets(SystemSpecification spec, SystemState state):
     Composition sets of a phase that reach the same site fractions (a miscibility gap that closed) become one.
     Returns False if one of them is fixed: its condition then asks for a phase that is not there.
     """
-    cdef double SAME_SITE_FRACTIONS = 1e-4
     cdef int i, j, k, idx, idx2
     cdef CompositionSet compset, compset2
     cdef double largest_difference
@@ -1835,7 +1846,7 @@ cdef bint merge_composition_sets(SystemSpecification spec, SystemState state):
             largest_difference = 0
             for k in range(spec.num_statevars, compset.dof.shape[0]):
                 largest_difference = fmax(largest_difference, fabs(state.dof[idx, k] - state.dof[idx2, k]))
-            if largest_difference < SAME_SITE_FRACTIONS:
+            if largest_difference < COMP_DIFFERENCE_TOL:
                 if compset.fixed or compset2.fixed:
                     return False
                 state.phase_amt[idx] += state.phase_amt[idx2]
@@ -1862,7 +1873,7 @@ cdef bint amounts_met(SystemSpecification spec, SystemState state) noexcept:
             largest = fmax(largest, fabs(spec.prescribed_mole_amount_coefficients[row_idx, comp_idx]))
         # Mole fractions that are only what the lower limit of the site fractions leaves are zero (Conditions): an
         # amount is not met by any amount of that
-        met = met and fabs(residual) < MASS_RESIDUAL_RTOL * scale and scale > 100 * MIN_SITE_FRACTION_LIMIT * largest * state.system_amount
+        met = met and fabs(residual) < MASS_RESIDUAL_RTOL * scale and scale > COMPOSITION_RESOLUTION * largest * state.system_amount
     for row_idx in range(spec.prescribed_mole_fraction_rhs.shape[0]):
         residual = -spec.prescribed_mole_fraction_rhs[row_idx]
         scale = 0

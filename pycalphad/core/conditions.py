@@ -1,5 +1,5 @@
 import numpy as np
-from pycalphad.core.constants import ABSENT_POTENTIAL, MIN_SITE_FRACTION
+from pycalphad.core.constants import ABSENT_POTENTIAL, COMPOSITION_RESOLUTION, MIN_SITE_FRACTION
 from pycalphad.core.errors import ConditionError
 from pycalphad.property_framework import as_property, as_quantity
 from pycalphad.property_framework.computed_property import LinearCombination
@@ -171,7 +171,7 @@ class Conditions:
             present = [(key, value) for key, value in fractions if value > 0]
             removed = [key for key, value in fractions if not value > 0]
             absent.extend(str(key.species) for key in removed)
-            if len(fractions) == len(components) - 1 and 1 - sum(value for _, value in present) < MIN_SITE_FRACTION:
+            if len(fractions) == len(components) - 1 and 1 - sum(value for _, value in present) < COMPOSITION_RESOLUTION:
                 absent.extend(set(map(str, components)) - {str(key.species) for key, _ in fractions})
                 removed.append(max(present, key=lambda fraction: fraction[1])[0])
             if len(removed) > 0:
@@ -232,7 +232,7 @@ class Conditions:
         leaves of an absent component in a result is zero as well.
         """
         minimum = MIN_SITE_FRACTION if isinstance(prop, v.SiteFraction) else self.minimum_composition
-        exact = 100 * MIN_SITE_FRACTION if not isinstance(prop, v.SiteFraction) and prop.phase_name is None else -np.inf
+        exact = COMPOSITION_RESOLUTION if not isinstance(prop, v.SiteFraction) and prop.phase_name is None else -np.inf
         within = [0.0 if fraction < exact else 1.0 if 1 - fraction < exact else min(max(fraction, minimum), 1 - minimum)
                   for fraction in fractions]
         # "Zero" composition is a common pattern. Do not warn for that case.

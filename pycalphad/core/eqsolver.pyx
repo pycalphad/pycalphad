@@ -11,13 +11,14 @@ from pycalphad.core.composition_set cimport CompositionSet
 from pycalphad.core.minimizer import CompsetState, refine
 from pycalphad.core.phase_rec cimport PhaseRecord
 from pycalphad.core.conditions import Conditions, condition_rows
-from pycalphad.core.constants import COMP_DIFFERENCE_TOL, MIN_DRIVING_FORCE, MIN_PHASE_AMOUNT
+import pycalphad.core.constants as constants
 from pycalphad.variables import ChemicalPotential, MoleFraction, SystemMolesType
 
+# The constants as C doubles, for the loops that use them
+cdef double COMP_DIFFERENCE_TOL = constants.COMP_DIFFERENCE_TOL
+cdef double MIN_DRIVING_FORCE = constants.MIN_DRIVING_FORCE
+cdef double MIN_PHASE_AMOUNT = constants.MIN_PHASE_AMOUNT
 cdef double MIN_COMPOSITION = Conditions.minimum_composition
-cdef double SAME_SITE_FRACTIONS = COMP_DIFFERENCE_TOL
-cdef double SAME_COMPOSITION = COMP_DIFFERENCE_TOL
-cdef double SAME_DRIVING_FORCE = MIN_DRIVING_FORCE
 
 
 @cython.boundscheck(False)
@@ -38,7 +39,7 @@ cdef int best_distinct_point(double[::1] driving_forces, const double[:, ::1] si
     cdef list ties = []
     for idx in range(start, stop):
         if best >= 0 and not (driving_forces[idx] > driving_forces[best]):
-            if driving_forces[best] - driving_forces[idx] < SAME_DRIVING_FORCE:
+            if driving_forces[best] - driving_forces[idx] < MIN_DRIVING_FORCE:
                 ties.append(idx)
             continue
         distinct = True
@@ -50,7 +51,7 @@ cdef int best_distinct_point(double[::1] driving_forces, const double[:, ::1] si
                 distinct = False
                 break
         if distinct and driving_forces[idx] == driving_forces[idx]:
-            if best >= 0 and driving_forces[idx] - driving_forces[best] < SAME_DRIVING_FORCE:
+            if best >= 0 and driving_forces[idx] - driving_forces[best] < MIN_DRIVING_FORCE:
                 ties.append(best)
             elif len(ties) > 0:
                 ties = []
@@ -58,9 +59,9 @@ cdef int best_distinct_point(double[::1] driving_forces, const double[:, ::1] si
     if best >= 0:
         taken.append(best)
         for idx in ties:
-            distance = abs(driving_forces[best] - driving_forces[idx]) / SAME_DRIVING_FORCE
+            distance = abs(driving_forces[best] - driving_forces[idx]) / MIN_DRIVING_FORCE
             for k in range(compositions.shape[1]):
-                distance = max(distance, abs(compositions[best, k] - compositions[idx, k]) / SAME_COMPOSITION)
+                distance = max(distance, abs(compositions[best, k] - compositions[idx, k]) / COMP_DIFFERENCE_TOL)
             if distance < 1:
                 taken.append(idx)
     return best
@@ -83,7 +84,7 @@ cdef bint same_state(CompositionSet compset, double driving_force, list others, 
             for k in range(compset.X.shape[0]):
                 other_driving_force += chemical_potentials[k] * other.X[k]
                 distance = max(distance, abs(compset.X[k] - other.X[k]))
-            if distance < SAME_COMPOSITION and abs(driving_force - other_driving_force) < SAME_DRIVING_FORCE:
+            if distance < COMP_DIFFERENCE_TOL and abs(driving_force - other_driving_force) < MIN_DRIVING_FORCE:
                 return True
     return False
 
@@ -98,7 +99,7 @@ cdef CompositionSet same_configuration(CompositionSet compset, list others):
         if compset.phase_record is other.phase_record:
             same = True
             for k in range(compset.dof.shape[0]):
-                if abs(compset.dof[k] - other.dof[k]) > SAME_SITE_FRACTIONS:
+                if abs(compset.dof[k] - other.dof[k]) > COMP_DIFFERENCE_TOL:
                     same = False
                     break
             if same:

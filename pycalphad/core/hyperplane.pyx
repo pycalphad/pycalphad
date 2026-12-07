@@ -5,11 +5,9 @@ cimport cython
 from libc.stdlib cimport malloc, free
 cimport scipy.linalg.cython_lapack as cython_lapack
 from libc.math cimport fabs
-from pycalphad.core.constants import MIN_SITE_FRACTION
+import pycalphad.core.constants as constants
 
-# Compositions that differ by less are the same: what the lower limit of the site fractions leaves of a component in
-# a grid point is of this size
-cdef double SAME_COMPOSITION = 100 * MIN_SITE_FRACTION
+cdef double COMPOSITION_RESOLUTION = constants.COMPOSITION_RESOLUTION
 
 
 @cython.boundscheck(False)
@@ -92,7 +90,7 @@ cdef bint same_free_composition(const double[:,::1] compositions, int point, int
         other_total += compositions[other, free_chempot_indices[i]]
     for i in range(num_free):
         if fabs(compositions[point, free_chempot_indices[i]] * other_total
-                - compositions[other, free_chempot_indices[i]] * total) > SAME_COMPOSITION * fabs(total * other_total):
+                - compositions[other, free_chempot_indices[i]] * total) > COMPOSITION_RESOLUTION * fabs(total * other_total):
             return False
     return total != 0 and other_total != 0
 
