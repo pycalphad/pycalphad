@@ -1405,55 +1405,39 @@ def test_node_just_before_the_end_of_a_region(load_database):
 @select_database("ao2_b2o3_fictitious.tdb")
 def test_pseudobinary_of_an_oxide_join(load_database):
     """
-    The AO2-B2O3 join mapped as a binary of its oxides, with no oxygen beyond them or at a prescribed MU(O2): the
-    eutectic of the two solid solutions at 1415.2 K, and no line with the gas (gh-438)
+    The AO2-B2O3 join mapped as a binary of its oxides at a prescribed MU(O2): the eutectic of the two solid solutions
+    at 1415.2 K, and no line with the gas (gh-438). With X(O2) = 0 in place of MU(O2), the tie-lines of the gas leave
+    the plane of the axes, and TielineStrategy raises.
     """
     dbf = load_database()
     AO2, B2O3, O2 = v.Component("AO2", {"A": 1, "O": 2}), v.Component("B2O3", {"B": 2, "O": 3}), v.Component("O2", {"O": 2})
-    for oxygen in ({v.X(O2): 0}, {v.MU(O2): -600000}):
-        conds = {v.P: 1e5, v.N: 1, v.T: (1300, 1500, 10), v.X(B2O3): (0, 1, 0.02), **oxygen}
-        strategy = TielineStrategy(dbf, [AO2, B2O3, O2, "VA"], ["GAS", "LIQUID", "ALPHA", "BETA"], conds)
-        strategy.add_nodes_from_conditions({v.P: 1e5, v.N: 1, v.T: 1350, v.X(B2O3): 0.5, **oxygen}, Direction.POSITIVE)
-        strategy.do_map()
-        invariants = [node for node in strategy.node_queue.nodes if len(node.stable_composition_sets) == 3]
-        assert len(invariants) == 1 and sorted(invariants[0].stable_phases) == ["ALPHA", "BETA", "LIQUID"]
-        np.testing.assert_allclose(invariants[0].get_property(v.T), 1415.2, atol=0.1)
-        np.testing.assert_allclose(invariants[0].get_property(v.X("LIQUID", B2O3)), 0.6736, atol=1e-3)
-        assert {phase for line in strategy.zpf_lines for phase in line.fixed_phases + line.free_phases} == {"ALPHA", "BETA", "LIQUID"}
+    components, phases = [AO2, B2O3, O2, "VA"], ["GAS", "LIQUID", "ALPHA", "BETA"]
+    conds = {v.P: 1e5, v.N: 1, v.T: (1300, 1500, 10), v.X(B2O3): (0, 1, 0.02)}
+    with pytest.raises(ValueError):
+        TielineStrategy(dbf, components, phases, {**conds, v.X(O2): 0})
+    strategy = TielineStrategy(dbf, components, phases, {**conds, v.MU(O2): -600000})
+    strategy.add_nodes_from_conditions({v.P: 1e5, v.N: 1, v.T: 1350, v.X(B2O3): 0.5, v.MU(O2): -600000}, Direction.POSITIVE)
+    strategy.do_map()
+    invariants = [node for node in strategy.node_queue.nodes if len(node.stable_composition_sets) == 3]
+    assert len(invariants) == 1 and sorted(invariants[0].stable_phases) == ["ALPHA", "BETA", "LIQUID"]
+    np.testing.assert_allclose(invariants[0].get_property(v.T), 1415.2, atol=0.1)
+    np.testing.assert_allclose(invariants[0].get_property(v.X("LIQUID", B2O3)), 0.6736, atol=1e-3)
+    assert {phase for line in strategy.zpf_lines for phase in line.fixed_phases + line.free_phases} == {"ALPHA", "BETA", "LIQUID"}
 
 
 @select_database("KLiNdCl.tdb")
 def test_pseudoternary_of_a_salt(load_database):
-    "A section of three chlorides with no chlorine beyond them: the component left to the others is KCl, which no condition is about, not the first by name."
+    "A section of three chlorides at a prescribed MU(CL2): the component left to the others is KCl, which no condition is about, not the first by name."
     dbf = load_database()
     KCL, LICL, NDCL3, CL2 = (v.Component(name, constituents) for name, constituents in (
         ("KCL", {"K": 1, "CL": 1}), ("LICL", {"LI": 1, "CL": 1}), ("NDCL3", {"ND": 1, "CL": 3}), ("CL2", {"CL": 2})))
-    conds = {v.T: 800, v.P: 1e5, v.N: 1, v.X(LICL): (0, 1, 0.1), v.X(NDCL3): (0, 1, 0.1), v.X(CL2): 0}
+    conds = {v.T: 800, v.P: 1e5, v.N: 1, v.X(LICL): (0, 1, 0.1), v.X(NDCL3): (0, 1, 0.1), v.MU(CL2): -400000}
     strategy = TielineStrategy(dbf, [KCL, LICL, NDCL3, CL2, "VA"], ["IONIC_LIQUID", "K2NDCL5", "K3NDCL6"], conds)
     strategy.do_map()
     invariants = [node for node in strategy.node_queue.nodes if len(node.stable_composition_sets) == 3]
     assert len(invariants) > 0 and all(sorted(node.stable_phases) == ["IONIC_LIQUID", "K2NDCL5", "K3NDCL6"] for node in invariants)
     liquid = [v.X("IONIC_LIQUID", component) for component in (LICL, NDCL3)]
     np.testing.assert_allclose([invariants[0].get_property(x) for x in liquid], [0.2964, 0.1628], atol=1e-3)
-
-
-@select_database("KLiNdCl.tdb")
-def test_composition_set_off_the_plane_of_the_tie_lines_is_no_candidate(load_database):
-    "The potential of Cl2 is free on a section with no chlorine beyond the chlorides: the gas can be below a hyperplane there, but could have no amount."
-    dbf = load_database()
-    KCL, LICL, NDCL3, CL2 = (v.Component(name, constituents) for name, constituents in (
-        ("KCL", {"K": 1, "CL": 1}), ("LICL", {"LI": 1, "CL": 1}), ("NDCL3", {"ND": 1, "CL": 3}), ("CL2", {"CL": 2})))
-    state = {v.T: 800, v.P: 1e5, v.N: 1, v.X(CL2): 0}
-    strategy = TielineStrategy(dbf, [KCL, LICL, NDCL3, CL2, "VA"], ["GAS", "IONIC_LIQUID", "K2NDCL5"],
-                               {**state, v.X(LICL): (0, 1, 0.1), v.X(NDCL3): (0, 1, 0.1)})
-    point = point_from_equilibrium(dbf, strategy.components, strategy.phases, {**state, v.X(LICL): 0.2, v.X(NDCL3): 0.33},
-                                   models=strategy.models, phase_record_factory=strategy.phase_records)
-    assert sorted(point.stable_phases) == ["IONIC_LIQUID", "K2NDCL5"]
-    # Another hyperplane of the same equilibrium, with the potential of Cl2 far above that of the gas: the two
-    # differ only by what nothing on the section has (Cl, K, Li, Nd)
-    off_the_section = 3e5 * np.array([1, -1, -1, -3])
-    point = Point(point.global_conditions, point.chemical_potentials + off_the_section, point.fixed_composition_sets, point.free_composition_sets)
-    assert find_global_min_point(point, strategy.system_info) is None
 
 
 @select_database("LaO-23Nak.tdb")
