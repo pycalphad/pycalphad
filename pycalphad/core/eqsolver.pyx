@@ -19,6 +19,7 @@ cdef double COMP_DIFFERENCE_TOL = constants.COMP_DIFFERENCE_TOL
 cdef double MIN_DRIVING_FORCE = constants.MIN_DRIVING_FORCE
 cdef double MIN_PHASE_AMOUNT = constants.MIN_PHASE_AMOUNT
 cdef double MIN_COMPOSITION = Conditions.minimum_composition
+cdef double FICTITIOUS_ENERGY = constants.FICTITIOUS_ENERGY
 
 
 @cython.boundscheck(False)
@@ -209,7 +210,6 @@ def lower_hull(list composition_sets, object conditions, object phase_records, o
     single composition set gets the amount of the system, and the solver takes it to the conditions.
     """
     cdef int num_comps = len(phase_records.nonvacant_elements)
-    cdef double FICTITIOUS_ENERGY = 1e10
     cdef double system_amount = float(conditions.get(SystemMolesType(), 1.0))
     cdef int num_points, idx
     cdef CompositionSet compset

@@ -33,5 +33,7 @@ MAX_EXTRA_POINTS = 90000
 # grid points with the largest driving forces (eqsolver.add_candidates), so the grid need not be dense near a minimum.
 STARTING_GRID_DENSITY = 60
 STARTING_GRID_LINE_POINTS = 10
+# Energy (J/mol) of the fictitious points of a starting grid, one for each pure component, which are above each phase
+FICTITIOUS_ENERGY = 1e10
 # Net charge (per formula unit) below which a constitution is treated as charge neutral
 ALLOWED_NET_CHARGE = 1e-10

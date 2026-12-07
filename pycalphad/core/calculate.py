@@ -19,7 +19,8 @@ from pycalphad.model import Model
 from pycalphad.core.utils import endmember_matrix, extract_parameters, \
     get_pure_elements, filter_phases, instantiate_models, point_sample, \
     unpack_species, unpack_condition, unpack_kwarg
-from pycalphad.core.constants import MIN_SITE_FRACTION, MAX_ENDMEMBER_PAIRS, MAX_EXTRA_POINTS, ALLOWED_NET_CHARGE
+from pycalphad.core.constants import MIN_SITE_FRACTION, MAX_ENDMEMBER_PAIRS, MAX_EXTRA_POINTS, ALLOWED_NET_CHARGE, \
+    FICTITIOUS_ENERGY
 
 
 def _jacobian_from_constraints(constraints, variables):
@@ -425,7 +426,7 @@ def calculate(dbf, comps, phases, mode=None, output='GM', fake_points=False, bro
     nonvacant_elements = get_pure_elements(dbf, comps)
 
     all_phase_data = []
-    largest_energy = 1e10
+    largest_energy = FICTITIOUS_ENERGY
 
     # Consider only the active phases
     list_of_possible_phases = filter_phases(dbf, comps)
