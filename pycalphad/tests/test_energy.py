@@ -1680,6 +1680,7 @@ def test_never_disorder_magnetic_disordered_part(load_database):
     y_co = [0.98, 0.9, 0.95, 0.85, 0.99]
     dof = {v.T: 800.0, **{v.Y('MU_D85', i, v.Species(sp)): (y if sp == 'CO' else 1 - y)
                           for i, y in enumerate(y_co) for sp in ('CO', 'W')}}
+    # Values checked in Thermo-Calc
     check_output(mod, dof, 'TC', 1358.1473)
     check_energy(mod, dof, -24257.164)
 

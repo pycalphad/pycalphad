@@ -80,7 +80,8 @@ def _extend_ordered_if_subset_of_disorder(dbe: Database, active_species: list[st
         phase = copy.copy(phase)
         disordered_phase_name = phase.model_hints.get('disordered_phase')
         disordered_phase = dbe.phases[disordered_phase_name]
-        # Physical models of the disordered part (e.g. magnetic type definitions) apply unless the ordered phase sets its own
+        # Model hints of the disordered phase (e.g. the magnetic type) also apply to the ordered phase,
+        # unless the ordered phase has its own value for the hint
         phase.model_hints = {**disordered_phase.model_hints, **phase.model_hints}
         # assume first sublattice is one that can get ordered and second (if exists) is interstitial sublattice
         disordered_phase_comps = set(disordered_phase.constituents[0]).intersection(active_species)
@@ -194,8 +195,7 @@ class Model(object):
         A list of sublattices containing the sets of species on each sublattice.
     disordering_substitutions : Dict[SiteFraction, Expr]
         Quasi mole fractions that replace the site fractions of the ordered phase
-        of a partitioned model to give its disordered configuration. Empty for
-        other phases.
+        of a partitioned model to give its disordered configuration.
 
     Methods
     -------
@@ -218,29 +218,35 @@ class Model(object):
     Sundman, "Modification of the two-sublattice model for liquids",
     Calphad 15(2) (1991) 109-119 https://doi.org/d3jppb
 
-    In a partitioned order/disorder Gibbs energy model, the energy of the
-    ordered phase is the sum of the disordered phase's energy and the ordering
-    energy, :math:`G = G^\mathrm{dis} + \Delta G^\mathrm{ord}(y_i)`, where the
-    ordering energy is computed by equation (18) of Connetable *et al.* [1]_:
-    :math:`\Delta G^\mathrm{ord}(y_i) = G^\mathrm{ord}(y_i) - G^\mathrm{ord}(y_i = x_i)`
+    In a partitioned order/disorder model, each parameter sum of the ordered
+    phase (e.g. of G, L, TC or BMAGN) is the same sum of the disordered part
+    plus an ordering part,
+    :math:`P(y_i) = P^\mathrm{dis}(x_i) + P^\mathrm{ord}(y_i) - P^\mathrm{ord}(y_i = x_i)`,
+    where :math:`x_i` are the quasi mole fractions of the ordered phase. The
+    ordering part is equation (18) of Connetable *et al.* [1]_, applied to the
+    parameter sum. The energy and the physical models (e.g. magnetism) use the
+    partitioned sums, as in Section 5.8.6 of Lukas, Fries and Sundman [2]_.
 
-    Physical properties are partitioned in the same way as the energy. See
-    Section 5.8.6 of Lukas, Fries and Sundman [2]_.
+    Phases that never disorder use the variant in Section 5.8.5 of Lukas, Fries
+    and Sundman [2]_. In this variant, :math:`P^\mathrm{ord}(y_i = x_i)` is not
+    subtracted, so the ordering part does not go to zero in the disordered
+    state. In both variants, the ideal mixing energy uses only the site
+    fractions of the ordered phase.
 
-    There is a variant of the partitioning model for phases that never
-    undergo disordering. See Section 5.8.5 of Lukas, Fries and
-    Sundman [2]_. In this variant, the entropy from the disordered phase
-    does not contribute to the energy and the ordering energies does not
-    have to go to zero, i.e.
-    :math:`\Delta G^\mathrm{ord}(y_i) = G^\mathrm{ord}(y_i)`.
+    The disordered part can have a different number of sites than the ordered
+    phase. Then the sums per formula unit of the disordered part (G, L, QKT and
+    V0) are multiplied by the number of formula units of the disordered part in
+    one formula unit of the ordered phase. Other sums, e.g. of TC and BMAGN, are
+    not multiplied. The BMAGN parameters of the ordered phase and of the
+    disordered part are per formula unit of the disordered part, so the
+    magnetic energy is multiplied by the same number.
 
-    The first sublattice of the disordered phase is assumed to be the
-    substitutional sublattice and all other sublattices are interstitial.
-    In the ordered phase, all sublattices with constituents that match the
-    disordered substitutional sublattice will be treated as disordered (with
-    site fractions replaced by quasi mole fractions in the ordered
-    sublattices) and the interstitial sublattices will not have any site
-    fractions substituted.
+    The first sublattice of the disordered phase is the substitutional
+    sublattice and all other sublattices are interstitial. In the ordered
+    phase, the sublattices with exactly the constituents of the substitutional
+    sublattice are the ordering sublattices, and quasi mole fractions replace
+    their site fractions. The site fractions of the interstitial sublattices
+    are not replaced.
 
     References
     ----------
@@ -561,7 +567,7 @@ class Model(object):
 
         Partitioned models have energetic contributions from the ordered compound
         energies/interactions and the disordered compound energies/interactions.
-        The endmembers to choose as the reference is ambiguous. If the current model is
+        The choice of endmembers for the reference is ambiguous. If the current model is
         the ordered phase of a partitioned model, then the model energy
         contributions are set to ``nan``.
 
@@ -823,17 +829,17 @@ class Model(object):
         Construct parameter in Redlich-Kister polynomial basis, using
         the Muggianu ternary parameter extension.
 
-        In the ordered phase of a partitioned model, the sum is partitioned (gh-318):
-        P(y) = P_dis(x) + P_ord(y) - P_ord(y = x), where x are quasi mole fractions.
-        Parameters of the disordered part match ``param_query`` as if they were
-        parameters of the ordered phase. Physical models evaluated from these sums
-        therefore use partitioned properties, see Section 5.8.6 of Lukas, Fries and Sundman.
-        Only ``extensive`` sums (e.g. G, V0) scale the disordered part to the formula unit of the ordered phase.
+        In the ordered phase of a partitioned model, the sum also includes the
+        parameters of the disordered part that match ``param_query`` as if they
+        were parameters of the ordered phase (gh-318). Set ``extensive`` to True
+        for sums per formula unit (e.g. of G, L and V0). Then the sum of the
+        disordered part is multiplied by the number of its formula units in one
+        formula unit of the ordered phase.
         """
         return self._partitioned_sum(self._redlich_kister_terms, phase, param_search, param_query, extensive)
 
     def _partitioned_sum(self, terms, phase, param_search, param_query, extensive):
-        "Sum of ``terms(phase, param_search, params)`` of the matching parameters, partitioned in an ordered phase."
+        "Return ``terms(phase, param_search, params)`` of the matching parameters, partitioned in an ordered phase."
         ordered = terms(phase, param_search, param_search(param_query))
         part = getattr(self, '_partition', None)
         if part is None or phase.name != self.phase_name:
@@ -854,6 +860,8 @@ class Model(object):
         if part is None:
             return []
         def as_ordered(array):
+            # A parameter can leave out the last sublattices of the disordered phase, e.g. a mobility parameter
+            # without the vacancy sublattice. The array for the ordered phase then leaves out the matching sublattices.
             return tuple(array[i] for i in part['ordered_to_disordered'] if i < len(array))
         return [p for p in param_search(where('phase_name') == part['disordered_phase'].name)
                 if param_query({**p, 'phase_name': self.phase_name, 'constituent_array': as_ordered(p['constituent_array'])})]
@@ -1139,7 +1147,8 @@ class Model(object):
                            ]
         g_term = Piecewise(*expr_cond_pairs)
 
-        # Per formula unit of the disordered part of a partitioned phase
+        # In a partitioned phase, beta is per formula unit of the disordered part. Multiply the magnetic energy by
+        # the number of formula units of the disordered part in one formula unit of the ordered phase.
         formula_units = S.One if self._partition is None else self._partition['formula_units_ratio']
         return formula_units * v.R * v.T * log(beta+1) * g_term
 
@@ -1221,7 +1230,8 @@ class Model(object):
                                ]
         g_term = Piecewise(*expr_cond_pairs_curie) + Piecewise(*expr_cond_pairs_neel)
 
-        # Per formula unit of the disordered part of a partitioned phase
+        # In a partitioned phase, beta is per formula unit of the disordered part. Multiply the magnetic energy by
+        # the number of formula units of the disordered part in one formula unit of the ordered phase.
         formula_units = S.One if self._partition is None else self._partition['formula_units_ratio']
         # Negative magnetic moment gives no magnetic contribution
         return formula_units * v.R * v.T * log(Piecewise((beta, beta > 0), (0, True)) + 1) * g_term
@@ -1342,12 +1352,9 @@ class Model(object):
 
     def _partition_variables(self, dbe):
         """
-        Variables mapping the disordered part of a partitioned phase to the ordered phase.
+        Return the sublattice and site fraction maps between a partitioned ordered phase and its disordered part.
 
-        Returns None unless this is the ordered phase of a partitioned order/disorder model.
-        The first sublattice of the disordered phase is substitutional and all others are
-        interstitial. Sublattices of the ordered phase with exactly the constituents of the
-        substitutional sublattice are the ordering sublattices.
+        Return None unless this is the ordered phase of a partitioned model.
         """
         phase = dbe.phases[self.phase_name]
         if phase.model_hints.get('ordered_phase', None) != phase.name:
@@ -1386,7 +1393,7 @@ class Model(object):
     @deprecated("atomic_ordering_energy is deprecated, returns zero and will be removed in pycalphad 1.0. "
                 "Use `Model.disordering_substitutions` to compute the ordering energy instead.")
     def atomic_ordering_energy(self, dbe):
-        "Partitioned phases are partitioned in their parameter sums, see redlich_kister_sum (gh-318)."
+        "Returns zero because each parameter sum of a partitioned phase includes the ordering part (gh-318)."
         return S.Zero
 
     @deprecated("shift_reference_state is deprecated. Use `pycalphad.property_framework.ReferenceState` instead.")
