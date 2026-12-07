@@ -13,7 +13,7 @@ cdef double SAME_COMPOSITION = 100 * MIN_SITE_FRACTION
 
 
 @cython.boundscheck(False)
-cdef void solve(double* A, int N, double* x, int* ipiv) nogil:
+cdef void solve(double* A, int N, double* x, int* ipiv) noexcept nogil:
     cdef int i
     cdef int info = 0
     cdef int NRHS = 1
@@ -25,14 +25,14 @@ cdef void solve(double* A, int N, double* x, int* ipiv) nogil:
 
 
 @cython.boundscheck(False)
-cdef void prodsum(double[::1] chempots, double[:,::1] points, double[::1] result) nogil:
+cdef void prodsum(double[::1] chempots, double[:,::1] points, double[::1] result) noexcept nogil:
     for i in range(chempots.shape[0]):
         for j in range(result.shape[0]):
             result[j] -= chempots[i]*points[j,i]
 
 
 @cython.boundscheck(False)
-cdef double _min(double* a, int a_shape) nogil:
+cdef double _min(double* a, int a_shape) noexcept nogil:
     cdef int i
     cdef double result = 1e300
     for i in range(a_shape):
@@ -41,7 +41,7 @@ cdef double _min(double* a, int a_shape) nogil:
     return result
 
 @cython.boundscheck(False)
-cdef int argmin(double* a, int a_shape, double* lowest) nogil:
+cdef int argmin(double* a, int a_shape, double* lowest) noexcept nogil:
     cdef int i
     cdef int result = 0
     for i in range(a_shape):
@@ -52,7 +52,7 @@ cdef int argmin(double* a, int a_shape, double* lowest) nogil:
 
 
 @cython.boundscheck(False)
-cdef int argmax(double* a, int a_shape) nogil:
+cdef int argmax(double* a, int a_shape) noexcept nogil:
     cdef int i
     cdef int result = 0
     cdef double highest = -1e30
@@ -63,16 +63,15 @@ cdef int argmax(double* a, int a_shape) nogil:
     return result
 
 @cython.boundscheck(False)
-cdef void simplex_fractions(const double[:,::1] compositions, int[::1] trial_simplex,
+cdef void simplex_fractions(const double[:,::1] compositions, int* trial_simplex, int simplex_size,
                             double[:,::1] fixed_lincomb_molefrac_coefs, double[::1] fixed_lincomb_molefrac_rhs,
-                            double* out_fractions) except *:
-    "Amounts of the points of the simplex that meet the prescribed (linear combinations of) mole fractions."
-    cdef int simplex_size = trial_simplex.shape[0]
+                            double* out_fractions, double* f_matrix, int* int_tmp) noexcept nogil:
+    """
+    Amounts of the points of the simplex that meet the prescribed (linear combinations of) mole fractions. The rows of
+    the prescribed fractions are as many as the points. f_matrix and int_tmp are work arrays for simplex_size**2
+    and simplex_size values.
+    """
     cdef int i, j, row
-    if fixed_lincomb_molefrac_rhs.shape[0] != simplex_size:
-        raise ValueError('Constraint matrix is not square')
-    cdef double* f_matrix = <double*>malloc(simplex_size * simplex_size * sizeof(double))
-    cdef int* int_tmp = <int*>malloc(simplex_size * sizeof(int))
     for row in range(simplex_size):
         for i in range(simplex_size):
             f_matrix[row + simplex_size*i] = 0
@@ -80,8 +79,6 @@ cdef void simplex_fractions(const double[:,::1] compositions, int[::1] trial_sim
                 f_matrix[row + simplex_size*i] += fixed_lincomb_molefrac_coefs[row, j] * compositions[trial_simplex[i], j]
         out_fractions[row] = fixed_lincomb_molefrac_rhs[row]
     solve(f_matrix, simplex_size, &out_fractions[0], int_tmp)
-    free(f_matrix)
-    free(int_tmp)
 
 @cython.boundscheck(False)
 cdef bint same_free_composition(const double[:,::1] compositions, int point, int other, int* free_chempot_indices,
@@ -169,6 +166,8 @@ cpdef double hyperplane(const double[:,::1] compositions,
     cdef double lowest_df = 0
     cdef double out_energy = 0
     cdef double driving_force
+    if fixed_lincomb_molefrac_rhs.shape[0] != simplex_size:
+        raise ValueError('Constraint matrix is not square')
     # 1-D
     cdef int* best_guess_simplex = <int*>malloc(simplex_size * sizeof(int))
     for i in range(num_components):
@@ -208,8 +207,9 @@ cpdef double hyperplane(const double[:,::1] compositions,
         for trial_idx in range(simplex_size):
             for simplex_idx in range(simplex_size):
                 fractions[trial_idx*simplex_size + simplex_idx] = 0
-            simplex_fractions(compositions, <int[:simplex_size]>&trial_simplices[trial_idx*simplex_size],
-                              fixed_lincomb_molefrac_coefs, fixed_lincomb_molefrac_rhs, &fractions[trial_idx*simplex_size])
+            simplex_fractions(compositions, &trial_simplices[trial_idx*simplex_size], simplex_size,
+                              fixed_lincomb_molefrac_coefs, fixed_lincomb_molefrac_rhs, &fractions[trial_idx*simplex_size],
+                              f_candidate_tieline, int_tmp)
             smallest_fractions[trial_idx] = _min(&fractions[trial_idx*simplex_size], simplex_size)
         # Choose simplex with the largest smallest-fraction
         saved_trial = argmax(smallest_fractions, simplex_size)
