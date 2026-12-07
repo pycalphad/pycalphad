@@ -15,17 +15,18 @@ import numpy as np
 from copy import copy
 
 
-def _component_rows(species, phase_record):
+def _component_rows(component: "Component", phase_record) -> tuple[np.ndarray, np.ndarray, float]:
     """
-    The coefficients over the nonvacant elements of the moles of `species` and of the moles that `species` is a fraction
-    of, and the molar mass of `species` (PhaseRecordFactory.component_rows).
+    The coefficients over the nonvacant elements of the moles of `component` and of the moles that `component` is a
+    fraction of, and the molar mass of `component` (PhaseRecordFactory.component_rows). `phase_record` is a PhaseRecord
+    or a PhaseRecordFactory.
     """
     factory = getattr(phase_record, 'phase_record_factory', phase_record)
     try:
-        return factory.component_rows[str(species)]
+        return factory.component_rows[str(component)]
     except KeyError:
         raise ConditionError(
-            f"Component {str(species)!r} is not part of the calculation's component basis "
+            f"Component {str(component)!r} is not part of the calculation's component basis "
             f"{[str(c) for c in factory.basis_components]}; only basis components and pure "
             f"elements can be requested as N/X/W outputs.") from None
 

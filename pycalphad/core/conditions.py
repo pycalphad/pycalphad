@@ -5,12 +5,14 @@ from pycalphad.property_framework import as_property, as_quantity
 from pycalphad.property_framework.computed_property import LinearCombination
 from pycalphad.property_framework.units import Q_
 import pycalphad.variables as v
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from typing import List, NamedTuple, Optional, TYPE_CHECKING
 import warnings
 import os
 
 if TYPE_CHECKING:
+    from pycalphad.codegen.phase_record_factory import PhaseRecordFactory
+    from pycalphad.core.phase_rec import PhaseRecord
     from pycalphad.core.workspace import Workspace
     from pycalphad.property_framework import ComputableProperty
 
@@ -92,7 +94,8 @@ def fixed_composition_is_negative(coefficients: np.ndarray, rhs: np.ndarray) -> 
         return False
 
 
-def condition_rows(conds, phase_records, chemical_potentials):
+def condition_rows(conds: Mapping, phase_records: "PhaseRecordFactory | PhaseRecord",
+                   chemical_potentials: np.ndarray) -> ConditionRows:
     """
     The conditions at one point, a dict of property to value, as ConditionRows. The function writes the prescribed
     chemical potentials of elements to chemical_potentials. State variables and phase-local conditions are not part of
@@ -109,7 +112,7 @@ def condition_rows(conds, phase_records, chemical_potentials):
     components = phase_records.basis_component_index
     fractions, amounts, chempots, fixed_chempot_indices = [], [], [], []
 
-    conds, absent = Conditions.without_absent_components(conds, list(components))
+    conds, absent = Conditions.without_absent_components(conds, phase_records.basis_components)
     # A component with no amount makes absent the elements that only components with no amount have. These elements get
     # the chemical potential ABSENT_POTENTIAL. If the other components have all elements of a component with no amount,
     # that component is not absent. Its zero amount is then a condition like other conditions, for example zero oxygen
@@ -178,7 +181,7 @@ class Conditions:
         self._conds = []
 
     @staticmethod
-    def without_absent_components(conds, components):
+    def without_absent_components(conds: Mapping, components: Sequence[v.Component]) -> tuple[Mapping, list[str]]:
         """
         The conditions at one point, a dict of property to value, without the conditions of the components that have no
         amount, and the names of those components. The function changes a copy of the conditions. The components with no

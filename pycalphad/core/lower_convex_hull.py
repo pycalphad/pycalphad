@@ -2,7 +2,7 @@
 The lower_convex_hull module handles geometric calculations associated with
 equilibrium calculation.
 """
-from pycalphad.core.conditions import condition_rows, fixed_composition_is_negative
+from pycalphad.core.conditions import ConditionRows, condition_rows, fixed_composition_is_negative
 from pycalphad.core.errors import ConditionError
 from pycalphad.core.constants import ABSENT_POTENTIAL, COMPOSITION_RESOLUTION
 from .hyperplane import hyperplane
@@ -23,7 +23,7 @@ def candidate_energies(compositions, energies, chemical_potentials, fixed_chempo
     return np.where(holds_absent, np.inf, energies)
 
 
-def potential_basis(rows, chemical_potentials):
+def potential_basis(rows: ConditionRows, chemical_potentials: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
     A basis of the composition space, with its rows over the elements, in which each prescribed chemical potential of
     the ConditionRows is the chemical potential of a basis vector. Each prescribed combination of chemical potentials
