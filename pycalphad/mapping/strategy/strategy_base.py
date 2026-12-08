@@ -10,7 +10,7 @@ from pycalphad.core.utils import instantiate_models, filter_phases, unpack_speci
 from pycalphad.core.composition_set import CompositionSet
 
 
-from pycalphad.mapping.primitives import ZPFLine, NodeQueue, Node, Point, ExitHint, Direction, MIN_COMPOSITION, ZPFState
+from pycalphad.mapping.primitives import ZPFLine, NodeQueue, Node, Point, ExitHint, Direction, ZPFState
 from pycalphad.mapping.starting_points import point_from_equilibrium
 import pycalphad.mapping.zpf_equilibrium as zeq
 import pycalphad.mapping.zpf_checks as zchk
@@ -330,31 +330,22 @@ class MapStrategy:
         """
         Creates a copy of condition and steps in proposed direction
 
-        If the axis variable is outside the defined limits, then we adjust the conditions to be at the edge of the axis limits
+        A step that would cross a limit of the axis (map_utils.step_limits) goes to that limit
         """
         new_conds = copy.deepcopy(point.global_conditions)
-        new_conds[axis_var] += axis_delta*direction.value
-
-        hit_axis_limit = False
-
-        # Offset (for composition, this pushes the axis variable to be slightly off the limits to avoid pure components)
-        offset = 0 if map_utils.is_state_variable(axis_var) else MIN_COMPOSITION
-
-        if new_conds[axis_var] > max(axis_lims) - offset:
-            new_conds[axis_var] = max(axis_lims) - offset
-            hit_axis_limit = True
-        if new_conds[axis_var] < min(axis_lims) + offset:
-            new_conds[axis_var] = min(axis_lims) + offset
-            hit_axis_limit = True
+        lower, upper = map_utils.step_limits(axis_var, axis_lims)
+        new_conds[axis_var] = np.clip(new_conds[axis_var] + axis_delta*direction.value, lower, upper)
+        hit_axis_limit = not lower < new_conds[axis_var] < upper
         return new_conds, hit_axis_limit
 
     def _take_step(self, point: Point, axis_var: v.StateVariable, axis_delta: float, axis_lims: tuple[float], direction: Direction):
         """
         Adjust conditions and compute equilibrium, this will return a new point (or None if equilibrium fails)
+
+        A step to an axis limit is the last of its zpf line (zpf_checks.check_axis_values). No step leads on from there.
         """
-        # Here we don't care if stepping reached the axis limit since we check this afterwards
         new_conds, hit_axis_limit = self._step_conditions(point, axis_var, axis_delta, axis_lims, direction)
-        if hit_axis_limit:
+        if hit_axis_limit and new_conds[axis_var] == point.global_conditions[axis_var]:
             return None
         _log.info(f"Stepping point {point.fixed_phases}, {point.free_phases}, {point.global_conditions} along {axis_var}, {axis_delta*direction.value}")
         return zeq.update_equilibrium_with_new_conditions(point, new_conds, self._other_av(axis_var))
