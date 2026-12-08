@@ -104,13 +104,17 @@ class TokenParser():
             raise ValueError(f'N must be >=1, got {N}')
         return [self.parse(cls) for _ in range(N)]
 
-    def _discard_remaining_tokens(self):
+    def end_record(self):
         self._tokens_deque.clear()
 
+    def parse_record(self, N: int, cls: type):
+        values = self.parseN(N, cls)
+        self.end_record()
+        return values
+
     def parse_line(self):
-        """Return the full line of the next record, for records that are read by column."""
         self.parse(str)  # moves to the line of the next record
-        self._discard_remaining_tokens()
+        self.end_record()
         return self._current_line
 
     def parse_name(self):
@@ -118,6 +122,9 @@ class TokenParser():
         line."""
         line = self.parse_line()
         return line[:self.name_width].strip(), line[self.name_width:self.name_width + 1]
+
+    def parse_phase_name(self):
+        return self.parse_line().strip()[:27].rstrip()
 
     def parse_function_name(self):
         """Return the name of a function, which starts in column 2."""
@@ -885,30 +892,32 @@ def parse_header(toks: TokenParser) -> Header:
     num_soln_phases = toks.parse(int)
     list_soln_species_count = toks.parseN(num_soln_phases, int)
     num_stoich_phases = toks.parse(int)
-    toks._discard_remaining_tokens()  # drop remainder of this line
-    pure_elements = toks.parseN(num_pure_elements, str)
-    pure_elements_mass = toks.parseN(num_pure_elements, float)
+    toks.end_record()
+    pure_elements = toks.parse_record(num_pure_elements, str)
+    pure_elements_mass = toks.parse_record(num_pure_elements, float)
     num_gibbs_coeffs = toks.parse(int)
-    gibbs_coefficient_idxs = toks.parseN(num_gibbs_coeffs, int)
+    gibbs_coefficient_idxs = toks.parse_record(num_gibbs_coeffs, int)
     num_excess_coeffs = toks.parse(int)
-    excess_coefficient_idxs = toks.parseN(num_excess_coeffs, int)
+    excess_coefficient_idxs = toks.parse_record(num_excess_coeffs, int)
     header = Header(list_soln_species_count, num_stoich_phases, pure_elements, pure_elements_mass, gibbs_coefficient_idxs, excess_coefficient_idxs)
     return header
 
 
 def parse_additional_terms(toks: TokenParser) -> List[AdditionalCoefficientPair]:
     num_additional_terms = toks.parse(int)
-    return [AdditionalCoefficientPair(*toks.parseN(2, float)) for _ in range(num_additional_terms)]
+    terms = [AdditionalCoefficientPair(*toks.parseN(2, float)) for _ in range(num_additional_terms)]
+    toks.end_record()
+    return terms
 
 
 def parse_PTVm_terms(toks: TokenParser) -> PTVmTerms:
     # parse molar volume terms, there seem to always be 11 terms (at least in the one file I have)
-    return PTVmTerms(toks.parseN(11, float))
+    return PTVmTerms(toks.parse_record(11, float))
 
 
 def parse_interval_Gibbs(toks: TokenParser, num_gibbs_coeffs, has_additional_terms, has_PTVm_terms) -> IntervalG:
     temperature_max = toks.parse(float)
-    coefficients = toks.parseN(num_gibbs_coeffs, float)
+    coefficients = toks.parse_record(num_gibbs_coeffs, float)
     additional_coeff_pairs = parse_additional_terms(toks) if has_additional_terms else []
     PTVm_terms = parse_PTVm_terms(toks) if has_PTVm_terms else []
     return IntervalG(temperature_max, coefficients, additional_coeff_pairs, PTVm_terms)
@@ -927,14 +936,16 @@ def parse_intervals_heat_capacity(toks: TokenParser, num_intervals, has_addition
     """Parse H298 and S298 and the heat capacity intervals that follow them. Each interval has T_max, the coefficients
     of Cp = a + b*T + c*T**2 + d/T**2, the transformation enthalpy at T_max and the additional Cp terms. The last
     interval and the intervals of functions have no transformation enthalpy."""
-    H_low, S_low = toks.parseN(2, float)
+    H_low, S_low = toks.parse_record(2, float)
     T_low, intervals = 298.15, []
     for i in range(num_intervals):
         T_max = toks.parse(float)
         terms = list(zip(toks.parseN(4, float), (0, 1, 2, -2)))
         H_trans = toks.parse(float) if has_transitions and i < num_intervals - 1 else 0.0
+        toks.end_record()
         if has_additional_terms:
             terms += [toks.parseN(2, float) for _ in range(toks.parse(int))]
+            toks.end_record()
         integrals = [_cp_integrals(c, e) for c, e in terms if c != 0]
         H_int, S_int = sum((h for h, _ in integrals), S.Zero), sum((s for _, s in integrals), S.Zero)
         H = H_low - float(H_int.subs({v.T: T_low})) + H_int
@@ -950,9 +961,14 @@ def parse_functions(toks: TokenParser) -> Dict[str, List[IntervalCP]]:
     """Parse the functions block of the functions format, which has the number of functions and then the name and the
     heat capacity description of each function."""
     num_functions = toks.parse(int)
-    toks._discard_remaining_tokens()
-    return {toks.parse_function_name(): parse_intervals_heat_capacity(toks, toks.parse(int), True, has_transitions=False)
-            for _ in range(num_functions)}
+    toks.end_record()
+    functions = {}
+    for _ in range(num_functions):
+        name = toks.parse_function_name()
+        num_intervals = toks.parse(int)
+        toks.end_record()
+        functions[name] = parse_intervals_heat_capacity(toks, num_intervals, True, has_transitions=False)
+    return functions
 
 
 def parse_function_terms(toks: TokenParser, num_terms) -> List[IntervalCP]:
@@ -962,7 +978,7 @@ def parse_function_terms(toks: TokenParser, num_terms) -> List[IntervalCP]:
     for _ in range(num_terms):
         _, first, last = toks.parseN(3, int)
         coefficient = toks.parse(float)
-        toks._discard_remaining_tokens()
+        toks.end_record()
         terms.append((coefficient, toks.functions[toks.parse_function_name()][:last - first + 1]))
     # The sum has an interval up to each T_max of the function intervals. In the interval up to T_max, each term uses
     # the first interval of its function that ends at or above T_max.
@@ -990,9 +1006,9 @@ def parse_endmember(toks: TokenParser, num_pure_elements, num_gibbs_coeffs, is_s
     has_constant_Vm_terms = gibbs_eq_type_reduced in (2, 5, 8, 11)
     has_PTVm_terms = gibbs_eq_type_reduced in (3, 6, 9, 12)
     num_intervals = toks.parse(int)
-    stoichiometry_pure_elements = toks.parseN(num_pure_elements, float)
+    stoichiometry_pure_elements = toks.parse_record(num_pure_elements, float)
     # In the functions format, a species record has a number of function terms and a number of molar volume terms
-    num_function_terms, num_volume_terms = toks.parseN(2, int) if toks.functions is not None else (0, 0)
+    num_function_terms, num_volume_terms = toks.parse_record(2, int) if toks.functions is not None else (0, 0)
     if num_function_terms and num_volume_terms:
         raise NotImplementedError(f"Molar volume terms are not supported, got {num_volume_terms} for {species_name}")
     if has_constant_Vm_terms:
@@ -1012,6 +1028,8 @@ def parse_endmember(toks: TokenParser, num_pure_elements, num_gibbs_coeffs, is_s
     if has_magnetic:
         curie_temperature = toks.parse(float)
         magnetic_moment = toks.parse(float)
+        if not is_stoichiometric:  # The record of a stoichiometric phase continues with its AFM and structure factors
+            toks.end_record()
         return EndmemberMagnetic(species_name, gibbs_eq_type, stoichiometry_pure_elements, intervals, curie_temperature, magnetic_moment, dummy=dummy)
     return Endmember(species_name, gibbs_eq_type, stoichiometry_pure_elements, intervals, dummy=dummy)
 
@@ -1022,6 +1040,7 @@ def parse_endmember_qkto(toks: TokenParser, num_pure_elements: int, num_gibbs_co
         raise NotImplementedError(f"Magnetic QKTO species are not supported, got {em.species_name}")
     stoichiometric_factor = toks.parse(float)
     chemical_group = toks.parse(int)
+    toks.end_record()
     return EndmemberQKTO(em.species_name, em.gibbs_eq_type, em.stoichiometry_pure_elements, em.intervals, stoichiometric_factor, chemical_group)
 
 
@@ -1035,16 +1054,18 @@ def parse_endmember_subq(toks: TokenParser, num_pure_elements, num_gibbs_coeffs,
     em = parse_endmember(toks, num_pure_elements, num_gibbs_coeffs)
     # The numbers of cations and anions in the pair, then the coefficients A, B and C of the pair energy
     # A + B*T + C*T*ln(T), which has an effect only in reciprocal phases
-    stoichiometry_quadruplet = toks.parseN(5, float)
+    stoichiometry_quadruplet = toks.parse_record(5, float)
     if zeta is None:
         # This is SUBQ we need to parse it. If zeta is passed, that means we're in SUBG mode
         zeta = toks.parse(float)
+        toks.end_record()
     return SUBQPair(em.species_name, em.gibbs_eq_type, em.stoichiometry_pure_elements, em.intervals, stoichiometry_quadruplet, zeta)
 
 
 def parse_quadruplet(toks):
     quad_idx = toks.parseN(4, int)
     quad_coords = toks.parseN(4, float)
+    toks.end_record()
     return SUBQQuadrupletCoordinations(quad_idx, quad_coords)
 
 
@@ -1052,37 +1073,39 @@ def parse_subq_excess(toks, mixing_type, num_excess_coeffs):
     mixing_code = toks.parse(str)
     mixing_const = toks.parseN(4, int)
     mixing_exponents = toks.parseN(4, int)
-    metadata = toks.parseN(12, float)
+    toks.end_record()
+    metadata = toks.parse_record(12, float)
     additional_cation_mixing_const = toks.parse(int)
     additional_anion_mixing_exponent = toks.parse(int)
     excess_coeffs = toks.parseN(num_excess_coeffs, float)
+    toks.end_record()
     return SUBQExcessQuadruplet(mixing_type, mixing_code, mixing_const, mixing_exponents, metadata, additional_cation_mixing_const, additional_anion_mixing_exponent, excess_coeffs)
 
 
 def parse_phase_subq(toks, phase_name, phase_type, num_pure_elements, num_gibbs_coeffs, num_excess_coeffs):
     if phase_type == 'SUBG':
         zeta = toks.parse(float)
+        toks.end_record()
     else:
         zeta = None
-    num_pairs = toks.parse(int)
-    num_quadruplets = toks.parse(int)
+    num_pairs, num_quadruplets = toks.parse_record(2, int)
     endmembers = [parse_endmember_subq(toks, num_pure_elements, num_gibbs_coeffs, zeta=zeta) for _ in range(num_pairs)]
-    num_subl_1_const = toks.parse(int)
-    num_subl_2_const = toks.parse(int)
-    subl_1_const = toks.parseN(num_subl_1_const, str)
-    subl_2_const = toks.parseN(num_subl_2_const, str)
-    subl_1_charges = toks.parseN(num_subl_1_const, float)
-    subl_1_chemical_groups = toks.parseN(num_subl_1_const, int)
-    subl_2_charges = toks.parseN(num_subl_2_const, float)
-    subl_2_chemical_groups = toks.parseN(num_subl_2_const, int)
-    subl_1_pair_idx = toks.parseN(num_subl_1_const*num_subl_2_const, int)
-    subl_2_pair_idx = toks.parseN(num_subl_1_const*num_subl_2_const, int)
+    num_subl_1_const, num_subl_2_const = toks.parse_record(2, int)
+    subl_1_const = toks.parse_record(num_subl_1_const, str)
+    subl_2_const = toks.parse_record(num_subl_2_const, str)
+    subl_1_charges = toks.parse_record(num_subl_1_const, float)
+    subl_1_chemical_groups = toks.parse_record(num_subl_1_const, int)
+    subl_2_charges = toks.parse_record(num_subl_2_const, float)
+    subl_2_chemical_groups = toks.parse_record(num_subl_2_const, int)
+    subl_1_pair_idx = toks.parse_record(num_subl_1_const*num_subl_2_const, int)
+    subl_2_pair_idx = toks.parse_record(num_subl_1_const*num_subl_2_const, int)
     subl_const_idx_pairs = [(s1i, s2i) for s1i, s2i in zip(subl_1_pair_idx, subl_2_pair_idx)]
     quadruplets = [parse_quadruplet(toks) for _ in range(num_quadruplets)]
     excess_parameters = []
     chemical_group_overrides = []
     while True:
         mixing_type = toks.parse(int)
+        toks.end_record()
         if mixing_type == 0:
             break
         elif mixing_type < 0:
@@ -1090,7 +1113,7 @@ def parse_phase_subq(toks, phase_name, phase_type, num_pure_elements, num_gibbs_
             # The tokens look something like `1 2 3K 1 2K 1 3K 2 3 6`
             for _ in range(-mixing_type):
                 # For each entry, simply parse the whole string
-                chemical_group_overrides.append(" ".join(toks.parseN(10, str)))
+                chemical_group_overrides.append(" ".join(toks.parse_record(10, str)))
             break
         excess_parameters.append(parse_subq_excess(toks, mixing_type, num_excess_coeffs))
 
@@ -1101,13 +1124,14 @@ def parse_excess_magnetic_parameters(toks):
     excess_terms = []
     while True:
         num_interacting_species = toks.parse(int)
+        toks.end_record()
         if num_interacting_species == 0:
             break
         interacting_species_idxs = toks.parseN(num_interacting_species, int)
         num_terms = toks.parse(int)
+        toks.end_record()
         for parameter_order in range(num_terms):
-            curie_temperature = toks.parse(float)
-            magnetic_moment = toks.parse(float)
+            curie_temperature, magnetic_moment = toks.parse_record(2, float)
             excess_terms.append(ExcessRKMMagnetic(interacting_species_idxs, parameter_order, curie_temperature, magnetic_moment))
     return excess_terms
 
@@ -1116,12 +1140,14 @@ def parse_excess_parameters(toks, num_excess_coeffs):
     excess_terms = []
     while True:
         num_interacting_species = toks.parse(int)
+        toks.end_record()
         if num_interacting_species == 0:
             break
         interacting_species_idxs = toks.parseN(num_interacting_species, int)
         num_terms = toks.parse(int)
+        toks.end_record()
         for parameter_order in range(num_terms):
-            excess_terms.append(ExcessRKM(interacting_species_idxs, parameter_order, toks.parseN(num_excess_coeffs, float)))
+            excess_terms.append(ExcessRKM(interacting_species_idxs, parameter_order, toks.parse_record(num_excess_coeffs, float)))
     return excess_terms
 
 
@@ -1129,6 +1155,7 @@ def parse_excess_parameters_pitz(toks, num_excess_coeffs):
     excess_terms = []
     while True:
         num_interacting_species = toks.parse(int)
+        toks.end_record()
         if num_interacting_species == 0:
             break
         # there are always 3 ints, regardless of the above "number of interacting species", if the number of interactings species is 2, we'll just throw the third number away for now
@@ -1140,7 +1167,7 @@ def parse_excess_parameters_pitz(toks, num_excess_coeffs):
         else:
             raise ValueError(f"Invalid number of interacting species for Pitzer model, got {num_interacting_species} (expected 2 or 3).")
         parameter_order = None
-        excess_terms.append(ExcessRKM(interacting_species_idxs, parameter_order, toks.parseN(num_excess_coeffs, float)))
+        excess_terms.append(ExcessRKM(interacting_species_idxs, parameter_order, toks.parse_record(num_excess_coeffs, float)))
     return excess_terms
 
 
@@ -1149,15 +1176,16 @@ def parse_excess_qkto(toks, num_excess_coeffs):
     chemical_group_overrides = []
     while True:
         num_interacting_species = toks.parse(int)
+        toks.end_record()
         if num_interacting_species == 0:
             break
         elif num_interacting_species < 0:
             for _ in range(-num_interacting_species):
-                chemical_group_overrides.append(" ".join(toks.parseN(10, str)))
+                chemical_group_overrides.append(" ".join(toks.parse_record(10, str)))
             break
         interacting_species_idxs = toks.parseN(num_interacting_species, int)
         exponents = toks.parseN(num_interacting_species, int)
-        coefficients = toks.parseN(num_excess_coeffs, float)
+        coefficients = toks.parse_record(num_excess_coeffs, float)
         excess_terms.append(ExcessQKTO(interacting_species_idxs, exponents, coefficients))
     return excess_terms
 
@@ -1169,8 +1197,7 @@ def parse_phase_cef(toks, phase_name, phase_type, num_pure_elements, num_gibbs_c
         allowed_magnetic_phase_types = ('RKMP', 'QKTO', 'SUBL', 'SUBM', 'SUBG', 'SUBQ', 'WAGN')
         if sanitized_phase_type not in allowed_magnetic_phase_types:
             raise ValueError(f'Magnetic phase type {phase_type} is only supported for {allowed_magnetic_phase_types}')
-        magnetic_afm_factor = toks.parse(float)
-        magnetic_structure_factor = toks.parse(float)
+        magnetic_afm_factor, magnetic_structure_factor = toks.parse_record(2, float)
     else:
         magnetic_afm_factor = None
         magnetic_structure_factor = None
@@ -1187,7 +1214,8 @@ def parse_phase_cef(toks, phase_name, phase_type, num_pure_elements, num_gibbs_c
     # defining sublattice model
     if sanitized_phase_type in ('SUBL',):
         num_subl = toks.parse(int)
-        subl_atom_fracs = toks.parseN(num_subl, float)
+        toks.end_record()
+        subl_atom_fracs = toks.parse_record(num_subl, float)
         # some phases have number of atoms after a colon in the phase name, e.g. SIGMA:30
         if len(phase_name.split(':')) > 1:
             num_atoms = float(phase_name.split(':')[1])
@@ -1195,14 +1223,14 @@ def parse_phase_cef(toks, phase_name, phase_type, num_pure_elements, num_gibbs_c
             num_atoms = 1.0
         subl_ratios = [num_atoms*subl_frac for subl_frac in subl_atom_fracs]
         # read the data used to recover the mass, it's redundant and doesn't need to be stored
-        subl_constituents = toks.parseN(num_subl, int)
+        subl_constituents = toks.parse_record(num_subl, int)
         constituent_array = []
         for num_subl_species in subl_constituents:
-            constituent_array.append(toks.parseN(num_subl_species, str))
+            constituent_array.append(toks.parse_record(num_subl_species, str))
         num_endmembers = int(np.prod(subl_constituents))
         endmember_constituent_idxs = []
         for _ in range(num_subl):
-            endmember_constituent_idxs.append(toks.parseN(num_endmembers, int))
+            endmember_constituent_idxs.append(toks.parse_record(num_endmembers, int))
         # endmember_constituents now is like [[1, 2, 3, 4], [1, 1, 1, 1]] for
         # a two sublattice phase with (4, 1) constituents
         # we want to invert this so each endmember is a pair, i.e.
@@ -1241,11 +1269,7 @@ def parse_phase_real_gas(toks, phase_name, phase_type, num_pure_elements, num_gi
     endmembers = []
     for _ in range(num_const):
         em = parse_endmember(toks, num_pure_elements, num_gibbs_coeffs)
-        Tc = toks.parse(float)
-        Pc = toks.parse(float)
-        Vc = toks.parse(float)
-        acentric_factor = toks.parse(float)
-        dipole_moment = toks.parse(float)
+        Tc, Pc, Vc, acentric_factor, dipole_moment = toks.parse_record(5, float)
         endmembers.append(EndmemberRealGas(em.species_name, em.gibbs_eq_type, em.stoichiometry_pure_elements, em.intervals, Tc, Pc, Vc, acentric_factor, dipole_moment))
     return Phase_RealGas(phase_name, phase_type, endmembers)
 
@@ -1257,8 +1281,9 @@ def parse_phase_aqueous(toks, phase_name, phase_type, num_pure_elements, num_gib
 
 def parse_phase(toks, num_pure_elements, num_gibbs_coeffs, num_excess_coeffs, num_const):
     """Dispatches to the correct parser depending on the phase type"""
-    phase_name = toks.parse(str)
+    phase_name = toks.parse_phase_name()
     phase_type = toks.parse(str)
+    toks.end_record()
     if phase_type in ('SUBQ', 'SUBG'):
         phase = parse_phase_subq(toks, phase_name, phase_type, num_pure_elements, num_gibbs_coeffs, num_excess_coeffs)
     elif phase_type == 'IDVD':
@@ -1276,8 +1301,7 @@ def parse_phase(toks, num_pure_elements, num_gibbs_coeffs, num_excess_coeffs, nu
 def parse_stoich_phase(toks, num_pure_elements, num_gibbs_coeffs):
     endmember = parse_endmember(toks, num_pure_elements, num_gibbs_coeffs, is_stoichiometric=True)
     if isinstance(endmember, EndmemberMagnetic):
-        magnetic_afm_factor = toks.parse(float)
-        magnetic_structure_factor = toks.parse(float)
+        magnetic_afm_factor, magnetic_structure_factor = toks.parse_record(2, float)
     else:
         magnetic_afm_factor = None
         magnetic_structure_factor = None

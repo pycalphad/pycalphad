@@ -93,6 +93,14 @@ def test_text_after_the_status_column_of_a_species_name_is_ignored():
     assert Database.from_string(edited, fmt="dat") == Database.from_string(text, fmt="dat")
 
 
+def test_text_after_a_phase_name_or_a_record_is_ignored():
+    """Text after a phase name or after the last value of a record is ignored (gh-418)."""
+    text = _dat_text("Starykh_Cu-O-Si-Sn.dat")
+    edited = re.sub(r"(?m)^ \S+$(?=\n (?:IDMX|SUBG|SUBQ|SUBLM)$)", lambda m: f"{m[0]:<30}= MIXTURE PHASE =  2", text)
+    edited = re.sub(r"(?m)^ +0$", lambda m: f"{m[0]:<33}= end of excess parameters", edited)
+    assert Database.from_string(edited, fmt="dat") == Database.from_string(text, fmt="dat")
+
+
 def test_species_labelled_like_an_element_is_named_after_its_formula():
     """Carbon monoxide labelled CO is not cobalt (gh-425)."""
     dat = """\
