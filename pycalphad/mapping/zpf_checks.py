@@ -298,7 +298,7 @@ def _node_where_composition_set_jumped(zpf_line: ZPFLine, new_point: Point, axis
     num_sv = cs.phase_record.num_statevars
     cs.update(before.dof[num_sv:], 1e-6, new_comp_sets[0].dof[:num_sv])
     test_point = Point(new_point.global_conditions, new_point.chemical_potentials, new_point.fixed_composition_sets, new_point.free_composition_sets + [cs])
-    return zeq.create_node_from_different_points(test_point, new_comp_sets, axis_vars)
+    return zeq.create_node_from_different_points(test_point, new_comp_sets, axis_vars, zpf_line.points[-1])
 
 def check_axis_values(zpf_line: ZPFLine, step_results: tuple[Point, list[CompositionSet]], axis_data: Mapping, **kwargs):
     """
@@ -486,7 +486,7 @@ def check_global_min(zpf_line: ZPFLine, step_results: tuple[Point, list[Composit
             if do_not_create_node:
                 new_node = None
             else:
-                new_node = zeq.create_node_from_different_points(global_test_point, new_point.stable_composition_sets, axis_vars)
+                new_node = zeq.create_node_from_different_points(global_test_point, new_point.stable_composition_sets, axis_vars, zpf_line.points[-1])
 
             if new_node is not None:
                 new_node_vars = {av: new_node.get_property(av) for av in axis_vars}
