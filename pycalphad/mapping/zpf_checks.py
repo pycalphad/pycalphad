@@ -415,7 +415,7 @@ def check_change_in_phases(zpf_line: ZPFLine, step_results: tuple[Point, list[Co
         if do_not_create_node:
             new_node = None
         else:
-            new_node = zeq.create_node_from_different_points(new_point, orig_cs, axis_vars)
+            new_node = zeq.create_node_from_different_points(new_point, orig_cs, axis_vars, zpf_line.points[-1])
 
         # If the new node was successfully created, then process the node, otherwise, we unexpectedly ended
         if new_node is not None:
