@@ -56,22 +56,6 @@ class PhaseRecordFactory(object):
         A redefined basis has one component for each nonvacant element, and the components are linearly independent,
         for example AL2O3, ND2O3, ZRO2 and O2 over AL, ND, O and ZR. Otherwise the components are the nonvacant
         elements, and the basis is the identity.
-
-        The function sets these attributes.
-
-        basis_components : list[v.Component]
-            The components, sorted by name.
-        basis_component_index : dict[str, int]
-            The row of each component in the basis.
-        component_basis : np.ndarray, shape (components, nonvacant elements)
-            S. S[c, e] is the number of atoms of element e in one formula unit of component c.
-        component_basis_inv_T : np.ndarray, shape (components, nonvacant elements)
-            inv(S.T). Row c has the moles of component c for one mole of each element.
-        component_molar_masses : np.ndarray, shape (components,)
-            The molar mass of each component.
-        component_rows : dict[str, tuple[np.ndarray, np.ndarray, float]]
-            For each component and each nonvacant element, the coefficients over the elements of its moles, the
-            coefficients of the moles that it is a fraction of, and its molar mass.
         """
         elements = self.nonvacant_elements
         # Charged species, for example F and F-1.0, have the same elements and are one component of a basis over the
