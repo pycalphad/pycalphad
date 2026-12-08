@@ -378,6 +378,7 @@ class MapStrategy:
         """
         check_functions = [
             zchk.check_valid_point,
+            zchk.check_on_the_line,
             zchk.check_change_in_phases,
             zchk.check_global_min,
             zchk.check_axis_values,
