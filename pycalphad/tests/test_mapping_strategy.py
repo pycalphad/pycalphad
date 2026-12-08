@@ -1538,6 +1538,39 @@ def test_composition_sets_of_one_phase_are_compared_at_a_composition_between_the
     np.testing.assert_allclose(invariants[0][0], 932.274, atol=1e-2)
 
 
+@select_database("TiO-17Yan.tdb")
+def test_node_is_not_made_from_a_point_that_left_the_zpf_line(load_database):
+    """
+    The liquid with Ti-rich TiO ends at 1975.32 K, where the other TiO of the miscibility gap forms. The step past that
+    temperature has no equilibrium near the line and ends on the liquid with the other TiO, where Ti2O3 is stable. That
+    point gave the node of those three at 1983.86 K as the end of the line, 0.1 in x(TI) from its last point.
+    """
+    dbf = load_database()
+    conds = {v.P: 1e5, v.N: 1, v.T: (1970, 2000, 5), v.X("O"): (0.4, 0.6, 0.01)}
+    strategy = TielineStrategy(dbf, ["TI", "O", "VA"], ["ION", "B1_OXIDE", "CORUNDUM_D51"], conds)
+    strategy.add_nodes_from_conditions({v.P: 1e5, v.N: 1, v.T: 1997.317, v.X("O"): 0.47}, Direction.NEGATIVE)
+    strategy.do_map()
+    invariants = sorted(_invariant_temperatures(strategy))
+    assert [phases for _, phases in invariants] == [["B1_OXIDE", "B1_OXIDE", "ION"], ["B1_OXIDE", "CORUNDUM_D51", "ION"]]
+    np.testing.assert_allclose([T for T, _ in invariants], [1975.322, 1983.864], atol=1e-2)
+
+
+@select_database("InPd-02Jia-LB.tdb")
+def test_node_where_a_composition_set_jumped_is_near_the_zpf_line(load_database):
+    """
+    The liquid with B2 of In-Pd ends where B2 melts at x(PD) = 1, at 5173.2 K. The step past that point has no
+    equilibrium near the line. The node of B2 with the two liquids of the miscibility gap is at 4503.7 K, 670 K away,
+    and it was taken for the end of the line because it is near the point that the step ended on.
+    """
+    dbf = load_database()
+    conds = {v.P: 1e5, v.N: 1, v.T: (4450, 5250, 5), v.X("PD"): (0, 1, 0.01)}
+    strategy = TielineStrategy(dbf, ["IN", "PD", "VA"], ["LIQUID", "INPD_B2"], conds)
+    strategy.add_nodes_from_conditions({v.P: 1e5, v.N: 1, v.T: 5170, v.X("PD"): 0.9999}, Direction.POSITIVE)
+    strategy.do_map()
+    assert len(_invariant_temperatures(strategy)) == 0
+    assert [zpf_line.points[-1].global_conditions[v.T] > 5170 for zpf_line in strategy.zpf_lines] == [True]
+
+
 @select_database("LaO-23Nak.tdb")
 def test_transition_at_one_temperature_has_one_node_with_the_liquid(load_database):
     """

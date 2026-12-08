@@ -29,9 +29,10 @@ Simple checks
 
 Normal checks
     check_valid_point
-    check_axis_values
+    check_on_the_line
     check_change_in_phases
     check_global_min
+    check_axis_values
     check_similar_phase_composition
     check_degenerate_tieline
 
@@ -300,6 +301,63 @@ def _node_where_composition_set_jumped(zpf_line: ZPFLine, new_point: Point, axis
     test_point = Point(new_point.global_conditions, new_point.chemical_potentials, new_point.fixed_composition_sets, new_point.free_composition_sets + [cs])
     return zeq.create_node_from_different_points(test_point, new_comp_sets, axis_vars, zpf_line.points[-1])
 
+def check_on_the_line(zpf_line: ZPFLine, step_results: tuple[Point, list[CompositionSet]], axis_data: Mapping, **kwargs):
+    """
+    Checks that the new point is where the zpf line leads (_leaves_the_line)
+
+    A point that left the line is not the state of the line beyond a node, so the phases that are stable at that point
+    say nothing about the node. This check comes before the checks that make a node from the new point.
+
+    4 possible outcomes
+        a) The point is on the line -> pass
+        b) The point left the line -> take the step again with a smaller size. A smaller step stays on the line, and the
+           global minimum check finds the change.
+        c) The point left the line at the smallest step. A composition set went to another composition, and the node
+           has both compositions -> process new node and end zpf line with graceful ending
+        d) The point left the line at the smallest step, and there is no such node -> end zpf line with unexpected ending
+
+    Parameters
+    ----------
+    zpf_line : ZPFLine
+        ZPFLine that the point is stepping in
+    step_results : [Point, [CompositionSet]]
+        Results from zpf_equilibrium.update_equilibrium_with_new_conditions
+    axis_data : dict
+        Axis variable data from a map strategy class
+
+    Returns
+    -------
+    new_node : Node
+        Node where a composition set jumped
+
+    or
+
+    None : if the point is on the line, the step is taken again, or the zpf line ends
+    """
+    if step_results is None:
+        return None
+
+    axis_vars, axis_delta = axis_data["axis_vars"], axis_data["axis_delta"]
+    new_point, _ = step_results
+    if _leaves_the_line(zpf_line, new_point, axis_data, **kwargs):
+        delta_scale = kwargs.get("delta_scale", 0.5)
+        if zpf_line.current_delta * delta_scale >= kwargs.get("min_delta_ratio", 0.1) * axis_delta[zpf_line.axis_var]:
+            zpf_line.current_delta *= delta_scale
+            zpf_line.status = ZPFState.ATTEMPT_NEW_STEP
+            return None
+        new_node = _node_where_composition_set_jumped(zpf_line, new_point, axis_vars)
+        if new_node is not None:
+            # The new point left the line, so the node is compared with the last point of the line
+            prev_point_vars = {av: zpf_line.points[-1].get_property(av) for av in axis_vars}
+            new_node_vars = {av: new_node.get_property(av) for av in axis_vars}
+            if _check_axis_values_within_limit(new_node_vars, axis_data) and _check_axis_values_by_distance(prev_point_vars, new_node_vars, axis_data, **kwargs):
+                _log.info(f"New node found where a composition set jumped. {new_node.global_conditions}, {new_node.fixed_phases}, {new_node.free_phases}")
+                zpf_line.status = ZPFState.NEW_NODE_FOUND
+                return new_node
+        _log.info("New point is not on the zpf line. Failing ZPF line")
+        zpf_line.status = ZPFState.FAILED
+    return None
+
 def check_axis_values(zpf_line: ZPFLine, step_results: tuple[Point, list[CompositionSet]], axis_data: Mapping, **kwargs):
     """
     Checks both if axis values are within axis limits and if the axis values hadn"t moved to far from previous point
@@ -334,22 +392,6 @@ def check_axis_values(zpf_line: ZPFLine, step_results: tuple[Point, list[Composi
     prev_point = zpf_line.points[-1]
     new_point_vars = {av: new_point.get_property(av) for av in axis_vars}
     prev_point_vars = {av: prev_point.get_property(av) for av in axis_vars}
-
-    if _leaves_the_line(zpf_line, new_point, axis_data, **kwargs):
-        # A smaller step stays on the line, and the global minimum check finds the change. Where even the smallest step
-        # leaves the line, a composition set went to another composition, and the node has both compositions.
-        delta_scale = kwargs.get("delta_scale", 0.5)
-        if zpf_line.current_delta * delta_scale >= kwargs.get("min_delta_ratio", 0.1) * axis_delta[zpf_line.axis_var]:
-            zpf_line.current_delta *= delta_scale
-            zpf_line.status = ZPFState.ATTEMPT_NEW_STEP
-            return None
-        new_node = _node_where_composition_set_jumped(zpf_line, new_point, axis_vars)
-        if new_node is not None:
-            new_node_vars = {av: new_node.get_property(av) for av in axis_vars}
-            if _check_axis_values_within_limit(new_node_vars, axis_data) and _check_axis_values_by_distance(new_point_vars, new_node_vars, axis_data, **kwargs):
-                _log.info(f"New node found where a composition set jumped. {new_node.global_conditions}, {new_node.fixed_phases}, {new_node.free_phases}")
-                zpf_line.status = ZPFState.NEW_NODE_FOUND
-                return new_node
 
     if not _check_axis_values_by_distance(prev_point_vars, new_point_vars, axis_data, **kwargs):
         _log.info("Variable more than distance threshold. Failing ZPF line")
