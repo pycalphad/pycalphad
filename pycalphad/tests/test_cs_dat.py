@@ -99,6 +99,13 @@ def test_subl_constituent_labels_are_only_names():
     assert Database.from_string(relabelled, fmt="dat") == Database.from_string(text, fmt="dat")
 
 
+def test_subi_neutral_species_repeat_one_gibbs_energy():
+    """Reading fails for a SUBI neutral whose species records with different cations give different Gibbs energies."""
+    text = _dat_text("Al-Fe-O_Lindwall2015.dat").replace("-1607850.80", "-1597850.80")
+    with pytest.raises(NotImplementedError, match="AL1O1.5"):
+        Database.from_string(text, fmt="dat")
+
+
 def test_text_after_the_status_column_of_a_species_name_is_ignored():
     """Numbers or text after the status column of a species name record are ignored."""
     text = _dat_text("Shishin_Fe-Sb-O-S_slag.dat")

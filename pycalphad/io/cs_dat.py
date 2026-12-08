@@ -545,6 +545,56 @@ class Phase_CEF(PhaseBase):
 
 
 @dataclass
+class Phase_SUBI(PhaseBase):
+    """Ionic two-sublattice liquid (cations)_P(anions, VA, neutrals)_Q."""
+    constituents: list[list[str]]
+    charges: list[list[float]]
+    endmember_constituent_idxs: list[tuple[int, int]]
+    excess_parameters: list[ExcessRKM]
+
+    def insert(self, dbf: Database, pure_elements: list[str], gibbs_coefficient_idxs: list[int], excess_coefficient_idxs: list[int]):
+        # DAT files give anion charges with either sign. The charge of VA has no effect.
+        is_va = [label == "VA" for label in self.constituents[1]]
+        charges = [[abs(q) for q in self.charges[0]], [0 if va else -abs(q) for va, q in zip(is_va, self.charges[1])]]
+        # A species record with VA holds 1 cation. A species record with an anion or a neutral holds -q_a cations and
+        # q_c anions or neutrals, for the cation charge q_c and the anion charge q_a, which is 0 for a neutral.
+        ion_amounts = [(1, 0) if is_va[j - 1] else (-charges[1][j - 1], charges[0][i - 1])
+                       for i, j in self.endmember_constituent_idxs]
+        amounts = _constituent_compositions(self.phase_name, self.constituents, self.endmember_constituent_idxs,
+                                            ion_amounts, self.endmembers, pure_elements, [], DAT_RTOL)
+        identities = [[(_split_electrons(a, dbf.elements)[0], q) for a, q in zip(subl_amounts, subl_charges)]
+                      for subl_amounts, subl_charges in zip(amounts, charges)]
+        cations, anions = _add_constituent_species(dbf, self.constituents, identities)
+        constituent_array = [[sp.name for sp in cations], [sp.name for sp in anions]]
+        dbf.add_phase(self.phase_name, {"ionic_liquid_2SL": True}, sublattices=[1.0, 1.0])
+        dbf.add_structure_entry(self.phase_name, self.phase_name)
+        dbf.add_phase_constituents(self.phase_name, constituent_array)
+
+        # The model has one Gibbs energy for each neutral. A DAT file gives the Gibbs energy of a neutral times the
+        # cation charge in the species record of the neutral with each cation. The species records of all cations must
+        # give the same Gibbs energy of the neutral at one temperature in each interval. The G parameter of the
+        # neutral is the Gibbs energy from the species record of the first cation.
+        neutral_copies = {}
+        for (i, j), endmember in zip(self.endmember_constituent_idxs, self.endmembers):
+            cation, anion = cations[i - 1], anions[j - 1]
+            if anion.charge == 0 and anion != v.Species("VA"):
+                neutral_copies.setdefault(anion.name, []).append(endmember.expr(gibbs_coefficient_idxs) / cation.charge)
+            else:
+                endmember.insert(dbf, self.phase_name, [[cation.name], [anion.name]], gibbs_coefficient_idxs)
+        bounds = sorted({DEFAULT_T_MIN, *(iv.T_max for em in self.endmembers for iv in em.intervals)})
+        temperatures = [(lo + hi) / 2 for lo, hi in itertools.pairwise(bounds)]
+        for neutral, copies in neutral_copies.items():
+            energies = [[float(copy.subs({v.T: T})) for T in temperatures] for copy in copies]
+            if not np.allclose(energies, energies[0], rtol=DAT_RTOL):
+                raise NotImplementedError(f"The species records of neutral {neutral} in phase {self.phase_name} have "
+                                          f"Gibbs energies that are not proportional to the charges of their cations.")
+            dbf.add_parameter("G", self.phase_name, [[neutral]], 0, copies[0], force_insert=False)
+
+        for excess_param in self.excess_parameters:
+            excess_param.insert(dbf, self.phase_name, constituent_array, excess_coefficient_idxs)
+
+
+@dataclass
 class SUBQPair(Endmember):
     stoichiometry_quadruplet: List[float]
     zeta: float
@@ -1266,6 +1316,18 @@ def parse_phase_cef(toks, phase_name, phase_type, num_pure_elements, num_gibbs_c
     return Phase_CEF(phase_name, phase_type, endmembers, subl_ratios, constituent_array, endmember_constituent_idxs, excess_parameters, magnetic_afm_factor=magnetic_afm_factor, magnetic_structure_factor=magnetic_structure_factor)
 
 
+def parse_phase_subi(toks, phase_name, phase_type, num_pure_elements, num_gibbs_coeffs, num_excess_coeffs, num_const):
+    endmembers = [parse_endmember(toks, num_pure_elements, num_gibbs_coeffs) for _ in range(num_const)]
+    num_cations, num_anions = toks.parse_record(2, int)
+    constituents = [toks.parse_record(num_cations, str), toks.parse_record(num_anions, str)]
+    toks.parse_record(1, int)  # index of VA in the second sublattice
+    charges = [toks.parse_record(num_cations, float), toks.parse_record(num_anions, float)]
+    cation_idxs = toks.parse_record(num_const, int)
+    anion_idxs = toks.parse_record(num_const, int)
+    excess_parameters = parse_excess_parameters(toks, num_excess_coeffs)
+    return Phase_SUBI(phase_name, phase_type, endmembers, constituents, charges, list(zip(cation_idxs, anion_idxs)), excess_parameters)
+
+
 def parse_phase_real_gas(toks, phase_name, phase_type, num_pure_elements, num_gibbs_coeffs, num_const):
     endmembers = []
     for _ in range(num_const):
@@ -1287,6 +1349,8 @@ def parse_phase(toks, num_pure_elements, num_gibbs_coeffs, num_excess_coeffs, nu
     toks.end_record()
     if phase_type in ('SUBQ', 'SUBG'):
         phase = parse_phase_subq(toks, phase_name, phase_type, num_pure_elements, num_gibbs_coeffs, num_excess_coeffs)
+    elif phase_type == 'SUBI':
+        phase = parse_phase_subi(toks, phase_name, phase_type, num_pure_elements, num_gibbs_coeffs, num_excess_coeffs, num_const)
     elif phase_type == 'IDVD':
         phase = parse_phase_real_gas(toks, phase_name, phase_type, num_pure_elements, num_gibbs_coeffs, num_const)
     elif phase_type == 'IDWZ':
