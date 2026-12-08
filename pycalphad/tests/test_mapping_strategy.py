@@ -1443,6 +1443,20 @@ def test_pseudoternary_of_a_salt(load_database):
     np.testing.assert_allclose([invariants[0].get_property(x) for x in liquid], [0.2964, 0.1628], atol=1e-3)
 
 
+@select_database("alzn_mey.tdb")
+def test_zpf_line_ends_on_the_axis_limit(load_database):
+    """
+    A step that would cross an axis limit goes to the limit, and the zpf line ends there. It failed above the limit.
+    """
+    dbf = load_database()
+    conds = {v.P: 101325, v.N: 1, v.T: (500, 600, 10), v.X("ZN"): (0, 1, 0.01)}
+    strategy = TielineStrategy(dbf, ["AL", "ZN", "VA"], ["FCC_A1", "HCP_A3"], conds)
+    strategy.add_nodes_from_conditions({v.P: 101325, v.N: 1, v.T: 541.3, v.X("ZN"): 0.5}, Direction.NEGATIVE)
+    strategy.do_map()
+    assert [zpf_line.status for zpf_line in strategy.zpf_lines] == [ZPFState.REACHED_LIMIT]
+    assert strategy.zpf_lines[0].points[-1].global_conditions[v.T] == 500
+
+
 @select_database("LaO-23Nak.tdb")
 def test_transition_at_one_temperature_has_one_node_with_the_liquid(load_database):
     """
