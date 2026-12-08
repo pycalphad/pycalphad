@@ -7,7 +7,6 @@ from pycalphad import calculate, variables as v
 from pycalphad.core.solver import Solver
 from pycalphad.core.composition_set import CompositionSet
 from pycalphad.core.eqsolver import add_candidates
-from pycalphad.core.conditions import condition_rows
 from pycalphad.core.minimizer import refine
 from pycalphad.core.constants import STARTING_GRID_DENSITY, STARTING_GRID_LINE_POINTS
 from pycalphad.core.constants import COMP_DIFFERENCE_TOL
@@ -84,7 +83,7 @@ def _find_global_min_cs(point: Point, system_info: dict, pdens = None, tol = 1e-
     point : Point
         Point to check global min
     system_info : dict
-        Dictionary containing information for pycalphad.calculate
+        Dictionary containing information for pycalphad.calculate, and the absent elements of the map (MapStrategy)
     pdens : int
         Sampling density. By default that of the starting grid of an equilibrium calculation.
     tol : float
@@ -108,7 +107,7 @@ def _find_global_min_cs(point: Point, system_info: dict, pdens = None, tol = 1e-
                      grid_points=STARTING_GRID_LINE_POINTS, **state_conds)
     chemical_potentials = np.array(np.atleast_1d(np.squeeze(point.chemical_potentials)), dtype=np.float64)
     composition_sets = list(point.stable_composition_sets)
-    absent_elements = condition_rows(point.global_conditions, phase_records, chemical_potentials).absent_element_indices
+    absent_elements = system_info.get("absent_elements", np.zeros(0, dtype=np.int32))
     state_variables = map_utils.get_statevars_array(point.global_conditions, phase_records.state_variables)
     for known_cs in known:
         cs = CompositionSet(known_cs.phase_record)
