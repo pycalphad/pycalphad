@@ -29,7 +29,7 @@ MAX_EXTRA_POINTS = 90000
 # phase, and STARTING_GRID_LINE_POINTS points on each line between two endmembers of a phase. The solver minimizes the
 # grid points with the largest driving forces (eqsolver.add_candidates), so the grid need not be dense near a minimum.
 STARTING_GRID_DENSITY = 60
-STARTING_GRID_LINE_POINTS = 10
+STARTING_GRID_LINE_POINTS = 8
 # Energy (J/mol) of the fictitious points of a starting grid, one for each pure component, which are above each phase
 FICTITIOUS_ENERGY = 1e10
 # Net charge (per formula unit) below which a constitution is treated as charge neutral

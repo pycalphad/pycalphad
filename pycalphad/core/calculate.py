@@ -52,6 +52,12 @@ def _jacobian_from_constraints(constraints, variables):
             raise ValueError('Constraint Jacobian is non-linear')
     return constraint_jac, constraint_rhs
 
+def _line_positions(num_points, with_endmembers):
+    if with_endmembers:
+        return np.linspace(0, 1, num_points)
+    return np.linspace(0, 1, num_points + 2)[1:-1]
+
+
 @lru_cache(maxsize=1024)
 def _sample_phase_constitution(model, sampler, fixed_grid, pdens, phase_local_conditions):
     """
@@ -143,7 +149,7 @@ def _sample_phase_constitution(model, sampler, fixed_grid, pdens, phase_local_co
         # These constitution space edges are often the equilibrium points!
         em_pairs = list(itertools.combinations(points, 2))[:MAX_ENDMEMBER_PAIRS]
         if len(em_pairs) > 0:
-            lingrid = np.linspace(0, 1, int(min(line_points, MAX_EXTRA_POINTS/len(em_pairs))))
+            lingrid = _line_positions(int(min(line_points, MAX_EXTRA_POINTS/len(em_pairs))), fixed_grid is True)
             extra_points = [first_em * lingrid[np.newaxis].T +
                             second_em * lingrid[::-1][np.newaxis].T
                             for first_em, second_em in em_pairs]

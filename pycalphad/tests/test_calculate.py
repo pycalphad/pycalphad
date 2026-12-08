@@ -30,10 +30,14 @@ def test_surface(load_database):
 def test_grid_points_is_the_number_of_points_between_two_endmembers(load_database):
     "grid_points=n puts n points between two endmembers, as grid_points=True puts pdens of them."
     dbf = load_database()
+
+    def points(grid_points):
+        y = calculate(dbf, ['AL', 'ZN'], 'LIQUID', T=300, P=101325, pdens=3, grid_points=grid_points).Y.values
+        y = y.reshape(-1, y.shape[-1])
+        return len(y), len(np.unique(y, axis=0))
     # Two endmembers, pdens points of the sample of one degree of freedom, then the line between the endmembers
-    sizes = [calculate(dbf, ['AL', 'ZN'], 'LIQUID', T=300, P=101325, pdens=3, grid_points=grid_points).GM.shape[-1]
-             for grid_points in (False, True, 7)]
-    assert sizes == [2 + 3, 2 + 3 + 3, 2 + 3 + 7]
+    assert [points(grid_points) for grid_points in (False, True, 7)] == [(2 + 3, 2 + 3), (2 + 3 + 3, 2 + 3 + 1),
+                                                                        (2 + 3 + 7, 2 + 3 + 7)]
 
 
 @select_database("alcrni.tdb")
