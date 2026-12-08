@@ -1350,3 +1350,22 @@ def test_mapping_custom_models():
         # error is mostly O(1e-11), though some O(1e-10) occur -> set tolerance above this
         np.testing.assert_allclose([tl["S"].x, tl["M"].x], [exact_sm(T), exact_ms(T)], atol=1e-9, rtol=1e-9)
         # diff from machine precision probably via search/solver tolerances
+
+
+@select_database("LaO-23Nak.tdb")
+def test_transition_at_one_temperature_has_one_node_with_the_liquid(load_database):
+    """
+    H and X of La2O3 have one model, and their energies differ by a function of T. They transform at 2382.84 K at all
+    compositions, so their zpf line is a step along x(O) at that temperature, from the node with the gas to the node
+    with the liquid. The steps of T on that line are rounding error. The solver took them for steps across a jump of
+    the energies and stopped with the liquid off the hyperplane, so the line ended on a second node with the liquid.
+    """
+    dbf = load_database()
+    conds = {v.P: 1e5, v.N: 1, v.T: (2340, 2420, 5), v.X("O"): (0.45, 1, 0.01)}
+    strategy = TielineStrategy(dbf, ["LA", "O", "VA"], ["GAS", "ION", "H_LA2O3", "X_LA2O3"], conds)
+    strategy.add_nodes_from_conditions({v.P: 1e5, v.N: 1, v.T: 2360, v.X("O"): 0.8}, Direction.POSITIVE)
+    strategy.do_map()
+    nodes = [node for node in strategy.node_queue.nodes if "ION" in node.stable_phases]
+    assert len(nodes) == 1 and sorted(nodes[0].stable_phases) == ["H_LA2O3", "ION", "X_LA2O3"]
+    x_oxygen = sorted(cs.X[1] for cs in nodes[0].stable_composition_sets)
+    np.testing.assert_allclose(x_oxygen, [0.526234, 0.588023, 0.588023], atol=1e-5)

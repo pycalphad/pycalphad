@@ -1381,12 +1381,17 @@ cdef void bracket_state_variables(SystemSpecification spec, SystemState state, d
     bracket, or beyond that end, goes half way, or onto that end if the end is within NEWTON_RTOL. If the step from
     that end points back, the jump is between the two ends. Then the state variable is resolved and does not change
     (solve_state). If the step continues, that end was out of date.
+
+    A step that changes no energy by more than ALLOWED_PHASE_RESIDUAL is the rounding error of a state variable that
+    has converged, not a step across a jump. Such steps point back and forth too, while the rest of the state can
+    still be far from the equilibrium. They have no bracket.
     """
     cdef int offset = spec.free_chemical_potential_indices.shape[0] + state.free_stable_compset_indices.shape[0]
-    cdef int i, idx
+    cdef int i, k, idx
     cdef double value, delta, other
     cdef double fraction = 1
-    cdef bint toward, near
+    cdef bint toward, near, changes_energies
+    cdef CompsetState csst
     if state.statevars_resolved:
         return
     state.statevars_resolved = spec.free_statevar_indices.shape[0] > 0
@@ -1394,6 +1399,13 @@ cdef void bracket_state_variables(SystemSpecification spec, SystemState state, d
         idx = spec.free_statevar_indices[i]
         value = state.dof[0, idx]
         delta = equilibrium_soln[offset + i]
+        changes_energies = False
+        for k in range(state.stable_compset_indices.shape[0]):
+            csst = state.cs_states[state.stable_compset_indices[k]]
+            changes_energies = changes_energies or fabs(csst.grad[idx] * delta) > ALLOWED_PHASE_RESIDUAL
+        if not changes_energies:
+            state.statevars_resolved = False
+            continue
         if delta > 0:
             state.statevar_below[idx] = value
             other = state.statevar_above[idx]
