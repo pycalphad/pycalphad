@@ -1607,3 +1607,19 @@ def test_miscibility_gap_zpf_line_ends_at_critical_point(load_database):
     assert max(np.max(T) for T in Ts) > 625
     # The two composition sets swap sides past the critical point, so T has a maximum inside the line if it continues
     assert all(np.argmax(T) in (0, len(T) - 1) for T in Ts)
+
+
+@select_database("Al-Cu-Y.tdb")
+def test_component_at_zero_stays_absent(load_database):
+    """
+    Al-Cu in Al-Cu-Y at X(Y) = 0 has the fcc + fcc + liquid node of the Al-Cu binary (785.5418 K). The conditions of the
+    points had X(Y) = 1e-14 from the site fractions at their lower limit, so the solver met a dilute Y in place of an
+    absent Y, and the map had two more nodes, one of them 0.0056 K lower.
+    """
+    dbf = load_database()
+    conds = {v.N: 1, v.P: 101325, v.T: (700, 1000, 20), v.X("CU"): (0, 0.4, 0.02), v.X("Y"): 0}
+    strategy = TielineStrategy(dbf, ["AL", "CU", "Y", "VA"], ["LIQUID", "FCC_A1"], conds)
+    strategy.do_map()
+    invariants = _invariant_temperatures(strategy)
+    assert len(invariants) == 1
+    np.testing.assert_allclose(invariants[0][0], 785.5418, atol=1e-4)
