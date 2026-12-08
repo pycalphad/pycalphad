@@ -131,7 +131,7 @@ def simple_check_global_min(step_results: tuple[Point, list[CompositionSet]], **
     tol = kwargs.get("tol", 1e-4)
     system_info = kwargs.get("system_info", None)
     new_point, orig_cs = step_results
-    global_test_point = zeq.find_global_min_point(new_point, system_info, pdens, tol)
+    global_test_point = zeq.find_global_min_point(new_point, system_info, pdens, tol, kwargs.get("known", ()))
 
     if global_test_point is not None:
         _log.info(f"Point is not global minimum. Current CS: {new_point.stable_phases}, new CS: {global_test_point.stable_phases}")

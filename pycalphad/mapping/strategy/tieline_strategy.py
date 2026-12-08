@@ -522,7 +522,7 @@ class TielineStrategy(MapStrategy):
         for d in directions:
             if self._exit_already_mapped(exit_point, axis_var, d):
                 return None
-            dir_results = self._test_direction(exit_point, axis_var, d)
+            dir_results = self._test_direction(exit_point, axis_var, d, node)
             if dir_results is not None:
                 av_delta, other_av_delta = dir_results
                 _log.info(f"Found direction: {axis_var, d, av_delta} for point {exit_point.fixed_phases}, {exit_point.free_phases}, {exit_point.global_conditions}")
@@ -560,7 +560,7 @@ class TielineStrategy(MapStrategy):
         for d in directions:
             if self._exit_already_mapped(exit_point, axis_var, d):
                 return None
-            dir_results = self._test_direction(exit_point, axis_var, d)
+            dir_results = self._test_direction(exit_point, axis_var, d, node)
             if dir_results is not None:
                 av_delta, other_av_delta = dir_results
                 _log.info(f"Found direction: {axis_var, d, av_delta} for point {exit_point.fixed_phases}, {exit_point.free_phases}, {exit_point.global_conditions}")

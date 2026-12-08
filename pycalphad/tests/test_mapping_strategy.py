@@ -1488,6 +1488,24 @@ def test_node_where_a_composition_set_leaves_is_solved_from_the_last_point(load_
     np.testing.assert_allclose([gap[0].points[i].get_property(v.X("NI")) for i in (0, -1)], [0.9054, 0.9958], atol=1e-3)
 
 
+@select_database("AgY-09Wan.tdb")
+def test_exit_goes_where_the_other_composition_set_of_its_node_is_not_stable(load_database):
+    """
+    Three liquids of Ag-Y are in equilibrium at 4904.8 K (x(Y) = 0.325, 0.756, 0.971). The two fields with the liquid in
+    the middle are below that temperature. The starting grid has no point near the minimum of the third liquid, so the
+    search did not find it above the node, and one of the two fields was followed upwards for two points.
+    """
+    dbf = load_database()
+    conds = {v.P: 1e5, v.N: 1, v.T: (4850, 4950, 5), v.X("Y"): (0, 1, 0.01)}
+    strategy = TielineStrategy(dbf, ["AG", "Y", "VA"], ["LIQUID"], conds)
+    strategy.add_nodes_from_conditions({v.P: 1e5, v.N: 1, v.T: 4930, v.X("Y"): 0.6}, Direction.NEGATIVE)
+    strategy.do_map()
+    invariants = _invariant_temperatures(strategy)
+    assert len(invariants) == 1
+    np.testing.assert_allclose(invariants[0][0], 4904.82, atol=1e-2)
+    assert sum(zpf_line.points[-1].global_conditions[v.T] == 4850 for zpf_line in strategy.zpf_lines) == 2
+
+
 @select_database("LaO-23Nak.tdb")
 def test_transition_at_one_temperature_has_one_node_with_the_liquid(load_database):
     """
