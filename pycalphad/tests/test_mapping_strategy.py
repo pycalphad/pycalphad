@@ -1458,6 +1458,21 @@ def test_zpf_line_ends_on_the_axis_limit(load_database):
     assert strategy.zpf_lines[0].points[-1].global_conditions[v.T] == 500
 
 
+@select_database("CrNi-24Per.tdb")
+def test_composition_set_of_a_zpf_line_is_the_near_one_at_its_node(load_database):
+    """
+    The step map of Cr-Ni at 300 K steps from fcc at x(NI) = 0.90 into the fcc miscibility gap (0.9054 to 0.9958), past
+    its spinodal. The node that is solved from there had the fcc of the line at the far end of the gap and the added fcc
+    at the near end, so the line of one fcc went on to 0.9958 and the map had no two-phase field.
+    """
+    dbf = load_database()
+    conds = {v.P: 1e5, v.N: 1, v.T: 300, v.X("NI"): (0, 1, 0.05)}
+    step = StepStrategy(dbf, ["CR", "NI", "VA"], ["BCC_A2", "FCC_A1"], conds)
+    step.do_map()
+    fcc_ends = [zpf_line.points[-1].get_property(v.X("NI")) for zpf_line in step.zpf_lines if zpf_line.stable_phases == ["FCC_A1"]]
+    np.testing.assert_allclose(min(fcc_ends), 0.9054, atol=1e-3)
+
+
 @select_database("LaO-23Nak.tdb")
 def test_transition_at_one_temperature_has_one_node_with_the_liquid(load_database):
     """
