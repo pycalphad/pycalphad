@@ -38,9 +38,14 @@ class MapStrategy:
     GLOBAL_CHECK_INTERVAL : int
         Number of iterations before global minimum check. Proceed with caution for any interval >1 (default: 1).
     GLOBAL_MIN_PDENS : int
-        Sampling density for global minimum check (default: that of the starting grid of an equilibrium calculation).
+        Sampling density for global minimum check (default: 500).
     GLOBAL_MIN_TOL : float
         Minimum driving force for a composition set to pass the global minimum check (default: 1e-4).
+    GLOBAL_MIN_NUM_CANDIDATES : int
+        Number of candidates to search through for finding the global minimum. Sometimes, the global minimum can be missed if the sampling is poor, so checking the n-best candidates can help (default: 1000).
+        (NOTE: this is not actually how many candidates the global eq check will solve the driving force. This value represents the N number of samples with the lowest sampled driving forces, then the driving
+        force is computed for all unique phases from the candidates (which in large databases, this might be as high as 10-20),
+        So increasing it to a high value does not significantly degrade performance and mapping using models with high DOF may be better)
     """
 
     def __init__(self, dbf: Database, components: list[str], phases: list[str], conditions: dict[v.StateVariable, Union[float, tuple[float]]], **kwargs):
@@ -92,9 +97,7 @@ class MapStrategy:
             "comps": self.components,
             "phases": self.phases,
             "models": self.models,
-            "phase_records": self.phase_records,
-            # Fractions that every composition set of the map has by itself (TielineStrategy)
-            "plane": kwargs.get("plane", {}),
+            "phase_records": self.phase_records
         }
 
         self.zpf_lines: list[ZPFLine] = []
@@ -112,8 +115,9 @@ class MapStrategy:
         self.DELTA_SCALE = kwargs.get("DELTA_SCALE", 0.5)
         self.MIN_DELTA_RATIO = kwargs.get("MIN_DELTA_RATIO", 0.1)
         self.GLOBAL_CHECK_INTERVAL = kwargs.get("GLOBAL_CHECK_INTERVAL", 1)
-        self.GLOBAL_MIN_PDENS = kwargs.get("GLOBAL_MIN_PDENS", None)
+        self.GLOBAL_MIN_PDENS = kwargs.get("GLOBAL_MIN_PDENS", 500)
         self.GLOBAL_MIN_TOL = kwargs.get("GLOBAL_MIN_TOL", 1e-4)
+        self.GLOBAL_MIN_NUM_CANDIDATES = kwargs.get("GLOBAL_MIN_NUM_CANDIDATES", 1000)
 
     def _constant_kwargs(self):
         """
@@ -125,6 +129,7 @@ class MapStrategy:
             "GLOBAL_CHECK_INTERVAL": self.GLOBAL_CHECK_INTERVAL,
             "GLOBAL_MIN_PDENS": self.GLOBAL_MIN_PDENS,
             "GLOBAL_MIN_TOL": self.GLOBAL_MIN_TOL,
+            "GLOBAL_MIN_NUM_CANDIDATES": self.GLOBAL_MIN_NUM_CANDIDATES,
             }
         return const_kwargs
 
@@ -398,6 +403,7 @@ class MapStrategy:
             "delta_scale": self.DELTA_SCALE,
             "min_delta_ratio": self.MIN_DELTA_RATIO,
             "global_check_interval": self.GLOBAL_CHECK_INTERVAL,
+            "global_num_candidates": self.GLOBAL_MIN_NUM_CANDIDATES,
             "normalize_factor": {av: self.normalize_factor(av) for av in self.axis_vars},
             "system_info": self.system_info,
             "pdens": self.GLOBAL_MIN_PDENS,
@@ -421,9 +427,9 @@ class MapStrategy:
                 break
 
         # If the zpf line reached a limit (axis limits or similar phase composition), then we
-        # can still add the point (there is none where the line ends because its region does)
+        # can still add the point
         valid_statuses = [ZPFState.NOT_FINISHED, ZPFState.REACHED_LIMIT]
-        if zpf_line.status in valid_statuses and step_results is not None:
+        if zpf_line.status in valid_statuses:
             new_point, _ = step_results
             zpf_line.append(new_point)
 
@@ -576,6 +582,7 @@ class MapStrategy:
                 "system_info": self.system_info,
                 "pdens": self.GLOBAL_MIN_PDENS,
                 "tol": self.GLOBAL_MIN_TOL,
+                "global_num_candidates": self.GLOBAL_MIN_NUM_CANDIDATES,
             }
 
             check_functions = [
