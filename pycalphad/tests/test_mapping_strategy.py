@@ -1521,6 +1521,23 @@ def test_composition_of_a_point_does_not_make_a_component_absent(load_database):
     np.testing.assert_allclose(sorted(T for T, _ in _invariant_temperatures(strategy)), [682.231, 699.648], atol=1e-2)
 
 
+@select_database("AlNa-06Zha.tdb")
+def test_composition_sets_of_one_phase_are_compared_at_a_composition_between_them(load_database):
+    """
+    Liquid Na with fcc Al meets the Al-rich liquid at 932.27 K. The check whether the Al-rich liquid is a new composition
+    set, or the liquid of the line again, solved the two at the composition of the liquid of the line, x(NA) = 1, where
+    Al is absent. Both ended as liquid Na, so the Al-rich liquid was not counted and the line went on.
+    """
+    dbf = load_database()
+    conds = {v.P: 1e5, v.N: 1, v.T: (900, 960, 5), v.X("NA"): (0, 1, 0.01)}
+    strategy = TielineStrategy(dbf, ["AL", "NA", "VA"], ["LIQUID", "FCC_A1"], conds)
+    strategy.add_nodes_from_conditions({v.P: 1e5, v.N: 1, v.T: 915, v.X("NA"): 0.5}, Direction.POSITIVE)
+    strategy.do_map()
+    invariants = _invariant_temperatures(strategy)
+    assert len(invariants) == 1 and invariants[0][1] == ["FCC_A1", "LIQUID", "LIQUID"]
+    np.testing.assert_allclose(invariants[0][0], 932.274, atol=1e-2)
+
+
 @select_database("LaO-23Nak.tdb")
 def test_transition_at_one_temperature_has_one_node_with_the_liquid(load_database):
     """
