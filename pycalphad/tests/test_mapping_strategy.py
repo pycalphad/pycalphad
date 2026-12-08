@@ -1473,6 +1473,21 @@ def test_composition_set_of_a_zpf_line_is_the_near_one_at_its_node(load_database
     np.testing.assert_allclose(min(fcc_ends), 0.9054, atol=1e-3)
 
 
+@select_database("CrNi-24Per.tdb")
+def test_node_where_a_composition_set_leaves_is_solved_from_the_last_point(load_database):
+    """
+    The step map of Cr-Ni at 300 K has two fcc from x(NI) = 0.9054 to 0.9958. The step past 0.9958 leaves the fcc
+    without amount at the composition of the other fcc, and two equal composition sets give no node.
+    """
+    dbf = load_database()
+    conds = {v.P: 1e5, v.N: 1, v.T: 300, v.X("NI"): (0, 1, 0.05)}
+    step = StepStrategy(dbf, ["CR", "NI", "VA"], ["BCC_A2", "FCC_A1"], conds)
+    step.do_map()
+    gap = [zpf_line for zpf_line in step.zpf_lines if zpf_line.stable_phases == ["FCC_A1", "FCC_A1"]]
+    assert [zpf_line.status for zpf_line in gap] == [ZPFState.NEW_NODE_FOUND]
+    np.testing.assert_allclose([gap[0].points[i].get_property(v.X("NI")) for i in (0, -1)], [0.9054, 0.9958], atol=1e-3)
+
+
 @select_database("LaO-23Nak.tdb")
 def test_transition_at_one_temperature_has_one_node_with_the_liquid(load_database):
     """
