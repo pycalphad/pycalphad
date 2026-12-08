@@ -18,6 +18,7 @@ from pycalphad.variables import ChemicalPotential, MoleFraction, SystemMolesType
 cdef double COMP_DIFFERENCE_TOL = constants.COMP_DIFFERENCE_TOL
 cdef double MIN_DRIVING_FORCE = constants.MIN_DRIVING_FORCE
 cdef double MIN_PHASE_AMOUNT = constants.MIN_PHASE_AMOUNT
+cdef double COMPOSITION_RESOLUTION = constants.COMPOSITION_RESOLUTION
 cdef double MIN_COMPOSITION = Conditions.minimum_composition
 cdef double FICTITIOUS_ENERGY = constants.FICTITIOUS_ENERGY
 
@@ -38,7 +39,7 @@ cdef int best_distinct_point(double[::1] driving_forces, const double[:, ::1] si
     cdef int idx, k, other
     cdef int best = -1
     cdef double distance
-    cdef bint distinct
+    cdef bint distinct, endmember
     cdef list ties = []
     for idx in range(start, stop):
         if best >= 0 and not (driving_forces[idx] > driving_forces[best]):
@@ -46,11 +47,16 @@ cdef int best_distinct_point(double[::1] driving_forces, const double[:, ::1] si
                 ties.append(idx)
             continue
         distinct = True
+        endmember = True
+        for k in range(num_dof):
+            if COMPOSITION_RESOLUTION < site_fractions[idx, k] < 1 - COMPOSITION_RESOLUTION:
+                endmember = False
+                break
         for other in taken:
             distance = 0
             for k in range(num_dof):
                 distance = max(distance, abs(site_fractions[idx, k] - site_fractions[other, k]))
-            if distance < MIN_SITE_FRACTION_DISTANCE:
+            if distance < MIN_SITE_FRACTION_DISTANCE and (distance == 0 or not endmember):
                 distinct = False
                 break
         if distinct and driving_forces[idx] == driving_forces[idx]:
