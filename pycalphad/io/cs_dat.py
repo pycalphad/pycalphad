@@ -1215,13 +1215,7 @@ def parse_phase_cef(toks, phase_name, phase_type, num_pure_elements, num_gibbs_c
     if sanitized_phase_type in ('SUBL',):
         num_subl = toks.parse(int)
         toks.end_record()
-        subl_atom_fracs = toks.parse_record(num_subl, float)
-        # some phases have number of atoms after a colon in the phase name, e.g. SIGMA:30
-        if len(phase_name.split(':')) > 1:
-            num_atoms = float(phase_name.split(':')[1])
-        else:
-            num_atoms = 1.0
-        subl_ratios = [num_atoms*subl_frac for subl_frac in subl_atom_fracs]
+        subl_ratios = toks.parse_record(num_subl, float)
         # read the data used to recover the mass, it's redundant and doesn't need to be stored
         subl_constituents = toks.parse_record(num_subl, int)
         constituent_array = []

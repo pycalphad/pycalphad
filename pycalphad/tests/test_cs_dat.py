@@ -152,3 +152,10 @@ def test_dummy_and_dormant_phases_are_left_out():
     assert set(Database.from_string(text.replace("#\n", "!\n"), fmt="dat").phases) == {"SLAG-LIQ"}
     attached = Database.from_string(re.sub(r"[ \t]+#$", "#", text, flags=re.MULTILINE), fmt="dat")
     assert {"SLAG-LIQ", "FEO#", "S#"} <= set(attached.phases)
+
+
+def test_number_after_a_colon_in_a_SUBL_phase_name_is_part_of_the_name():
+    """A number after a colon in a SUBL phase name, as in SIGMA:30, does not multiply the site ratios."""
+    text = _dat_text("FeTiVO.dat")
+    renamed = Database.from_string(text.replace("\n Hemasoln\n", "\n Hemasoln:5\n"), fmt="dat")
+    assert renamed.phases["HEMASOLN:5"].sublattices == Database.from_string(text, fmt="dat").phases["HEMASOLN"].sublattices
