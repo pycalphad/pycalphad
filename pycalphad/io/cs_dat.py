@@ -578,7 +578,10 @@ class Phase_SUBI(PhaseBase):
         for (i, j), endmember in zip(self.endmember_constituent_idxs, self.endmembers):
             cation, anion = cations[i - 1], anions[j - 1]
             if anion.charge == 0 and anion != v.Species("VA"):
-                neutral_copies.setdefault(anion.name, []).append(endmember.expr(gibbs_coefficient_idxs) / cation.charge)
+                # Divide each temperature interval, because a parameter must be a Piecewise to be written to a TDB
+                pieces = endmember.expr(gibbs_coefficient_idxs).args
+                copy = Piecewise(*((e / cation.charge, c) for e, c in zip(pieces[::2], pieces[1::2])))
+                neutral_copies.setdefault(anion.name, []).append(copy)
             else:
                 endmember.insert(dbf, self.phase_name, [[cation.name], [anion.name]], gibbs_coefficient_idxs)
         bounds = sorted({DEFAULT_T_MIN, *(iv.T_max for em in self.endmembers for iv in em.intervals)})
