@@ -226,7 +226,33 @@ def _detect_degenerate_phase(point: Point, new_cs: CompositionSet):
 
     return True
     
-def create_node_from_different_points(new_point: Point, orig_cs: list[CompositionSet], axis_vars : list[v.StateVariable]):
+def _keep_nearer_cs_on_line(added_cs: CompositionSet, line_cs: list[CompositionSet], last_point: Point):
+    """
+    At a node that adds a CS to a CS of the same phase, the CS of the zpf line takes the state of the added CS if that
+    state is nearer to its own state at the last point of the line, and the added CS takes the other state. A solve
+    from a point inside a miscibility gap can end with the two at either end of the gap
+
+    Parameters
+    ----------
+    added_cs : CompositionSet
+        CS that the node adds
+    line_cs : [CompositionSet]
+        CS of the zpf line at the node, in the order of last_point.stable_composition_sets
+    last_point : Point
+        Last point of the zpf line, or None (then nothing changes)
+    """
+    last_cs = [] if last_point is None else last_point.stable_composition_sets
+    same_phase = [(cs, last) for cs, last in zip(line_cs, last_cs) if cs.phase_record is added_cs.phase_record]
+    if len(same_phase) != 1 or len(line_cs) != len(last_cs):
+        return
+    own_cs, before = same_phase[0][0], np.asarray(same_phase[0][1].X)
+    if np.max(np.abs(np.asarray(added_cs.X) - before)) < np.max(np.abs(np.asarray(own_cs.X) - before)):
+        num_sv = own_cs.phase_record.num_statevars
+        own_dof = np.array(own_cs.dof)
+        own_cs.update(added_cs.dof[num_sv:], own_cs.NP, own_dof[:num_sv])
+        added_cs.update(own_dof[num_sv:], 0.0, own_dof[:num_sv])
+
+def create_node_from_different_points(new_point: Point, orig_cs: list[CompositionSet], axis_vars : list[v.StateVariable], last_point: Point = None):
     """
     Between two points with different composition sets (only 1 different CS)
     Compute the node, freeing up the axis var and solving for it
@@ -242,6 +268,10 @@ def create_node_from_different_points(new_point: Point, orig_cs: list[Compositio
     axis_vars : [v.StateVariable]
         Variables to free when node finding
         One variable per fixed composition set
+    last_point : Point
+        Point that the step to new_point came from, with the composition sets of orig_cs in their order
+        If a CS was added to a CS of the same phase, the one of the two that is nearer to the CS of this point stays
+        the CS of the zpf line (_keep_nearer_cs_on_line)
 
     Returns
     -------
@@ -294,6 +324,8 @@ def create_node_from_different_points(new_point: Point, orig_cs: list[Compositio
             return None
     except Exception:
         return None
+
+    _keep_nearer_cs_on_line(fixed_cs, prev_cs if phases_added else [], last_point)
 
     # Add axis var back
     for av in axis_vars:
