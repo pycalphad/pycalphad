@@ -270,6 +270,8 @@ def create_node_from_different_points(new_point: Point, orig_cs: list[Compositio
         One variable per fixed composition set
     last_point : Point
         Point that the step to new_point came from, with the composition sets of orig_cs in their order
+        If a CS was removed, the node is solved from the composition sets of this point, where all of them were in
+        equilibrium. The step leaves a CS that is no longer stable in an arbitrary state, which can be that of another CS
         If a CS was added to a CS of the same phase, the one of the two that is nearer to the CS of this point stays
         the CS of the zpf line (_keep_nearer_cs_on_line)
 
@@ -296,7 +298,10 @@ def create_node_from_different_points(new_point: Point, orig_cs: list[Compositio
     # Fix the unique CS
     if len(phases_added) == 1:
         fixed_cs = phases_added[0]
-    elif len(phases_removed) == 1:
+    elif last_point is not None:
+        orig_cs = new_cs = copy.deepcopy(last_point.stable_composition_sets)
+        fixed_cs = new_cs[prev_cs.index(phases_removed[0])]
+    else:
         fixed_cs = phases_removed[0]
         new_cs.append(fixed_cs)
 
