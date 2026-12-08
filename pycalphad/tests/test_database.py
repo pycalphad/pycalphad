@@ -392,6 +392,21 @@ SPECIES AL2                         AL2!
     assert species_dict['O-2'].charge == -2
 
 
+def test_writing_tdb_with_charges_of_a_dat_file():
+    """Species charges from a DAT file, such as 3.0, are written to TDB as integers, as in FE1/+3."""
+    text = files(pycalphad.tests.databases).joinpath("Viitala.dat").read_text()
+    # The SUBL phases of Viitala.dat without its MQMQA liquid, which a TDB file cannot describe
+    liquid, cucl = text.index("\n Liquidsoln\n"), text.index("\n CuCl\n SUBL\n")
+    header = "    8    5    0   21    3    4    3   11"
+    text = (text[:liquid] + text[cucl:]).replace(header, "    8    4    0    3    4    3   11")
+    dbf = Database.from_string(text, fmt="dat")
+    tdb = Database.from_string(dbf.to_string(fmt="tdb", if_incompatible="ignore"), fmt="tdb")
+    assert {sp.name: sp.charge for sp in tdb.species if sp.charge} == {"CL-1": -1, "CU+1": 1, "FE+3": 3, "ZN+2": 2}
+    mod_dat, mod_tdb = (Model(db, ["FE", "ZN", "CL", "VA"], "FEZNSOLN") for db in (dbf, tdb))
+    point = {**{y: 0.5 for y in mod_dat.site_fractions}, v.T: 600.0}
+    assert float(mod_tdb.GM.subs(point)) == pytest.approx(float(mod_dat.GM.subs(point)))
+
+
 def test_writing_tdb_with_species_gives_same_result():
     """Species defined in the tdb should be written back to the TDB correctly"""
     tdb_species_str = """
