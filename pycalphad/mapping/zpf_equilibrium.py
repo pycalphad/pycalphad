@@ -8,6 +8,7 @@ from pycalphad.core.solver import Solver
 from pycalphad.core.composition_set import CompositionSet
 from pycalphad.core.eqsolver import add_candidates
 from pycalphad.core.conditions import condition_rows
+from pycalphad.core.minimizer import refine
 from pycalphad.core.constants import STARTING_GRID_DENSITY, STARTING_GRID_LINE_POINTS
 from pycalphad.core.constants import COMP_DIFFERENCE_TOL
 from pycalphad.property_framework.computed_property import JanssonDerivative
@@ -72,11 +73,11 @@ def update_equilibrium_with_new_conditions(point: Point, new_conditions: dict[v.
     new_point = Point(new_conditions, np.array(results.chemical_potentials), [cs for cs in comp_sets if cs.fixed], [cs for cs in comp_sets if not cs.fixed])
     return new_point, orig_cs
 
-def _find_global_min_cs(point: Point, system_info: dict, pdens = None, tol = 1e-5):
+def _find_global_min_cs(point: Point, system_info: dict, pdens = None, tol = 1e-5, known = ()):
     """
     The composition set that an equilibrium calculation would add to the point, if any. The candidates are the grid
     points of each phase with the largest driving forces, minimized at the chemical potentials of the point
-    (add_candidates).
+    (add_candidates), and the `known` composition sets, minimized in the same way.
 
     Parameters
     ----------
@@ -88,6 +89,8 @@ def _find_global_min_cs(point: Point, system_info: dict, pdens = None, tol = 1e-
         Sampling density. By default that of the starting grid of an equilibrium calculation.
     tol : float
         Tolerance for whether a new CS is considered stable
+    known : [CompositionSet]
+        Composition sets near the point that the caller knows, for example those of the node that the point comes from
 
     Returns
     -------
@@ -107,6 +110,11 @@ def _find_global_min_cs(point: Point, system_info: dict, pdens = None, tol = 1e-
     composition_sets = list(point.stable_composition_sets)
     absent_elements = condition_rows(point.global_conditions, phase_records, chemical_potentials).absent_element_indices
     state_variables = map_utils.get_statevars_array(point.global_conditions, phase_records.state_variables)
+    for known_cs in known:
+        cs = CompositionSet(known_cs.phase_record)
+        cs.update(known_cs.dof[len(state_variables):], 0.0, state_variables)
+        refine(cs, chemical_potentials, absent_elements)
+        composition_sets.append(cs)
     add_candidates(composition_sets, phase_records, grid, (0,) * (grid.GM.ndim - 1), chemical_potentials,
                    absent_elements, state_variables, {}, {}, {}, False)
     cs = None
@@ -125,7 +133,7 @@ def _find_global_min_cs(point: Point, system_info: dict, pdens = None, tol = 1e-
         map_utils.update_cs_phase_frac(cs, 1.0)
         return cs, dG
     
-def find_global_min_point(point: Point, system_info: dict, pdens = None, tol = 1e-5):
+def find_global_min_point(point: Point, system_info: dict, pdens = None, tol = 1e-5, known = ()):
     """
     Checks global min on current point and attempts to find a new point 
     with a new composition set if current point is not global min
@@ -146,6 +154,8 @@ def find_global_min_point(point: Point, system_info: dict, pdens = None, tol = 1
         Sampling density
     tol : float
         Tolerance for whether a new CS is considered stable
+    known : [CompositionSet]
+        Composition sets that are candidates beside those of the grid (_find_global_min_cs)
 
     Returns
     -------
@@ -155,7 +165,7 @@ def find_global_min_point(point: Point, system_info: dict, pdens = None, tol = 1
 
     None : if point is global min or global min was unable to be found
     """
-    min_cs_result = _find_global_min_cs(point, system_info, pdens, tol)
+    min_cs_result = _find_global_min_cs(point, system_info, pdens, tol, known)
     if min_cs_result is None:
         return None
     else:

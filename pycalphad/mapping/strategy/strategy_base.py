@@ -10,7 +10,7 @@ from pycalphad.core.utils import instantiate_models, filter_phases, unpack_speci
 from pycalphad.core.composition_set import CompositionSet
 
 
-from pycalphad.mapping.primitives import ZPFLine, NodeQueue, Node, Point, ExitHint, Direction, ZPFState
+from pycalphad.mapping.primitives import ZPFLine, NodeQueue, Node, Point, ExitHint, Direction, ZPFState, _eq_compset
 from pycalphad.mapping.starting_points import point_from_equilibrium
 import pycalphad.mapping.zpf_equilibrium as zeq
 import pycalphad.mapping.zpf_checks as zchk
@@ -547,13 +547,15 @@ class MapStrategy:
                 exit_dirs.append(node.axis_direction)
         return exits, exit_dirs
 
-    def _test_direction(self, point: Point, axis_var: v.StateVariable, direction: Direction):
+    def _test_direction(self, point: Point, axis_var: v.StateVariable, direction: Direction, node: Node = None):
         """
         Given an axis variable and direction, test that we can step from the point
             If stepping doesn"t work, we continue to reduce the step size until it can (or until the step size is too small)
 
         We check whether stepping is possible by checking if equilibrium converged, if it"s still global min and if the number of phases stayed the same
             We"ll skip the other two checks (axis lims/distance and similar compositions) since technically, these are valid points that can be added
+
+        The composition sets of the node that the point leaves behind are candidates of the global min check: the point is an exit of the node in the direction in which they are not stable
         """
         # For stepping, there is no other variable
         # For tielines and isopleths, we keep track of the other av
@@ -576,6 +578,8 @@ class MapStrategy:
                 "system_info": self.system_info,
                 "pdens": self.GLOBAL_MIN_PDENS,
                 "tol": self.GLOBAL_MIN_TOL,
+                "known": [] if node is None else [cs for cs in node.stable_composition_sets
+                                                  if not any(_eq_compset(cs, kept) for kept in point.stable_composition_sets)],
             }
 
             check_functions = [
