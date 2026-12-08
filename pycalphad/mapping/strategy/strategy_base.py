@@ -8,6 +8,7 @@ from pycalphad import Database, variables as v
 from pycalphad.codegen.phase_record_factory import PhaseRecordFactory
 from pycalphad.core.utils import instantiate_models, filter_phases, unpack_species, get_pure_elements, get_state_variables
 from pycalphad.core.composition_set import CompositionSet
+from pycalphad.core.conditions import condition_rows
 
 
 from pycalphad.mapping.primitives import ZPFLine, NodeQueue, Node, Point, ExitHint, Direction, ZPFState, _eq_compset
@@ -86,13 +87,19 @@ class MapStrategy:
         self.num_fixed_potentials = len([key for key in self.conditions if isinstance(key, (v.IndependentPotential, v.ChemicalPotential)) and key not in self.axis_vars])
         self.phase_records = kwargs.get('phase_record_factory', PhaseRecordFactory(self.dbf, self.components, state_vars, self.models))
 
+        # A component is absent at all points of the map if the conditions beside the axes leave no amount of it. The
+        # composition of a point does not make a component absent: a composition set of the point with no amount can hold it.
+        fixed_conditions = {key: value for key, value in self.conditions.items() if key not in self.axis_vars}
+        num_elements = len(self.phase_records.nonvacant_elements)
+
         # In case we need to call pycalphad functions outside this class
         self.system_info = {
             "dbf": self.dbf,
             "comps": self.components,
             "phases": self.phases,
             "models": self.models,
-            "phase_records": self.phase_records
+            "phase_records": self.phase_records,
+            "absent_elements": condition_rows(fixed_conditions, self.phase_records, np.zeros(num_elements)).absent_element_indices,
         }
 
         self.zpf_lines: list[ZPFLine] = []

@@ -1506,6 +1506,21 @@ def test_exit_goes_where_the_other_composition_set_of_its_node_is_not_stable(loa
     assert sum(zpf_line.points[-1].global_conditions[v.T] == 4850 for zpf_line in strategy.zpf_lines) == 2
 
 
+@select_database("AlTe-19Shi.tdb")
+def test_composition_of_a_point_does_not_make_a_component_absent(load_database):
+    """
+    Te with Al2Te5 melts at 699.65 K. On the zpf line with Al2Te5 at zero amount, the composition is x(TE) = 1: a point
+    of the line, not a condition that leaves no Al. The global minimum check took Al for absent and did not find the
+    liquid until 12 K above the eutectic, which is too far from the line for a node.
+    """
+    dbf = load_database()
+    conds = {v.P: 1e5, v.N: 1, v.T: (670, 730, 2), v.X("TE"): (0.6, 1, 0.01)}
+    strategy = TielineStrategy(dbf, ["AL", "TE", "VA"], ["HEXAGONAL_A8", "AL2TE5", "AL2TE3_ALPHA", "LIQUID"], conds)
+    strategy.add_nodes_from_conditions({v.P: 1e5, v.N: 1, v.T: 675, v.X("TE"): 0.85}, Direction.POSITIVE)
+    strategy.do_map()
+    np.testing.assert_allclose(sorted(T for T, _ in _invariant_temperatures(strategy)), [682.231, 699.648], atol=1e-2)
+
+
 @select_database("LaO-23Nak.tdb")
 def test_transition_at_one_temperature_has_one_node_with_the_liquid(load_database):
     """
