@@ -880,15 +880,11 @@ def write_tdb(dbf, fd, groupby='subsystem', if_incompatible='warn', maxlen=78):
         output += "\n"
     for species in sorted(dbf.species, key=lambda s: s.name):
         if species.name not in dbf.elements:
-            # construct the charge part of the specie
-            if species.charge != 0:
-                if species.charge >0:
-                    charge_sign = '+'
-                else:
-                    charge_sign = ''
-                charge = '/{}{}'.format(charge_sign, species.charge)
-            else:
-                charge = ''
+            # TDB charges are integers, but species from other formats can have charges such as 3.0
+            if species.charge != int(species.charge):
+                raise ValueError(f"Species {species.name} has the charge {species.charge}, but TDB charges are "
+                                 "integers")
+            charge = f"/{int(species.charge):+d}" if species.charge else ""
             species_constituents = ''.join(['{}{}'.format(el, val) for el, val in sorted(species.constituents.items(), key=lambda t: t[0])])
             output += "SPECIES {0} {1}{2} !\n".format(species.name.upper(), species_constituents, charge)
     if len(dbf.species) > 0:

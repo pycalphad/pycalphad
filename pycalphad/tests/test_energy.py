@@ -4,9 +4,11 @@ correct abstract syntax tree for the energy.
 """
 
 import pytest
+from importlib.resources import files
 from symengine import S
 from pycalphad import Database, Model, ReferenceState
 from pycalphad.tests.fixtures import select_database, load_database
+import pycalphad.tests.databases
 from pycalphad.core.errors import DofError
 import pycalphad.variables as v
 import numpy as np
@@ -52,7 +54,7 @@ def calculate_output(model, variables, output, mode='sympy'):
     return prop(*[float(x) for x in variables.values()])
 
 
-def check_output(model, variables, output, known_value, mode='sympy'):
+def check_output(model, variables, output, known_value, mode='sympy', rtol=1e-5, atol=1e-8):
     "Check that our calculated quantity matches the known value."
     desired = calculate_output(model, variables, output, mode)
     known_value = np.array(known_value, dtype=np.complex128)
@@ -61,12 +63,12 @@ def check_output(model, variables, output, known_value, mode='sympy'):
     # we set it to a reasonably small number for energies and derivatives (in Joules)
     # An example where expected = 0, but known != 0 is for ideal mix xlogx terms
     # This 1e-8 value is also used in hyperplane, motivating the use here.
-    np.testing.assert_allclose(known_value, desired, rtol=1e-5, atol=1e-8)
+    np.testing.assert_allclose(known_value, desired, rtol=rtol, atol=atol)
 
 
-def check_energy(model, variables, known_value, mode='sympy'):
+def check_energy(model, variables, known_value, mode='sympy', rtol=1e-5, atol=1e-8):
     "Check that our calculated energy matches the known value."
-    check_output(model, variables, 'GM', known_value, mode=mode)
+    check_output(model, variables, 'GM', known_value, mode=mode, rtol=rtol, atol=atol)
 
 # PURE COMPONENT TESTS
 @select_database("alcrni.tdb")
@@ -977,15 +979,61 @@ def test_order_disorder_magnetic_ordering(load_database):
     check_energy(mod, subs_dict, 34659.484, mode='sympy')
 
 
+def test_DAT_magnetic_stoichiometric_phase():
+    """A magnetic stoichiometric phase of a DAT file has its magnetic energy (bcc Fe of Viitala.dat, not a dummy)."""
+    text = files(pycalphad.tests.databases).joinpath("Viitala.dat").read_text()
+    dbf = Database.from_string(text.replace(" Fe_bcc(s)               #\n", " Fe_bcc(s)\n"), fmt="dat")
+    mod = Model(dbf, ["FE"], "FE_BCC(S)")
+    for T, GM in ((800, -29906.589), (1200, -56619.573)):
+        check_energy(mod, {v.T: T, mod.site_fractions[0]: 1}, GM, rtol=0, atol=1e-2)
+
+
+def test_DAT_heat_capacity_description():
+    """A heat capacity (H298, S298, Cp) record with a transformation, here the melting of Si at 1685 K."""
+    text = """ Si
+    1    1    0    1
+ Si
+    28.0860
+   6   1   2   3   4   5   6
+   1   1
+ Si
+  7 2   1.0
+ 0.00000000      18.819600
+  1685.0000      22.823720     0.38576480E-02 0.00000000     -353966.40
+  50208.000
+  3492.0000      27.196000     0.00000000     0.00000000     0.00000000
+"""
+    mod = Model(Database.from_string(text, fmt="dat"), ["SI"], "SI")
+    for T, GM in ((1000, -30390.48480857969), (2000, -97700.08469347254)):
+        check_energy(mod, {v.T: T, mod.site_fractions[0]: 1}, GM, rtol=1e-12)
+
+
+@select_database("Equilipy_AlFeSi_99Liu_v84.dat")
+def test_DAT_functions_format(load_database):
+    """A DAT file of the functions format (L and F in the title), with species that are sums of functions."""
+    mod = Model(load_database(), ["AL", "FE", "SI"], "LIQUID")
+    y = {sf.species.name: sf for sf in mod.site_fractions}
+    for T, x, GM in ((1800, (0.4, 0.3, 0.3), -130261.66838397465), (1200, (0.85, 0.05, 0.1), -64169.54416161416)):
+        check_energy(mod, {v.T: T, y["AL"]: x[0], y["FE"]: x[1], y["SI"]: x[2]}, GM, rtol=1e-12)
+
+
+@select_database("Equilipy_CaO-Al2O3-SiO2.dat")
+def test_DAT_QKTO_species_with_a_colon_in_its_name(load_database):
+    """A QKTO species whose name has a colon, (AL2O3):2, is one constituent with its own Gibbs energy."""
+    mod = Model(load_database(), ["CA", "AL", "O"], "CUBIC")
+    y = {sf.species.name: sf for sf in mod.site_fractions}
+    check_energy(mod, {v.T: 1800, y["CAO"]: 0.8, y["(AL2O3):2"]: 0.2}, -382839.958, rtol=0, atol=1e-2)
+
+
 @select_database("Viitala.dat")
 def test_MQMQA_site_fraction_energy(load_database):
     dbf = load_database()
-    ZN =  v.Species("ZN+2.0", constituents={"ZN": 1.0}, charge=2)
-    FE2 = v.Species("FE+2.0", constituents={"FE": 1.0}, charge=2)
-    FE3 = v.Species("FE+3.0", constituents={"FE": 1.0}, charge=3)
-    CU1 = v.Species("CU+1.0", constituents={"CU": 1.0}, charge=1)
-    CU2 = v.Species("CU+2.0", constituents={"CU": 1.0}, charge=2)
-    CL =  v.Species("CL-1.0", constituents={"CL": 1.0}, charge=-1)
+    ZN =  v.Species("ZN+2", constituents={"ZN": 1.0}, charge=2)
+    FE2 = v.Species("FE+2", constituents={"FE": 1.0}, charge=2)
+    FE3 = v.Species("FE+3", constituents={"FE": 1.0}, charge=3)
+    CU1 = v.Species("CU+1", constituents={"CU": 1.0}, charge=1)
+    CU2 = v.Species("CU+2", constituents={"CU": 1.0}, charge=2)
+    CL =  v.Species("CL-1", constituents={"CL": 1.0}, charge=-1)
 
     mod = ModelMQMQA(dbf, ["CU", "ZN", "FE", "CL"], "LIQUIDSOLN")
 
@@ -1007,7 +1055,7 @@ def test_MQMQA_site_fraction_energy(load_database):
                 v.T: 800
                 }
 
-    check_energy(mod, subs_dict, -1.47867E+05, mode="sympy")
+    check_energy(mod, subs_dict, -147866.81252565808, mode="sympy", rtol=0, atol=1e-3)
     assert np.isclose(float(mod.moles("CU").subs(subs_dict)), 0.07692307692,1e-5)
     assert np.isclose(float(mod.moles("CL").subs(subs_dict)), 0.6923076923,1e-5)
     assert np.isclose(float(mod.moles("ZN").subs(subs_dict)), 0.07692307692,1e-5)
@@ -1018,11 +1066,11 @@ def test_MQMQA_site_fraction_energy(load_database):
 def test_MQMQA_SUBQ_Q_mixing_1000K(load_database):
     dbf = load_database()
 
-    FE2 = v.Species("FE2++2.0", constituents={"FE": 2.0}, charge=2)
-    FE3 = v.Species("FE3++3.0", constituents={"FE": 3.0}, charge=3)
-    SB3 = v.Species("SB3++3.0", constituents={"SB": 3.0}, charge=3)
-    O = v.Species("O-2.0", constituents={"O": 1.0}, charge=-2)
-    S = v.Species("S-2.0", constituents={"S": 1.0}, charge=-2)
+    FE2 = v.Species("FE+2", constituents={"FE": 1.0}, charge=2)
+    FE3 = v.Species("FE+3", constituents={"FE": 1.0}, charge=3)
+    SB3 = v.Species("SB+3", constituents={"SB": 1.0}, charge=3)
+    O = v.Species("O-2", constituents={"O": 1.0}, charge=-2)
+    S = v.Species("S-2", constituents={"S": 1.0}, charge=-2)
     mod = ModelMQMQA(dbf, ["FE", "SB", "O", "S"], "SLAG-LIQ")
 
     assert FE2 in mod.cations
@@ -1053,7 +1101,7 @@ def test_MQMQA_SUBQ_Q_mixing_1000K(load_database):
         v.T: 1000.0,
     }
 
-    check_energy(mod, subs_dict, -1.31831E+05, mode="sympy")  # Thermochimica energy
+    check_energy(mod, subs_dict, -131831.08376621327, mode="sympy", rtol=0, atol=0.05)
     assert np.isclose(float(mod.moles("FE").subs(subs_dict)), 0.2, 1e-5)
     assert np.isclose(float(mod.moles("SB").subs(subs_dict)), 0.2, 1e-5)
     assert np.isclose(float(mod.moles("O").subs(subs_dict)), 0.3, 1e-5)
@@ -1063,11 +1111,11 @@ def test_MQMQA_SUBQ_Q_mixing_1000K(load_database):
 def test_MQMQA_SUBQ_Q_mixing_1000K_FACTSAGE(load_database):
     dbf = load_database()
 
-    FE2 = v.Species("FE2++2.0", constituents={"FE": 2.0}, charge=2)
-    FE3 = v.Species("FE3++3.0", constituents={"FE": 3.0}, charge=3)
-    SB3 = v.Species("SB3++3.0", constituents={"SB": 3.0}, charge=3)
-    O = v.Species("O-2.0", constituents={"O": 1.0}, charge=-2)
-    S = v.Species("S-2.0", constituents={"S": 1.0}, charge=-2)
+    FE2 = v.Species("FE+2", constituents={"FE": 1.0}, charge=2)
+    FE3 = v.Species("FE+3", constituents={"FE": 1.0}, charge=3)
+    SB3 = v.Species("SB+3", constituents={"SB": 1.0}, charge=3)
+    O = v.Species("O-2", constituents={"O": 1.0}, charge=-2)
+    S = v.Species("S-2", constituents={"S": 1.0}, charge=-2)
     mod = ModelMQMQA(dbf, ["FE", "SB", "O", "S"], "SLAG-LIQ")
 
     assert FE2 in mod.cations
@@ -1098,7 +1146,7 @@ def test_MQMQA_SUBQ_Q_mixing_1000K_FACTSAGE(load_database):
         v.T: 1000.0,
     }
     print(mod.GM.subs(subs_dict))
-    check_energy(mod, subs_dict, -131831.0, mode="sympy")  # FactSage energy, from Max
+    check_energy(mod, subs_dict, -131831.0, mode="sympy", rtol=0, atol=0.5)
     assert np.isclose(float(mod.moles("FE").subs(subs_dict)), 0.2, 1e-5)
     assert np.isclose(float(mod.moles("SB").subs(subs_dict)), 0.2, 1e-5)
     assert np.isclose(float(mod.moles("O").subs(subs_dict)), 0.3, 1e-5)
@@ -1109,11 +1157,11 @@ def test_MQMQA_SUBQ_Q_mixing_1000K_FACTSAGE(load_database):
 def test_MQMQA_SUBQ_Q_mixing_400K(load_database):
     dbf = load_database()
 
-    FE2 = v.Species("FE2++2.0", constituents={"FE": 2.0}, charge=2)
-    FE3 = v.Species("FE3++3.0", constituents={"FE": 3.0}, charge=3)
-    SB3 = v.Species("SB3++3.0", constituents={"SB": 3.0}, charge=3)
-    O = v.Species("O-2.0", constituents={"O": 1.0}, charge=-2)
-    S = v.Species("S-2.0", constituents={"S": 1.0}, charge=-2)
+    FE2 = v.Species("FE+2", constituents={"FE": 1.0}, charge=2)
+    FE3 = v.Species("FE+3", constituents={"FE": 1.0}, charge=3)
+    SB3 = v.Species("SB+3", constituents={"SB": 1.0}, charge=3)
+    O = v.Species("O-2", constituents={"O": 1.0}, charge=-2)
+    S = v.Species("S-2", constituents={"S": 1.0}, charge=-2)
     mod = ModelMQMQA(dbf, ["FE", "SB", "O", "S"], "SLAG-LIQ")
 
     assert FE2 in mod.cations
@@ -1144,7 +1192,7 @@ def test_MQMQA_SUBQ_Q_mixing_400K(load_database):
         v.T: 400.0,
     }
 
-    check_energy(mod, subs_dict, -9.60740E+04, mode="sympy")  # Thermochimica energy
+    check_energy(mod, subs_dict, -96074.0362577415, mode="sympy", rtol=0, atol=0.05)
     assert np.isclose(float(mod.moles("FE").subs(subs_dict)), 0.2, 1e-5)
     assert np.isclose(float(mod.moles("SB").subs(subs_dict)), 0.2, 1e-5)
     assert np.isclose(float(mod.moles("O").subs(subs_dict)), 0.3, 1e-5)
@@ -1155,11 +1203,11 @@ def test_MQMQA_SUBQ_Q_mixing_400K(load_database):
 def test_MQMQA_SUBQ_Q_mixing_Sb_O_S_400K(load_database):
     dbf = load_database()
 
-    FE2 = v.Species("FE2++2.0", constituents={"FE": 2.0}, charge=2)
-    FE3 = v.Species("FE3++3.0", constituents={"FE": 3.0}, charge=3)
-    SB3 = v.Species("SB3++3.0", constituents={"SB": 3.0}, charge=3)
-    O = v.Species("O-2.0", constituents={"O": 1.0}, charge=-2)
-    S = v.Species("S-2.0", constituents={"S": 1.0}, charge=-2)
+    FE2 = v.Species("FE+2", constituents={"FE": 1.0}, charge=2)
+    FE3 = v.Species("FE+3", constituents={"FE": 1.0}, charge=3)
+    SB3 = v.Species("SB+3", constituents={"SB": 1.0}, charge=3)
+    O = v.Species("O-2", constituents={"O": 1.0}, charge=-2)
+    S = v.Species("S-2", constituents={"S": 1.0}, charge=-2)
     mod = ModelMQMQA(dbf, ["SB", "O", "S"], "SLAG-LIQ")
 
     assert FE2 not in mod.cations
@@ -1175,7 +1223,7 @@ def test_MQMQA_SUBQ_Q_mixing_Sb_O_S_400K(load_database):
         v.T: 400.0,
     }
 
-    check_energy(mod, subs_dict, -8.04978E+04, mode="sympy")  # Thermochimica energy
+    check_energy(mod, subs_dict, -80497.81927905652, mode="sympy", rtol=0, atol=1e-3)
     assert np.isclose(float(mod.moles("SB").subs(subs_dict)), 0.4, 1e-5)
     assert np.isclose(float(mod.moles("O").subs(subs_dict)), 0.3, 1e-5)
     assert np.isclose(float(mod.moles("S").subs(subs_dict)), 0.3, 1e-5)
@@ -1190,9 +1238,9 @@ def test_DAT_coordination_numbers_are_order_invariant(load_database):
     """
     dbf = load_database()
 
-    F = v.Species('F-1.0',constituents={'F':1.0}, charge=-1)
-    K = v.Species('K+1.0',constituents={'K':1.0}, charge=1)
-    NI = v.Species('NI+2.0',constituents={'NI':1.0}, charge=2)
+    F = v.Species('F-1',constituents={'F':1.0}, charge=-1)
+    K = v.Species('K+1',constituents={'K':1.0}, charge=1)
+    NI = v.Species('NI+2',constituents={'NI':1.0}, charge=2)
     mod = ModelMQMQA(dbf, ["K", "NI", "F"], "LIQUID2")
 
     assert K in mod.cations
@@ -1204,7 +1252,7 @@ def test_DAT_coordination_numbers_are_order_invariant(load_database):
               mod._X_ijkl(K,K,F,F):0.10462262121293306,
               v.T: 1600}
 
-    check_energy(mod, subs_dict, -3.35720E+05, mode="sympy")  # Thermochimica energy
+    check_energy(mod, subs_dict, -335720.42659295164, mode="sympy", rtol=0, atol=1e-3)
     assert np.isclose(float(mod.moles("K").subs(subs_dict)), 0.2, 1e-5)
     assert np.isclose(float(mod.moles("NI").subs(subs_dict)), 0.2, 1e-5)
     assert np.isclose(float(mod.moles("F").subs(subs_dict)), 0.6, 1e-5)
@@ -1213,11 +1261,11 @@ def test_DAT_coordination_numbers_are_order_invariant(load_database):
 def test_MQMQA_SUBQ_Q_mixing_Sb_O_S_1000K(load_database):
     dbf = load_database()
 
-    FE2 = v.Species("FE2++2.0", constituents={"FE": 2.0}, charge=2)
-    FE3 = v.Species("FE3++3.0", constituents={"FE": 3.0}, charge=3)
-    SB3 = v.Species("SB3++3.0", constituents={"SB": 3.0}, charge=3)
-    O = v.Species("O-2.0", constituents={"O": 1.0}, charge=-2)
-    S = v.Species("S-2.0", constituents={"S": 1.0}, charge=-2)
+    FE2 = v.Species("FE+2", constituents={"FE": 1.0}, charge=2)
+    FE3 = v.Species("FE+3", constituents={"FE": 1.0}, charge=3)
+    SB3 = v.Species("SB+3", constituents={"SB": 1.0}, charge=3)
+    O = v.Species("O-2", constituents={"O": 1.0}, charge=-2)
+    S = v.Species("S-2", constituents={"S": 1.0}, charge=-2)
     mod = ModelMQMQA(dbf, ["SB", "O", "S"], "SLAG-LIQ")
 
     assert FE2 not in mod.cations
@@ -1233,7 +1281,7 @@ def test_MQMQA_SUBQ_Q_mixing_Sb_O_S_1000K(load_database):
         v.T: 1000.0,
     }
 
-    check_energy(mod, subs_dict, -1.18391E+05, mode="sympy")  # Thermochimica energy
+    check_energy(mod, subs_dict, -118391.48437701706, mode="sympy", rtol=0, atol=1e-3)
     assert np.isclose(float(mod.moles("SB").subs(subs_dict)), 0.4, 1e-5)
     assert np.isclose(float(mod.moles("O").subs(subs_dict)), 0.3, 1e-5)
     assert np.isclose(float(mod.moles("S").subs(subs_dict)), 0.3, 1e-5)
@@ -1243,11 +1291,11 @@ def test_MQMQA_SUBQ_Q_mixing_Sb_O_S_1000K(load_database):
 def test_MQMQA_SUBQ_Q_mixing_Fe_O_S(load_database):
     dbf = load_database()
 
-    FE2 = v.Species("FE2++2.0", constituents={"FE": 2.0}, charge=2)
-    FE3 = v.Species("FE3++3.0", constituents={"FE": 3.0}, charge=3)
-    SB3 = v.Species("SB3++3.0", constituents={"SB": 3.0}, charge=3)
-    O = v.Species("O-2.0", constituents={"O": 1.0}, charge=-2)
-    S = v.Species("S-2.0", constituents={"S": 1.0}, charge=-2)
+    FE2 = v.Species("FE+2", constituents={"FE": 1.0}, charge=2)
+    FE3 = v.Species("FE+3", constituents={"FE": 1.0}, charge=3)
+    SB3 = v.Species("SB+3", constituents={"SB": 1.0}, charge=3)
+    O = v.Species("O-2", constituents={"O": 1.0}, charge=-2)
+    S = v.Species("S-2", constituents={"S": 1.0}, charge=-2)
     mod = ModelMQMQA(dbf, ["FE", "O", "S"], "SLAG-LIQ")
 
     assert FE2 in mod.cations
@@ -1269,7 +1317,7 @@ def test_MQMQA_SUBQ_Q_mixing_Fe_O_S(load_database):
         v.T: 1000.0,
     }
 
-    check_energy(mod, subs_dict, -1.37905E+05, mode="sympy")  # Thermochimica energy
+    check_energy(mod, subs_dict, -137904.79685056745, mode="sympy", rtol=0, atol=1e-3)
     assert np.isclose(float(mod.moles("FE").subs(subs_dict)), 0.4, 1e-5)
     assert np.isclose(float(mod.moles("O").subs(subs_dict)), 0.3, 1e-5)
     assert np.isclose(float(mod.moles("S").subs(subs_dict)), 0.3, 1e-5)
@@ -1278,11 +1326,11 @@ def test_MQMQA_SUBQ_Q_mixing_Fe_O_S(load_database):
 def test_MQMQA_SUBQ_Q_mixing_Fe_O_S_2(load_database):
     dbf = load_database()
 
-    FE2 = v.Species("FE2++2.0", constituents={"FE": 2.0}, charge=2)
-    FE3 = v.Species("FE3++3.0", constituents={"FE": 3.0}, charge=3)
-    SB3 = v.Species("SB3++3.0", constituents={"SB": 3.0}, charge=3)
-    O = v.Species("O-2.0", constituents={"O": 1.0}, charge=-2)
-    S = v.Species("S-2.0", constituents={"S": 1.0}, charge=-2)
+    FE2 = v.Species("FE+2", constituents={"FE": 1.0}, charge=2)
+    FE3 = v.Species("FE+3", constituents={"FE": 1.0}, charge=3)
+    SB3 = v.Species("SB+3", constituents={"SB": 1.0}, charge=3)
+    O = v.Species("O-2", constituents={"O": 1.0}, charge=-2)
+    S = v.Species("S-2", constituents={"S": 1.0}, charge=-2)
     mod = ModelMQMQA(dbf, ["FE", "O", "S"], "SLAG-LIQ")
 
     assert FE2 in mod.cations
@@ -1304,7 +1352,7 @@ def test_MQMQA_SUBQ_Q_mixing_Fe_O_S_2(load_database):
         v.T: 1000.0,
     }
 
-    check_energy(mod, subs_dict, -1.39362E+05, mode="sympy")  # Thermochimica energy
+    check_energy(mod, subs_dict, -139361.37026143455, mode="sympy", rtol=0, atol=0.05)
     assert np.isclose(float(mod.moles("FE").subs(subs_dict)), 0.45, 1e-5)
     assert np.isclose(float(mod.moles("O").subs(subs_dict)), 0.275, 1e-5)
     assert np.isclose(float(mod.moles("S").subs(subs_dict)), 0.275, 1e-5)
@@ -1314,11 +1362,11 @@ def test_MQMQA_SUBQ_Q_mixing_Fe_O_S_2(load_database):
 def test_MQMQA_SUBQ_Q_mixing_Fe3_Sb_S(load_database):
     dbf = load_database()
 
-    FE2 = v.Species("FE2++2.0", constituents={"FE": 2.0}, charge=2)
-    FE3 = v.Species("FE3++3.0", constituents={"FE": 3.0}, charge=3)
-    SB3 = v.Species("SB3++3.0", constituents={"SB": 3.0}, charge=3)
-    O = v.Species("O-2.0", constituents={"O": 1.0}, charge=-2)
-    S = v.Species("S-2.0", constituents={"S": 1.0}, charge=-2)
+    FE2 = v.Species("FE+2", constituents={"FE": 1.0}, charge=2)
+    FE3 = v.Species("FE+3", constituents={"FE": 1.0}, charge=3)
+    SB3 = v.Species("SB+3", constituents={"SB": 1.0}, charge=3)
+    O = v.Species("O-2", constituents={"O": 1.0}, charge=-2)
+    S = v.Species("S-2", constituents={"S": 1.0}, charge=-2)
     mod = ModelMQMQA(dbf, ["FE", "SB", "S"], "SLAG-LIQ")
 
     assert FE2 in mod.cations
@@ -1337,7 +1385,7 @@ def test_MQMQA_SUBQ_Q_mixing_Fe3_Sb_S(load_database):
         v.T: 1000.0,
     }
 
-    check_energy(mod, subs_dict, -6.76687E+04, mode="sympy")  # Thermochimica energy
+    check_energy(mod, subs_dict, -67668.66668189518, mode="sympy", rtol=0, atol=1e-3)
     assert np.isclose(float(mod.moles("FE").subs(subs_dict)), 0.2, 1e-5)
     assert np.isclose(float(mod.moles("SB").subs(subs_dict)), 0.2, 1e-5)
     assert np.isclose(float(mod.moles("S").subs(subs_dict)), 0.6, 1e-5)
@@ -1347,11 +1395,11 @@ def test_MQMQA_SUBQ_Q_mixing_Fe3_Sb_S(load_database):
 def test_MQMQA_SUBQ_Q_mixing_Fe3_Sb_O(load_database):
     dbf = load_database()
 
-    FE2 = v.Species("FE2++2.0", constituents={"FE": 2.0}, charge=2)
-    FE3 = v.Species("FE3++3.0", constituents={"FE": 3.0}, charge=3)
-    SB3 = v.Species("SB3++3.0", constituents={"SB": 3.0}, charge=3)
-    O = v.Species("O-2.0", constituents={"O": 1.0}, charge=-2)
-    S = v.Species("S-2.0", constituents={"S": 1.0}, charge=-2)
+    FE2 = v.Species("FE+2", constituents={"FE": 1.0}, charge=2)
+    FE3 = v.Species("FE+3", constituents={"FE": 1.0}, charge=3)
+    SB3 = v.Species("SB+3", constituents={"SB": 1.0}, charge=3)
+    O = v.Species("O-2", constituents={"O": 1.0}, charge=-2)
+    S = v.Species("S-2", constituents={"S": 1.0}, charge=-2)
     mod = ModelMQMQA(dbf, ["FE", "SB", "O"], "SLAG-LIQ")
 
     assert FE2 in mod.cations
@@ -1370,7 +1418,7 @@ def test_MQMQA_SUBQ_Q_mixing_Fe3_Sb_O(load_database):
         v.T: 1000.00,
     }
 
-    check_energy(mod, subs_dict, -1.86322E+05, mode="sympy")  # Thermochimica energy
+    check_energy(mod, subs_dict, -186322.34565258535, mode="sympy", rtol=0, atol=1e-3)
     assert np.isclose(float(mod.moles("FE").subs(subs_dict)), 0.2, 1e-5)
     assert np.isclose(float(mod.moles("SB").subs(subs_dict)), 0.2, 1e-5)
     assert np.isclose(float(mod.moles("O").subs(subs_dict)), 0.6, 1e-5)
@@ -1380,11 +1428,11 @@ def test_MQMQA_SUBQ_Q_mixing_Fe3_Sb_O(load_database):
 def test_MQMQA_SUBQ_Q_mixing_Fe2_Fe3_Sb_S(load_database):
     dbf = load_database()
 
-    FE2 = v.Species("FE2++2.0", constituents={"FE": 2.0}, charge=2)
-    FE3 = v.Species("FE3++3.0", constituents={"FE": 3.0}, charge=3)
-    SB3 = v.Species("SB3++3.0", constituents={"SB": 3.0}, charge=3)
-    O = v.Species("O-2.0", constituents={"O": 1.0}, charge=-2)
-    S = v.Species("S-2.0", constituents={"S": 1.0}, charge=-2)
+    FE2 = v.Species("FE+2", constituents={"FE": 1.0}, charge=2)
+    FE3 = v.Species("FE+3", constituents={"FE": 1.0}, charge=3)
+    SB3 = v.Species("SB+3", constituents={"SB": 1.0}, charge=3)
+    O = v.Species("O-2", constituents={"O": 1.0}, charge=-2)
+    S = v.Species("S-2", constituents={"S": 1.0}, charge=-2)
     mod = ModelMQMQA(dbf, ["FE", "SB", "S"], "SLAG-LIQ")
 
     assert FE2 in mod.cations
@@ -1403,7 +1451,7 @@ def test_MQMQA_SUBQ_Q_mixing_Fe2_Fe3_Sb_S(load_database):
         v.T: 1000.0,
     }
 
-    check_energy(mod, subs_dict, -7.82909E+04, mode="sympy")  # Thermochimica energy
+    check_energy(mod, subs_dict, -78290.94927074689, mode="sympy", rtol=0, atol=0.05)
     assert np.isclose(float(mod.moles("FE").subs(subs_dict)), 3.0000E-01, 1e-5)
     assert np.isclose(float(mod.moles("SB").subs(subs_dict)), 0.13333333, 1e-5)
     assert np.isclose(float(mod.moles("S").subs(subs_dict)), 0.56666667, 1e-5)
@@ -1412,11 +1460,11 @@ def test_MQMQA_SUBQ_Q_mixing_Fe2_Fe3_Sb_S(load_database):
 def test_MQMQA_SUBQ_Q_mixing_Fe2_Fe3_Sb_O(load_database):
     dbf = load_database()
 
-    FE2 = v.Species("FE2++2.0", constituents={"FE": 2.0}, charge=2)
-    FE3 = v.Species("FE3++3.0", constituents={"FE": 3.0}, charge=3)
-    SB3 = v.Species("SB3++3.0", constituents={"SB": 3.0}, charge=3)
-    O = v.Species("O-2.0", constituents={"O": 1.0}, charge=-2)
-    S = v.Species("S-2.0", constituents={"S": 1.0}, charge=-2)
+    FE2 = v.Species("FE+2", constituents={"FE": 1.0}, charge=2)
+    FE3 = v.Species("FE+3", constituents={"FE": 1.0}, charge=3)
+    SB3 = v.Species("SB+3", constituents={"SB": 1.0}, charge=3)
+    O = v.Species("O-2", constituents={"O": 1.0}, charge=-2)
+    S = v.Species("S-2", constituents={"S": 1.0}, charge=-2)
     mod = ModelMQMQA(dbf, ["FE", "SB", "O"], "SLAG-LIQ")
 
     assert FE2 in mod.cations
@@ -1435,10 +1483,222 @@ def test_MQMQA_SUBQ_Q_mixing_Fe2_Fe3_Sb_O(load_database):
         v.T: 1000.00,
     }
 
-    check_energy(mod, subs_dict, -1.83603E+05, mode="sympy")  # Thermochimica energy
+    check_energy(mod, subs_dict, -183603.35342218526, mode="sympy", rtol=0, atol=0.05)
     assert np.isclose(float(mod.moles("FE").subs(subs_dict)), 3.0000E-01, 1e-5)
     assert np.isclose(float(mod.moles("SB").subs(subs_dict)), 0.13333333, 1e-5)
     assert np.isclose(float(mod.moles("O").subs(subs_dict)), 0.56666667, 1e-5)
+
+
+def _dat_text(name):
+    return files(pycalphad.tests.databases).joinpath(name).read_text()
+
+
+def _quadruplet_fractions(mod, fractions):
+    """Site fractions of an MQMQA model from quadruplet fractions keyed by constituent names."""
+    species = {s.name: s for s in mod.cations + mod.anions}
+    return {mod._X_ijkl(*(species[name] for name in quadruplet)): y for quadruplet, y in fractions.items()}
+
+
+def _excess_record(code, constituents, exponents, additional=(0, 0), L=-30000.0, metadata=(0.0,) * 12):
+    """An MQMQA excess parameter record of a DAT file, with the line giving its number of constituents."""
+    return (f"   {4 if code == 'R' else 3}\n {code}   {'   '.join(map(str, constituents))}   {'   '.join(map(str, exponents))}\n"
+            f" {'   '.join(map(str, metadata[:6]))}\n {'   '.join(map(str, metadata[6:]))}\n"
+            f"   {additional[0]}   {additional[1]} {L}     0.00000000     0.00000000     0.00000000\n 0.00000000     0.00000000\n")
+
+
+def _clalna(*records, overrides=()):
+    """ClAlNa.dat with excess records and chemical group overrides added to its liquid (Na 1, Al 2, Al2 3 // Cl 4, Va 5)."""
+    end = (f"  -{len(overrides)}\n" + "".join(o + "\n" for o in overrides)) if overrides else "   0\n"
+    return _dat_text("ClAlNa.dat").replace("   0\n Na_solid(s)\n", "".join(records) + end + " Na_solid(s)\n")
+
+
+# Al, Al2 // Cl, Va liquid of ClAlNa.dat at 1000 K and x(Al) = 0.4
+CLALNA_AL_CL_VA = {
+    ("AL2+6", "AL2+6", "CL-1", "CL-1"): 0.1531264125954036, ("AL2+6", "AL2+6", "CL-1", "VA-1"): 0.2748488128710614,
+    ("AL2+6", "AL2+6", "VA-1", "VA-1"): 0.12333252744618751, ("AL2+6", "AL+3", "CL-1", "CL-1"): 0.07226746499783841,
+    ("AL2+6", "AL+3", "CL-1", "VA-1"): 0.18825199931140227, ("AL2+6", "AL+3", "VA-1", "VA-1"): 0.11937337899397767,
+    ("AL+3", "AL+3", "CL-1", "CL-1"): 0.008526593130779194, ("AL+3", "AL+3", "CL-1", "VA-1"): 0.03138747945258989,
+    ("AL+3", "AL+3", "VA-1", "VA-1"): 0.02888533120076006,
+}
+
+
+def test_MQMQA_dimer_and_vacancy_constituents():
+    """Al2 dimers and vacancies in the Al-Cl liquid, where Al has Z = 4.8 towards Cl and 6 towards Va."""
+    mod = ModelMQMQA(Database.from_string(_dat_text("ClAlNa.dat"), fmt="dat"), ["AL", "CL", "VA"], "MSSOLN")
+    subs = {**_quadruplet_fractions(mod, CLALNA_AL_CL_VA), v.T: 1000.0}
+    check_energy(mod, subs, -197986.28720757554, mode="sympy", rtol=0, atol=1e-2)
+    assert np.isclose(float(mod.moles("AL").subs(subs)), 0.4, rtol=0, atol=1e-8)
+    assert np.isclose(float(mod.moles("CL").subs(subs)), 0.6, rtol=0, atol=1e-8)
+
+
+def test_MQMQA_records_with_decreasing_indices_or_non_neutral_pure_quadruplet_coordinations():
+    """A record for quadruplet 3 2 4 4 and a non-neutral anion coordination number of pure AlCl3 have no effect."""
+    text = (_dat_text("ClAlNa.dat").replace(" SUBQ\n   6   8\n", " SUBQ\n   6   9\n")
+            .replace("   2   3   4   4  4.8000000      6.0000000      1.2307692      1.2307692\n",
+                     "   2   3   4   4  4.8000000      6.0000000      1.2307692      1.2307692\n   3   2   4   4  3.0   3.0   1.0   1.0\n")
+            .replace("   2   2   4   4  4.8000000      4.8000000      1.6000000      1.6000000", "   2   2   4   4  4.8   4.8   2.4   2.4"))
+    with pytest.warns(UserWarning, match="Ignoring the record for quadruplet 3 2 4 4"), pytest.warns(UserWarning, match="anion coordination number 2.4"):
+        dbf = Database.from_string(text, fmt="dat")
+    mod = ModelMQMQA(dbf, ["AL", "CL", "VA"], "MSSOLN")
+    check_energy(mod, {**_quadruplet_fractions(mod, CLALNA_AL_CL_VA), v.T: 1000.0}, -197986.28720757554, mode="sympy", rtol=0, atol=1e-2)
+
+
+def test_MQMQA_pair_records_out_of_pair_index_order():
+    """Pair records fill the pair-index columns in file order, not by their names. With the KF and NiF2 records
+    swapped, KF fills the column of the 2+ cation, and the atom amounts come from the pair records."""
+    text = _dat_text("KF-NIF2_switched.dat")
+    i, j, k = (text.index(s) for s in ("\n NiF2\n", "\n KF\n", "\n   2   1\n Ni "))
+    with pytest.warns(UserWarning, match="not charge-balanced|is named"):
+        dbf = Database.from_string(text[:i] + text[j:k] + text[i:j] + text[k:], fmt="dat")
+    mod = ModelMQMQA(dbf, ["F", "K", "NI"], "LIQUID2")
+    y = {("K+2", "K+2", "F-1", "F-1"): 0.9208982009144802, ("K+2", "NI+1", "F-1", "F-1"): 0.07821999502864961,
+         ("NI+1", "NI+1", "F-1", "F-1"): 0.0008818040568703783}
+    subs = {**_quadruplet_fractions(mod, y), v.T: 1600.0}
+    check_energy(mod, subs, -374074.21498763724, mode="sympy", rtol=0, atol=1e-2)
+    assert np.isclose(float(mod.moles("K").subs(subs)), 0.445, rtol=0, atol=1e-8)
+
+
+def test_MQMQA_SUBG_pair_entropy_uses_zeta():
+    """The zeta of a SUBG phase weights the pair entropy of a reciprocal liquid."""
+    text = _dat_text("ClAlNa.dat").replace("\n  2.40000\n", "\n").replace("\n SUBQ\n", "\n SUBG\n  2.40000\n", 1)
+    mod = ModelMQMQA(Database.from_string(text, fmt="dat"), ["AL", "CL", "VA"], "MSSOLN")
+    y = {("AL2+6", "AL2+6", "CL-1", "CL-1"): 0.16369355996077478, ("AL2+6", "AL2+6", "CL-1", "VA-1"): 0.26483775272547216,
+         ("AL2+6", "AL2+6", "VA-1", "VA-1"): 0.10711941765681836, ("AL2+6", "AL+3", "CL-1", "CL-1"): 0.06314374028581494,
+         ("AL2+6", "AL+3", "CL-1", "VA-1"): 0.18667386675804826, ("AL2+6", "AL+3", "VA-1", "VA-1"): 0.13431480259058656,
+         ("AL+3", "AL+3", "CL-1", "CL-1"): 0.006089323119084963, ("AL+3", "AL+3", "CL-1", "VA-1"): 0.032023904831890514,
+         ("AL+3", "AL+3", "VA-1", "VA-1"): 0.04210363207150967}
+    check_energy(mod, {**_quadruplet_fractions(mod, y), v.T: 1000.0}, -198015.15624958085, mode="sympy", rtol=0, atol=1e-2)
+
+
+def test_MQMQA_reciprocal_excess_parameters():
+    """Reciprocal excess parameters with and without additional constituents."""
+    text = _clalna(_excess_record("R", (2, 3, 4, 5), (0, 0, 0, 0), L=-20000.0), _excess_record("R", (2, 3, 4, 5), (0, 1, 0, 0), L=50000.0),
+                   _excess_record("R", (2, 3, 4, 5), (2, 0, 0, 0), (2, 4), L=-30000.0))
+    mod = ModelMQMQA(Database.from_string(text, fmt="dat"), ["AL", "CL", "VA"], "MSSOLN")
+    y = {("AL2+6", "AL2+6", "CL-1", "CL-1"): 0.01328594981395459, ("AL2+6", "AL2+6", "CL-1", "VA-1"): 0.028866431962994352,
+         ("AL2+6", "AL2+6", "VA-1", "VA-1"): 0.015679550689688265, ("AL2+6", "AL+3", "CL-1", "CL-1"): 0.023258579678482737,
+         ("AL2+6", "AL+3", "CL-1", "VA-1"): 0.7743088137778448, ("AL2+6", "AL+3", "VA-1", "VA-1"): 0.05116172851755638,
+         ("AL+3", "AL+3", "CL-1", "CL-1"): 0.010481699104415624, ("AL+3", "AL+3", "CL-1", "VA-1"): 0.041222592881323336,
+         ("AL+3", "AL+3", "VA-1", "VA-1"): 0.04173465357373989}
+    check_energy(mod, {**_quadruplet_fractions(mod, y), v.T: 1000.0}, -205693.1541753028, mode="sympy", rtol=0, atol=1e-2)
+
+
+def test_MQMQA_bragg_williams_excess_parameters_in_a_reciprocal_phase():
+    """Bragg-Williams excess parameters on both sublattices of a reciprocal liquid."""
+    text = _clalna(_excess_record("B", (2, 3, 4, 4), (1, 2, 0, 0), L=-15000.0), _excess_record("B", (2, 2, 4, 5), (1, 0, 0, 0), L=-25000.0))
+    mod = ModelMQMQA(Database.from_string(text, fmt="dat"), ["AL", "CL", "VA"], "MSSOLN")
+    y = {("AL2+6", "AL2+6", "CL-1", "CL-1"): 0.06356296279311208, ("AL2+6", "AL2+6", "CL-1", "VA-1"): 0.1312876329294594,
+         ("AL2+6", "AL2+6", "VA-1", "VA-1"): 0.06779279081248503, ("AL2+6", "AL+3", "CL-1", "CL-1"): 0.11281866712344026,
+         ("AL2+6", "AL+3", "CL-1", "VA-1"): 0.2514052896283938, ("AL2+6", "AL+3", "VA-1", "VA-1"): 0.1366966587489339,
+         ("AL+3", "AL+3", "CL-1", "CL-1"): 0.05006080241031911, ("AL+3", "AL+3", "CL-1", "VA-1"): 0.11746677517030904,
+         ("AL+3", "AL+3", "VA-1", "VA-1"): 0.06890842038354743}
+    check_energy(mod, {**_quadruplet_fractions(mod, y), v.T: 1000.0}, -198913.05714307562, mode="sympy", rtol=0, atol=1e-2)
+
+
+def test_MQMQA_excess_metadata_terms():
+    """The 12 numbers after an excess parameter header are pressure and temperature terms."""
+    metadata = (2000.0, 1, 2.0, 1, 0.3, 1, -5.0, 1, 1e-3, 2, -50.0, 99)
+    text = _clalna(_excess_record("Q", (2, 3, 4, 4), (1, 0, 0, 0), L=-20000.0, metadata=metadata))
+    mod = ModelMQMQA(Database.from_string(text, fmt="dat"), ["AL", "CL", "VA"], "MSSOLN")
+    y = {("AL2+6", "AL2+6", "CL-1", "CL-1"): 0.20504330789380318, ("AL2+6", "AL2+6", "CL-1", "VA-1"): 0.3688221924730344,
+         ("AL2+6", "AL2+6", "VA-1", "VA-1"): 0.16585497358814816, ("AL2+6", "AL+3", "CL-1", "CL-1"): 0.034008290289287924,
+         ("AL2+6", "AL+3", "CL-1", "VA-1"): 0.11188476637424159, ("AL2+6", "AL+3", "VA-1", "VA-1"): 0.09000461315697206,
+         ("AL+3", "AL+3", "CL-1", "CL-1"): 0.0020834484754367155, ("AL+3", "AL+3", "CL-1", "VA-1"): 0.010087694054031308,
+         ("AL+3", "AL+3", "VA-1", "VA-1"): 0.01221071369504453}
+    check_energy(mod, {**_quadruplet_fractions(mod, y), v.T: 1000.0, v.P: 1e6}, -197801.40010138307, mode="sympy", rtol=0, atol=1e-2)
+
+
+def test_MQMQA_chemical_group_overrides():
+    """Chemical group overrides apply to the binaries around their common ion only."""
+    text = _clalna(_excess_record("Q", (1, 2, 4, 4), (0, 0, 2, 0), (3, 0), L=-40000.0),
+                   overrides=["    1    2    3T1       1    2K        1    3K        2    3    5",
+                              "    1    2    3K        1    2K        1    3K        2    3    4"])
+    mod = ModelMQMQA(Database.from_string(text, fmt="dat"), ["AL", "CL", "NA", "VA"], "MSSOLN")
+    y = {("AL2+6", "AL2+6", "CL-1", "CL-1"): 1.2095986493511076e-05, ("AL2+6", "AL2+6", "CL-1", "VA-1"): 0.002496569704318405,
+         ("AL2+6", "AL2+6", "VA-1", "VA-1"): 0.12882083432930805, ("AL2+6", "AL+3", "CL-1", "CL-1"): 0.000154288261332422,
+         ("AL2+6", "AL+3", "CL-1", "VA-1"): 0.007189053454290136, ("AL2+6", "AL+3", "VA-1", "VA-1"): 0.08884434244213545,
+         ("AL2+6", "NA+1", "CL-1", "CL-1"): 0.021501908633424886, ("AL2+6", "NA+1", "CL-1", "VA-1"): 0.01552186224253098,
+         ("AL2+6", "NA+1", "VA-1", "VA-1"): 0.0028012421081259533, ("AL+3", "AL+3", "CL-1", "CL-1"): 0.0005446488632051068,
+         ("AL+3", "AL+3", "CL-1", "VA-1"): 0.005776902321339549, ("AL+3", "AL+3", "VA-1", "VA-1"): 0.01531840176527181,
+         ("AL+3", "NA+1", "CL-1", "CL-1"): 0.2333911547874556, ("AL+3", "NA+1", "CL-1", "VA-1"): 0.0268408609077711,
+         ("AL+3", "NA+1", "VA-1", "VA-1"): 0.0009659715154517144, ("NA+1", "NA+1", "CL-1", "CL-1"): 0.44460057059089675,
+         ("NA+1", "NA+1", "CL-1", "VA-1"): 0.005204063654482905, ("NA+1", "NA+1", "VA-1", "VA-1"): 1.5228432165480638e-05}
+    check_energy(mod, {**_quadruplet_fractions(mod, y), v.T: 1000.0}, -215859.56362542952, mode="sympy", rtol=0, atol=1e-2)
+
+
+def test_MQMQA_ternary_terms_with_an_additional_constituent_on_the_other_sublattice():
+    """Ternary terms with the additional constituent on the other sublattice, Va for Al-Al2 and Al2 for Cl-Va."""
+    text = _clalna(_excess_record("Q", (2, 3, 4, 4), (1, 0, 2, 0), (5, 0), L=-40000.0),
+                   _excess_record("G", (2, 2, 4, 5), (1, 0, 2, 0), (3, 0), L=-30000.0))
+    mod = ModelMQMQA(Database.from_string(text, fmt="dat"), ["AL", "CL", "VA"], "MSSOLN")
+    y = {("AL2+6", "AL2+6", "CL-1", "CL-1"): 0.08556852145025388, ("AL2+6", "AL2+6", "CL-1", "VA-1"): 0.17863203559860746,
+         ("AL2+6", "AL2+6", "VA-1", "VA-1"): 0.0932276367561591, ("AL2+6", "AL+3", "CL-1", "CL-1"): 0.12008130343633015,
+         ("AL2+6", "AL+3", "CL-1", "VA-1"): 0.2523880636623434, ("AL2+6", "AL+3", "VA-1", "VA-1"): 0.13091137912719106,
+         ("AL+3", "AL+3", "CL-1", "CL-1"): 0.025730710332084225, ("AL+3", "AL+3", "CL-1", "VA-1"): 0.06750351274485514,
+         ("AL+3", "AL+3", "VA-1", "VA-1"): 0.04595683689217556}
+    check_energy(mod, {**_quadruplet_fractions(mod, y), v.T: 1000.0}, -198378.02435444124, mode="sympy", rtol=0, atol=1e-2)
+
+
+@pytest.mark.parametrize("phase, y, GM", [
+    # inactive additional constituent Si
+    ("SLAG-LIQ", {("CU+1", "CU+1", "O-2", "O-2"): 0.15890139291510746, ("CU+1", "SN+2", "O-2", "O-2"): 0.3220566497275436,
+                  ("CU+1", "SN+4", "O-2", "O-2"): 0.02680723110890894, ("SN+2", "SN+2", "O-2", "O-2"): 0.1631837262892038,
+                  ("SN+2", "SN+4", "O-2", "O-2"): 0.24046478658293877, ("SN+4", "SN+4", "O-2", "O-2"): 0.08858621337629757},
+     -187590.37001402563),
+    # Toop extrapolation
+    ("LIQ(MATTE_METAL)", {("CU2+", "CU2+", "VA-1", "VA-1"): 3.0334280881014535e-08, ("CU2+", "CU+1", "VA-1", "VA-1"): 8.540912672966676e-06,
+                          ("CU2+", "O+1", "VA-1", "VA-1"): 9.367659179019004e-05, ("CU2+", "SN+1", "VA-1", "VA-1"): 2.9660216454413593e-06,
+                          ("CU+1", "CU+1", "VA-1", "VA-1"): 0.4931031950215094, ("CU+1", "O+1", "VA-1", "VA-1"): 0.06335350504992181,
+                          ("CU+1", "SN+1", "VA-1", "VA-1"): 0.3424820755981508, ("O+1", "O+1", "VA-1", "VA-1"): 5.97389404573194e-07,
+                          ("O+1", "SN+1", "VA-1", "VA-1"): 0.09680579696125419, ("SN+1", "SN+1", "VA-1", "VA-1"): 0.0041496161193698465},
+     -119039.94275780633),
+])
+def test_MQMQA_Starykh_2021_liquids_Cu_Sn_O(phase, y, GM):
+    """Liquids of Starykh et al. (2021) in Cu-Sn-O, with B parameters."""
+    mod = ModelMQMQA(Database.from_string(_dat_text("Starykh_Cu-O-Si-Sn.dat"), fmt="dat"), ["CU", "SN", "O", "VA"], phase)
+    check_energy(mod, {**_quadruplet_fractions(mod, y), v.T: 1500.0}, GM, mode="sympy", rtol=0, atol=1e-2)
+
+
+def test_MQMQA_Piao_2013_slag_Al_Si_O():
+    """Al2O3-SiO2 slag of Piao et al. (2013), with ternary terms naming a pair member and the inactive Ca."""
+    mod = ModelMQMQA(Database.from_string(_dat_text("Piao_Al-Ca-O-S-Si.dat"), fmt="dat"), ["AL", "SI", "O", "VA"], "SLAG")
+    y = {("AL+3", "AL+3", "O-2", "O-2"): 0.3003142309906303, ("AL+3", "SI+4", "O-2", "O-2"): 0.3993715380187405,
+         ("SI+4", "SI+4", "O-2", "O-2"): 0.3003142309906293}
+    check_energy(mod, {**_quadruplet_fractions(mod, y), v.T: 2000.0}, -390418.4555824499, mode="sympy", rtol=0, atol=1e-2)
+
+
+@pytest.mark.parametrize("code, exponents, additional", [
+    ("H", (0, 0, 0, 0), (0, 0)),
+    ("Q", (1, 0, 1, 0), (1, 5)),  # two additional constituents
+    ("Q", (1, 0, 0, 1), (0, 0)),  # a nonzero fourth exponent
+])
+def test_MQMQA_unsupported_excess_parameters_raise_when_building_the_phase(code, exponents, additional):
+    """Excess parameters without an established meaning raise when the phase is built."""
+    dbf = Database.from_string(_clalna(_excess_record(code, (2, 3, 4, 4), exponents, additional)), fmt="dat")
+    with pytest.raises(NotImplementedError):
+        ModelMQMQA(dbf, ["AL", "CL", "VA"], "MSSOLN")
+
+
+def test_MQMQA_pair_coefficients_3_to_5_in_a_reciprocal_phase():
+    """Pair coefficients 3-5 are a pair energy A + B*T + C*T*ln(T), here on AlCl3 and on Al2Cl6 with its own zeta."""
+    alcl3 = "  1.0      3.00000         0.00     0.00     0.00\n  2.40000\n Al "
+    al2cl6 = "  1.0      6.00000         0.00     0.00     0.00\n  2.40000\n Al2 "
+    text = (_dat_text("ClAlNa.dat").replace(alcl3, "  1.0      3.00000         -3000.0     1.0     0.00\n  2.40000\n Al ")
+            .replace(al2cl6, "  1.0      6.00000         0.00     0.00     0.5\n  2.00000\n Al2 "))
+    mod = ModelMQMQA(Database.from_string(text, fmt="dat"), ["AL", "CL", "VA"], "MSSOLN")
+    y = {("AL2+6", "AL2+6", "CL-1", "CL-1"): 0.1638354096312302, ("AL2+6", "AL2+6", "CL-1", "VA-1"): 0.2454455230579172,
+         ("AL2+6", "AL2+6", "VA-1", "VA-1"): 0.09192686874708074, ("AL2+6", "AL+3", "CL-1", "CL-1"): 0.062299380489212096,
+         ("AL2+6", "AL+3", "CL-1", "VA-1"): 0.1924187953440931, ("AL2+6", "AL+3", "VA-1", "VA-1"): 0.1445928535410627,
+         ("AL+3", "AL+3", "CL-1", "CL-1"): 0.005922426655930919, ("AL+3", "AL+3", "CL-1", "VA-1"): 0.036700792349536306,
+         ("AL+3", "AL+3", "VA-1", "VA-1"): 0.05685795018393677}
+    check_energy(mod, {**_quadruplet_fractions(mod, y), v.T: 1000.0}, -198116.6795339552, mode="sympy", rtol=0, atol=1e-2)
+
+
+def test_DAT_single_species_SUBL_phase():
+    """A SUBL phase with a single species has no excess list (Piao et al. 2013)."""
+    dbf = Database.from_string(_dat_text("Piao_Al-Ca-O-S-Si.dat"), fmt="dat")
+    assert "AL2O3_CORUNDUM(ALPHA(S4)" in dbf.phases
+    check_energy(Model(dbf, ["CA", "S"], "Q"), {v.T: 1000.0, v.Y("Q", 0, "CA"): 1.0, v.Y("Q", 1, "S"): 1.0}, -279709.3315, mode="sympy", rtol=0, atol=1e-3)
 
 
 @select_database("Kaye_Pd-Ru-Tc-Mo.dat")
