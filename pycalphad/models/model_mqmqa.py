@@ -231,10 +231,10 @@ class ModelMQMQA(Model):
 
     def _X_ik(self, i: v.Species, k: v.Species):
         """
-        Return the pair fraction X_i/k with one zeta for all pairs, Pelton 2018 Eq. 17.7 expanded with Eq. 17.19 and
-        17.20.
+        Return the pair fraction X_i/k with one zeta for all pairs, Pelton 2018 Eq. 17.7 expanded in quadruplet
+        fractions with Eq. 17.8, 17.19 and 17.20.
         """
-        return self._zeta_n_ik(i, k) / (4 * sum(self._X_ijkl(*quadruplet) for quadruplet in self._quadruplets))
+        return self._zeta_n_ik(i, k) / 4
 
     def _n_i(self, dbe, species):
         """
