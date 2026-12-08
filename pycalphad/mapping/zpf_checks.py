@@ -8,6 +8,7 @@ from pycalphad.core.constants import COMP_DIFFERENCE_TOL
 from pycalphad.core.composition_set import CompositionSet
 
 from pycalphad.mapping.primitives import ZPFLine, Point, ZPFState
+import pycalphad.mapping.utils as map_utils
 import pycalphad.mapping.zpf_equilibrium as zeq
 
 _log = logging.getLogger(__name__)
@@ -307,7 +308,7 @@ def check_axis_values(zpf_line: ZPFLine, step_results: tuple[Point, list[Composi
 
     3 possible outcomes
         a) Axes are within limits and minimal distance change -> pass
-        b) Axes are outside limits -> end zpf line with graceful ending
+        b) The step went to a limit of its axis, or another axis is outside its limits -> end zpf line with graceful ending
         c) Distance changed too much -> end zpf line with unexpected ending
 
     Parameters
@@ -355,7 +356,9 @@ def check_axis_values(zpf_line: ZPFLine, step_results: tuple[Point, list[Composi
         zpf_line.status = ZPFState.FAILED
         return None
 
-    if not _check_axis_values_within_limit(new_point_vars, axis_data):
+    lower, upper = map_utils.step_limits(zpf_line.axis_var, axis_lims[zpf_line.axis_var])
+    at_step_limit = not lower < new_point.global_conditions[zpf_line.axis_var] < upper
+    if at_step_limit or not _check_axis_values_within_limit(new_point_vars, axis_data):
         _log.info("Variable reach axis limit. Ending ZPF line")
         zpf_line.status = ZPFState.REACHED_LIMIT
         return None

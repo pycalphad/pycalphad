@@ -7,7 +7,7 @@ from pycalphad.core.composition_set import CompositionSet
 from pycalphad.core.condition_rows import condition_rows, fixed_composition_is_negative
 from pycalphad.core.errors import ConditionError
 
-from pycalphad.mapping.primitives import Point, Node
+from pycalphad.mapping.primitives import Point, Node, MIN_COMPOSITION
 
 def is_composition(conditions: dict, phase_records) -> bool:
     "Whether a composition of the elements meets the conditions on the fractions and amounts."
@@ -37,6 +37,14 @@ def degrees_of_freedom(point: Union[Point, Node], components: list[str], num_fix
     """
     non_va_comps = len({str(c) for c in components} - {"VA"})
     return non_va_comps + 2 - len(point.stable_composition_sets) - num_fixed_potentials
+
+def step_limits(axis_var: v.StateVariable, axis_lims: tuple[float]):
+    """
+    Lowest and highest value that a step along the axis goes to. Compositions stay MIN_COMPOSITION inside their axis
+    limits, off the pure components.
+    """
+    offset = 0 if is_state_variable(axis_var) else MIN_COMPOSITION
+    return min(axis_lims) + offset, max(axis_lims) - offset
 
 def is_state_variable(var: v.StateVariable):
     """
