@@ -843,7 +843,7 @@ def test_MQMQA_equilibrium_species_of_different_moles(load_database):
     assert np.isclose(eq.GM.values.squeeze(), -3.7574285295477702E+05, rtol=0, atol=1e-2)
     mod = ModelMQMQA(dbf, comps, 'MSFL')
     sp = {s.name: s for s in mod.cations + mod.anions}
-    LI, BE, BE2, F = sp['LI+1.0'], sp['BE+2.0'], sp['BE2+4.0'], sp['F-1.0']
+    LI, BE, BE2, F = sp['LI+1'], sp['BE+2'], sp['BE2+4'], sp['F-1']
     expected = {mod._X_ijkl(LI, LI, F, F): 9.8365626895813602E-02, mod._X_ijkl(BE, BE, F, F): 5.4836494340423978E-05,
                 mod._X_ijkl(BE2, BE2, F, F): 2.1381368735661857E-01, mod._X_ijkl(BE, LI, F, F): 2.6582723167128827E-02,
                 mod._X_ijkl(BE2, LI, F, F): 6.5433482905491736E-01, mod._X_ijkl(BE, BE2, F, F): 6.8482970311813636E-03}
@@ -1166,14 +1166,12 @@ def test_MQMQA_reciprocal_interaction_parameter_Dixon(load_database):
     assert_allclose(eq.GM.values.squeeze(), -229356.0, atol=1)
 
 @select_database("FeTiVO.dat")
-def test_DAT_SUBL_constituent_charges_need_an_electron_column(load_database):
-    """Charges in SUBL constituent names (TI[4+]) count only in DAT files with an electron column, as in Viitala.dat."""
+def test_DAT_SUBL_constituents_without_electrons_are_not_charged(load_database):
+    """SUBL constituents without electrons in their endmember records, such as TI[4+] of FeTiVO.dat, are not charged."""
     dbf = load_database()
     conds = {v.T: 1500, v.P: 101325, v.N: 1, v.X("TI"): 0.25, v.X("V"): 0.1}
     eq = equilibrium(dbf, ["TI", "V", "O", "VA"], ["RUTILESOLN"], conds)
     assert_allclose(eq.GM.item(), -356281.318, atol=1e-2)
-    viitala = Database(str(files(pycalphad.tests.databases).joinpath("Viitala.dat")))
-    assert next(s for s in viitala.species if s.name == "FE[3+]").charge == 3
 
 @select_database("Equilipy_CaO-Al2O3-SiO2_functions.dat")
 def test_DAT_functions_format_with_QKTOM_and_SUBQ_phases(load_database):

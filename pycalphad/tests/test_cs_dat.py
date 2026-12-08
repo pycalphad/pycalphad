@@ -51,9 +51,9 @@ def _mqmqa_constituents(dbf, phase):
 
 
 @pytest.mark.parametrize("database, phase, expected", [
-    ("Shishin_Fe-Sb-O-S_slag.dat", "SLAG-LIQ", {"FE2++2.0": {"FE": 1.0}, "FE3++3.0": {"FE": 1.0}, "SB3++3.0": {"SB": 1.0}}),
-    ("ClAlNa.dat", "MSSOLN", {"AL+3.0": {"AL": 1.0}, "AL2+6.0": {"AL": 2.0}, "VA-1.0": {"VA": 1.0}}),
-    ("FeTiVO.dat", "SLAGBSOLN", {"FE[2+]+2.0": {"FE": 1.0}, "TI[4+]+4.0": {"TI": 1.0}, "V2O3+4.0": {"V": 2.0, "O": 3.0}}),
+    ("Shishin_Fe-Sb-O-S_slag.dat", "SLAG-LIQ", {"FE+2": {"FE": 1.0}, "FE+3": {"FE": 1.0}, "SB+3": {"SB": 1.0}}),
+    ("ClAlNa.dat", "MSSOLN", {"AL+3": {"AL": 1.0}, "AL2+6": {"AL": 2.0}, "VA-1": {"VA": 1.0}}),
+    ("FeTiVO.dat", "SLAGBSOLN", {"FE+2": {"FE": 1.0}, "TI+4": {"TI": 1.0}, "O3V2+4": {"V": 2.0, "O": 3.0}}),
 ])
 def test_mqmqa_constituent_compositions_come_from_pair_records(database, phase, expected):
     """MQMQA constituents take their elements from the pair records, not from their labels."""
@@ -64,10 +64,9 @@ def test_mqmqa_constituent_compositions_come_from_pair_records(database, phase, 
 
 def test_mqmqa_constituent_labelled_with_other_elements_than_its_pair_records():
     """A constituent labelled K whose pair record is LiF is the Li constituent."""
-    text = _dat_text("Ocadiz-Flores.dat").replace(" Li                       Ni\n", " K                        Ni\n")
-    with pytest.warns(UserWarning, match="Constituent K of phase LIQUID is named LI"):
-        dbf = Database.from_string(text, fmt="dat")
-    assert _mqmqa_constituents(dbf, "LIQUID")["LI+1.0"] == {"LI": 1.0}
+    text = _dat_text("Ocadiz-Flores.dat")
+    relabelled = text.replace(" Li                       Ni\n", " K                        Ni\n")
+    assert Database.from_string(relabelled, fmt="dat") == Database.from_string(text, fmt="dat")
 
 
 def test_mqmqa_inconsistent_pair_records_raise():
@@ -78,12 +77,26 @@ def test_mqmqa_inconsistent_pair_records_raise():
         Database.from_string(text, fmt="dat")
 
 
-def test_subl_charges_written_sign_first():
-    """SUBL constituent charges may be written sign first, as in FE[+3] and ZN[+2]."""
-    text = _dat_text("Viitala.dat").replace("[3+]", "[+3]").replace("[2+]", "[+2]")
-    species = {sp.name: sp for sp in Database.from_string(text, fmt="dat").species}
-    assert species["FE[+3]"] == v.Species("FE[+3]", {"FE": 1}, charge=3)
-    assert species["ZN[+2]"] == v.Species("ZN[+2]", {"ZN": 1}, charge=2)
+def test_subl_charges_come_from_the_electron_component():
+    """SUBL constituents take their charges from the electron component of the endmember records, not from labels such
+    as FE[3+]. A component lighter than one dalton is an electron component, whatever its name."""
+    text = _dat_text("Viitala.dat")
+    dbf = Database.from_string(text, fmt="dat")
+    cucl = {sp.name for sublattice in dbf.phases["CUCL"].constituents for sp in sublattice}
+    assert cucl == {"CU+1", "ZN+2", "VA", "CL-1"}
+    for edited in (text.replace("[3+]", "[+3]").replace("[2+]", "[+2]"),
+                   text.replace("[3+]", "").replace("[2+]", "").replace("[-]", ""),
+                   text.replace("e(CuCl)", "Xx     ")):
+        assert Database.from_string(edited, fmt="dat") == dbf
+
+
+def test_subl_constituent_labels_are_only_names():
+    """Renaming the constituents of a SUBL phase changes nothing."""
+    text = _dat_text("FeTiVO.dat")
+    labels = " Ti[4+]                   V[5+]                    Va\n Fe[3+]\n O[2-]                    Va\n"
+    relabelled = text.replace(labels, " A                        B                        C\n D\n E                        F\n")
+    assert relabelled != text
+    assert Database.from_string(relabelled, fmt="dat") == Database.from_string(text, fmt="dat")
 
 
 def test_text_after_the_status_column_of_a_species_name_is_ignored():

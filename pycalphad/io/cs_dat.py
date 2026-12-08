@@ -10,9 +10,9 @@ import itertools
 from dataclasses import dataclass, field
 from functools import lru_cache
 from collections import deque
+from fractions import Fraction
 from symengine import S, log, Piecewise, And
 from pycalphad import Database, variables as v
-from .grammar import parse_chemical_formula
 
 # From ChemApp Documentation, section 11.1 "The format of a ChemApp data-file"
 # We use a leading zero term because the data file's indices are 1-indexed and
@@ -24,35 +24,46 @@ DEFAULT_T_MIN = 0.01  # The same as for TDBs when no minimum temperature is give
 # DAT files print real numbers to about eight significant digits. A number that is calculated from a DAT file is
 # equal to a printed number if their relative difference is less than DAT_RTOL.
 DAT_RTOL = 1e-6
-# Element amounts from a least-squares solve are rounded to SOLVE_DECIMALS decimals, which removes their round-off
-# error
-SOLVE_DECIMALS = 9
+# A SUBL endmember stoichiometry is a rounding of the stoichiometry that its site ratios give if their relative
+# difference is less than SUBL_STOICHIOMETRY_RTOL
+SUBL_STOICHIOMETRY_RTOL = 1e-3
+# One dalton in g/mol. Every atom is heavier, so a DAT component that is lighter is an electron.
+DALTON = 1.0
 
-def _parse_species_postfix_charge(formula, charged) -> v.Species:
-    """Return the species of a constituent name. A postfix charge, such as FE[2+], CL[-] or AL[+3], is the charge of the
-    species only if charged is True."""
-    name = formula
-    match = re.search(r'\[([0-9]*[-+]|[-+][0-9]*)\]', formula)
-    if match is not None:
-        # remove the charge from the formula
-        formula = formula[:match.start()]
-        charge = (-1 if '-' in match[1] else 1) * int(match[1].strip('+-') or 1) if charged else 0
+def _species_name(composition, charge):
+    """Return the name of the species with these element amounts and charge, such as FE, AL2, C1O1, FE+3 or O-2."""
+    if not composition:
+        formula = "VA"
+    elif len(composition) == 1 and next(iter(composition.values())) == 1:
+        formula = next(iter(composition))
     else:
-        charge = 0
-    # assumes that the remaining formula is a pure element
-    constituents = dict(parse_chemical_formula(formula)[0])
-    return v.Species(name, constituents=constituents, charge=charge)
+        formula = "".join(f"{el}{n:g}" for el, n in sorted(composition.items()))
+    return formula + (f"{charge:+g}" if charge else "")
 
-def _add_species(dbf: Database, species: v.Species) -> v.Species:
-    """Add a species to the Database and return it. If a different species already has the name of the species, use
-    the formula of the species as its name, e.g. C1O1 for carbon monoxide CO when the species CO is cobalt (gh-425)."""
-    formula = "".join(f"{el}{n:g}" for el, n in sorted(species.constituents.items()))
-    for name in (species.name, formula):
-        candidate = v.Species(name, constituents=species.constituents, charge=species.charge)
-        if not any(sp.name == name and sp != candidate for sp in dbf.species):
-            dbf.species.add(candidate)
-            return candidate
-    raise ValueError(f"Species {species.name} and {formula} already exist in the database with other constituents than {species.constituents}")
+def _add_species(dbf: Database, composition, charge, names) -> v.Species:
+    """Add the species with these element amounts and charge to the Database and return it. Its name is the first of
+    names that no species with other constituents or another charge has."""
+    constituents = composition or {"VA": 1.0}
+    for name in names:
+        if not any(sp.name == name and (sp.constituents, sp.charge) != (constituents, charge) for sp in dbf.species):
+            species = v.Species(name, constituents=constituents, charge=charge)
+            dbf.species.add(species)
+            return species
+    raise ValueError(f"Species {', '.join(names)} already exist in the database with other constituents or charges "
+                     f"than {constituents} and {charge:g}")
+
+def _split_electrons(amounts, elements):
+    """Return the element amounts and the charge of these amounts of DAT components, whose electrons are the components
+    that are not elements."""
+    composition = {c: n for c, n in amounts.items() if n and c in elements}
+    return composition, -sum(n for c, n in amounts.items() if c not in elements)
+
+def _simplest(x, tol):
+    """Return the simplest fraction within tol of x, as a float."""
+    exact, max_denominator = Fraction(x), 1
+    while abs(exact.limit_denominator(max_denominator) - exact) > tol:
+        max_denominator *= 2
+    return float(exact.limit_denominator(max_denominator))
 
 class TokenParserError(Exception):
     """Exception raised when the TokenParser hits a parsing error."""
@@ -231,9 +242,6 @@ class Endmember():
 
     def constituents(self, pure_elements: List[str]) -> Dict[str, float]:
         return {el: amnt for el, amnt in zip(pure_elements, self.stoichiometry_pure_elements) if amnt != 0.0}
-
-    def species(self, pure_elements) -> v.Species:
-        return v.Species(self.species_name, constituents=self.constituents(pure_elements))
 
     def insert(self, dbf: Database, phase_name: str, constituent_array: List[List[str]], gibbs_coefficient_idxs: List[int]):
         dbf.add_parameter('G', phase_name, constituent_array, 0, self.expr(gibbs_coefficient_idxs), force_insert=False)
@@ -497,8 +505,13 @@ class Phase_CEF(PhaseBase):
         # Add the species first, because dbf.add_parameter maps the names in constituent arrays to the Species of dbf
         if self.constituent_array is None:
             # One sublattice with the endmembers as constituents in file order, because excess parameters refer to the
-            # constituents by index
-            species = [_add_species(dbf, endmember.species(pure_elements)) for endmember in self.endmembers]
+            # constituents by index. Labels are only names, so a species whose label another species has is named after
+            # its composition, e.g. C1O1 for carbon monoxide CO when the species CO is cobalt (gh-425).
+            species = []
+            for endmember in self.endmembers:
+                composition, charge = _split_electrons(endmember.constituents(pure_elements), dbf.elements)
+                names = [endmember.species_name, _species_name(composition, charge)]
+                species.append(_add_species(dbf, composition, charge, names))
             constituent_array = [[sp.name for sp in species]]
             endmember_constituent_idxs = [[i] for i in range(1, len(species) + 1)]
             # Model hints for the chemical groups of QKTO endmembers
@@ -511,12 +524,15 @@ class Phase_CEF(PhaseBase):
             if chemical_groups:
                 model_hints["chemical_groups"] = chemical_groups
         else:
-            # Charges in constituent names count only in files with an electron component, such as E(CUCL)
-            charged = any('E(' in el for el in pure_elements)
-            for subl in self.constituent_array:
-                for const in subl:
-                    dbf.species.add(_parse_species_postfix_charge(const, charged))
-            constituent_array, endmember_constituent_idxs = self.constituent_array, self.endmember_constituent_idxs
+            # The element amounts and charges of the constituents come from the endmember records, not from the labels
+            amounts = _constituent_compositions(
+                self.phase_name, self.constituent_array, self.endmember_constituent_idxs,
+                [self.subl_ratios] * len(self.endmembers), self.endmembers, pure_elements,
+                [c for c in pure_elements if c not in dbf.elements], SUBL_STOICHIOMETRY_RTOL)
+            species = _add_constituent_species(
+                dbf, self.constituent_array, [[_split_electrons(a, dbf.elements) for a in subl] for subl in amounts])
+            constituent_array = [[sp.name for sp in subl] for subl in species]
+            endmember_constituent_idxs = self.endmember_constituent_idxs
 
         dbf.add_phase(self.phase_name, model_hints=model_hints, sublattices=self.subl_ratios)
         dbf.add_structure_entry(self.phase_name, self.phase_name)
@@ -526,16 +542,6 @@ class Phase_CEF(PhaseBase):
             endmember.insert(dbf, self.phase_name, em_const_array, gibbs_coefficient_idxs)
         for excess_param in self.excess_parameters:
             excess_param.insert(dbf, self.phase_name, constituent_array, excess_coefficient_idxs)
-
-
-def rename_element_charge(element, charge):
-    """We use the _ to separate so we have something to split on."""
-    if charge == 0:
-        return f'{element}'
-    elif charge > 0:
-        return f'{element}+{charge}'
-    else:
-        return f'{element}-{abs(charge)}'
 
 
 @dataclass
@@ -636,64 +642,78 @@ def _element_symbols(pure_elements):
 
 
 def _element_hints(label, pure_elements):
-    """Return the element symbols in an MQMQA constituent label, without text in brackets, charges and numbers."""
+    """Return the element symbols in a constituent label, without text in brackets, charges and numbers."""
     return set(_element_symbols(tuple(pure_elements)).findall(re.sub(r"\[.*?\]", "", label.upper())))
 
 
-def _constituent_compositions(phase_name, labels, idxs, ion_amounts, records, pure_elements):
-    """Return the element amounts of the cations and anions of an ionic phase, solved from its records, for example
-    the pair records of an MQMQA phase. The labels of the constituents are only names.
+def _constituent_compositions(phase_name, labels, idxs, amounts, records, components, electrons, rtol):
+    """Return the amounts of the components in each constituent of each sublattice of a phase, solved from its records,
+    for example the endmembers of a SUBL phase or the pairs of an MQMQA phase. The labels of the constituents are only
+    names.
 
-    Record k has nu_c cations i and nu_a anions j, with (i, j) = idxs[k] and (nu_c, nu_a) = ion_amounts[k], so
-    nu_c c_i + nu_a a_j = s_k for the amount s_k of each element in record k. These equations stay true if an element
-    moves from the cations to the anions in proportion to their charges. Of these solutions, the solution without
-    negative amounts that has the element in the fewest constituents is used. If more than one solution has the
-    fewest constituents, the solution with the element in the most constituents whose labels contain the element
-    symbol is used.
+    Record k has amounts[k][s] of constituent idxs[k][s] of sublattice s, so sum_s amounts[k][s] c_s = r_k, within
+    rtol, for the amount r_k of each component in record k. These equations stay true if an amount of a component
+    moves from one sublattice to another, so more than one solution can fit the records. For an element, the solution
+    without negative amounts that has the element in the fewest constituents whose labels do not contain its symbol is
+    used, then the solution with the element in the fewest constituents. For an electron, the solution that gives no
+    electrons to the vacancies, the constituents without elements, is used, then the solution with the fewest
+    constituents that have electrons. The amounts are the simplest numbers that fit the records within rtol.
     """
-    n_cat = len(labels[0])
-    flat = labels[0] + labels[1]
+    offsets = np.cumsum([0] + [len(subl) for subl in labels])
+    flat = [label for subl in labels for label in subl]
     M = np.zeros((len(records), len(flat)))
-    for k, ((i, j), amounts) in enumerate(zip(idxs, ion_amounts)):
-        M[k, i - 1], M[k, n_cat + j - 1] = amounts
-    if np.linalg.matrix_rank(M) < len(flat) - 1:
-        raise ValueError(f"The constituent compositions of {flat} in phase {phase_name} are not determined by its records")
-    hints = [_element_hints(label, pure_elements) for label in flat]
-    # Column masks of M that give the least-squares solution and, for each constituent, the solution without the
-    # element in that constituent
-    masks = [np.ones(len(flat))] + list(1 - np.eye(len(flat)))
+    for k, (record_idxs, record_amounts) in enumerate(zip(idxs, amounts)):
+        for s, (i, a) in enumerate(zip(record_idxs, record_amounts)):
+            M[k, offsets[s] + i - 1] += a
+    n_free = len(flat) - np.linalg.matrix_rank(M)
+    if n_free > len(labels) - 1:
+        raise ValueError(f"The records of phase {phase_name} do not determine the compositions of its constituents "
+                         f"{flat}")
+    # The least-squares solution, and the solutions with n_free constituents left out, which fixes the free amounts
+    masks = [np.ones(len(flat))] + [np.isin(range(len(flat)), left_out, invert=True)
+                                    for left_out in itertools.combinations(range(len(flat)), n_free)]
+    hints = [_element_hints(label, components) for label in flat]
+    record_amounts = np.array([record.stoichiometry_pure_elements for record in records])
+    solutions = [np.linalg.lstsq(M * mask, record_amounts, rcond=None)[0] for mask in masks]
     compositions = [{} for _ in flat]
-    element_amounts = np.array([record.stoichiometry_pure_elements for record in records])
-    for e in np.flatnonzero(element_amounts.any(axis=0)):
-        el, rhs = pure_elements[e], element_amounts[:, e]
-        named = np.array([el in h for h in hints])
-        candidates = [np.round(np.linalg.lstsq(M * mask, rhs, rcond=None)[0], SOLVE_DECIMALS) for mask in masks]
-        valid = [c for c in candidates if np.all(c >= 0) and np.abs(M @ c - rhs).max() <= DAT_RTOL * rhs.max()]
-        if not valid:
-            raise ValueError(f"The records of phase {phase_name} disagree on the {el} content of its constituents {flat}")
-        x = max(valid, key=lambda c: (np.count_nonzero(c == 0), np.count_nonzero(c[named])))
+    # Elements come first, so that the vacancies are known when the electrons are solved
+    for c in sorted(np.flatnonzero(record_amounts.any(axis=0)), key=lambda c: components[c] in electrons):
+        component, rhs = components[c], record_amounts[:, c]
+        tol = rtol * np.abs(rhs).max()
+        fits = [np.where(np.abs(solution[:, c]) <= tol, 0, solution[:, c]) for solution in solutions]
+        fits = [x for x in fits if np.abs(M @ x - rhs).max() <= tol]
+        if component in electrons:
+            vacancies = np.array([not composition for composition in compositions])
+            scores = [(np.count_nonzero(x[vacancies] == 0), np.count_nonzero(x == 0)) for x in fits]
+        else:
+            named = np.array([component in h for h in hints])
+            fits = [x for x in fits if np.all(x >= 0)]
+            scores = [(-np.count_nonzero(x[~named]), np.count_nonzero(x == 0)) for x in fits]
+        if not fits:
+            raise ValueError(f"The records of phase {phase_name} disagree on the {component} content of its "
+                             f"constituents {flat}")
+        x = fits[scores.index(max(scores))]
         for t in np.flatnonzero(x):
-            compositions[t][el] = float(x[t])
-    return compositions[:n_cat], compositions[n_cat:]
+            compositions[t][component] = _simplest(x[t], tol)
+    return [compositions[offsets[s]:offsets[s + 1]] for s in range(len(labels))]
 
 
-def _constituent_label(phase_name, label, composition, pure_elements):
-    """Return the label of a constituent if the label contains the symbols of the elements of the composition and of no
-    other elements. Else, warn and return the formula of the composition."""
-    if _element_hints(label, pure_elements) == set(composition):
-        return label
-    formula = "".join(el + (f"{n:g}" if n != 1 else "") for el, n in composition.items())
-    warnings.warn(f"Constituent {label} of phase {phase_name} is named {formula}, the composition its records give.")
-    return formula
-
-
-def _mqmqa_species(phase_name, label, charge, composition, pure_elements):
-    """Return the species of an MQMQA constituent with the composition from the pair records. A constituent without
-    elements in its pair records is a vacancy."""
-    if not composition:
-        return v.Species(rename_element_charge(label, charge), constituents={"VA": 1.0}, charge=charge)
-    label = _constituent_label(phase_name, label, composition, pure_elements)
-    return v.Species(rename_element_charge(label, charge), constituents=composition, charge=charge)
+def _add_constituent_species(dbf, labels, identities):
+    """Add the species of the constituents of each sublattice to the Database and return them by sublattice. identities
+    gives the element amounts and the charge of each constituent, which give the name of its species. Constituents of
+    one sublattice with equal element amounts and charges are different constituents, so they are named after their
+    labels."""
+    species = []
+    for subl_labels, subl_identities in zip(labels, identities):
+        keys = [(tuple(sorted(composition.items())), charge) for composition, charge in subl_identities]
+        species.append([])
+        for label, (composition, charge), key in zip(subl_labels, subl_identities, keys):
+            label_names = [label, label + (f"{charge:+g}" if charge else "")]
+            names = label_names if keys.count(key) > 1 else [_species_name(composition, charge)] + label_names
+            species[-1].append(_add_species(dbf, composition, charge, names))
+        if len({sp.name for sp in species[-1]}) < len(species[-1]):
+            raise ValueError(f"Two of the constituents {subl_labels} have the same label, element amounts and charge")
+    return species
 
 
 def _process_chemical_group_override_string(s):
@@ -796,31 +816,18 @@ class Phase_SUBQ(PhaseBase):
         return kept
 
     def insert(self, dbf: Database, pure_elements: List[str], gibbs_coefficient_idxs: List[int], excess_coefficient_idxs: List[int]):
-        # First: get the pair and quadruplet species added to the database:
-        # Here we rename the species names according to their charges, to avoid creating duplicate pairs/quadruplets
-        # anion charges are given as positive values, but should be negative in
-        # order to make the species entered in the expected way (`CL-1`).
-        charges = self.subl_1_charges + [-c for c in self.subl_2_charges]
-        # pycalphad usually uses Species to differentiate charged species, for
-        # example Species('CU', charge=1) vs. Species('CU', charge=2). In the
-        # implementation of the model, we will use Speices to refer to a
-        # quadruplet which may have both CU+1 and CU+2 species inside, so we
-        # need to add an additional qualifier that mangles the name of the
-        # elements in the species so that we can clearly differentiate the
-        # (CU+1 CU+1):(XY) quadruplet from the (CU+2 CU+2):(XY) quadruplet. We
-        # do that by adding the charge to the name (without +/-), i.e. CU_1 or
-        # CU_1.0. This mangling frees us from worrying about Species name
-        # collisions within the Database.
-        # The element amounts of each constituent come from the pair records, not from its label
-        cation_compositions, anion_compositions = _constituent_compositions(
-            self.phase_name, [self.subl_1_const, self.subl_2_const], self.subl_const_idx_pairs,
-            [pair.stoichiometry_quadruplet[:2] for pair in self.endmembers], self.endmembers, pure_elements)
-        species = [_mqmqa_species(self.phase_name, label, charge, composition, pure_elements) for label, charge, composition
-                   in zip(self.subl_1_const + self.subl_2_const, charges, cation_compositions + anion_compositions)]
-        cation_species, anion_species = species[:len(self.subl_1_const)], species[len(self.subl_1_const):]
+        # First: add the species of the cations and anions. Their element amounts come from the pair records, not from
+        # their labels. Anion charges are written as positive values.
+        labels = [self.subl_1_const, self.subl_2_const]
+        ion_amounts = [pair.stoichiometry_quadruplet[:2] for pair in self.endmembers]
+        amounts = _constituent_compositions(self.phase_name, labels, self.subl_const_idx_pairs, ion_amounts,
+                                            self.endmembers, pure_elements, [], DAT_RTOL)
+        charges = [self.subl_1_charges, [-c for c in self.subl_2_charges]]
+        identities = [[(_split_electrons(a, dbf.elements)[0], q) for a, q in zip(subl_amounts, subl_charges)]
+                      for subl_amounts, subl_charges in zip(amounts, charges)]
+        cation_species, anion_species = _add_constituent_species(dbf, labels, identities)
         cations = [sp.name for sp in cation_species]
         anions = [sp.name for sp in anion_species]
-        dbf.species.update(cation_species + anion_species)
         self._warn_pair_record_charges(cation_species, anion_species)
 
         # Second: add the phase and phase constituents
@@ -1335,9 +1342,19 @@ def read_cs_dat(dbf: Database, fd):
         File descriptor.
     """
     header, solution_phases, stoichiometric_phases = parse_cs_dat(fd.read().upper())
+    # Dummy and dormant phases are not part of equilibria, so they are not added to the Database
+    phases = (*solution_phases, *(ph for ph in stoichiometric_phases if not ph.endmembers[0].dummy))
+    # The amount of an electron component is minus the charge of a species. A total of zero electrons is the same as
+    # zero charge in each phase only if one phase has the electrons.
+    for c, (component, mass) in enumerate(zip(header.pure_elements, header.pure_elements_mass)):
+        if mass < DALTON:
+            users = sorted({ph.phase_name for ph in phases for em in ph.endmembers
+                            if em.stoichiometry_pure_elements[c]})
+            if len(users) > 1:
+                raise NotImplementedError(f"Electron component {component} is in more than one phase, {users}")
     # add elements and their reference states
     for el, mass in zip(header.pure_elements, header.pure_elements_mass):
-        if 'E(' not in str(el):
+        if mass >= DALTON:
             dbf.elements.add(el)
             dbf.species.add(v.Species(el))
             # add element reference state data
@@ -1352,8 +1369,7 @@ def read_cs_dat(dbf: Database, fd):
     # Each phase subclass knows how to insert itself into the database.
     # The insert method will appropriately insert all endmembers as well.
     processed_phases = []
-    # Dummy and dormant phases are not part of equilibria, so they are not added to the Database
-    for parsed_phase in (*solution_phases, *(ph for ph in stoichiometric_phases if not ph.endmembers[0].dummy)):
+    for parsed_phase in phases:
         if parsed_phase.phase_name in processed_phases:
             # DAT files allow multiple entries of the same phase to handle
             # miscibility gaps. We discard the duplicate phase definitions.
