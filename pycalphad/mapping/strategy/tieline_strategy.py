@@ -193,11 +193,8 @@ class TielineStrategy(MapStrategy):
                              f"{list(rows.fraction_names)} do not keep them there. Prescribe the chemical potentials of "
                              f"these components in their place, or use IsoplethStrategy.")
         if self.num_potential_condition == 0:
-            # The dependent composition variable is the mole fraction of the component without a condition on its
-            # fraction or its chemical potential
-            listed = {str(key.species) for key in self.conditions if isinstance(key, (v.MoleFraction, v.MassFraction, v.ChemicalPotential))}
-            unlisted_components = [c for c in self.components if str(c) not in {'VA'} | listed]
-            self.all_vars = self.axis_vars + [v.X(unlisted_components[0])]
+            # The dependent composition variable is the mole fraction of the component without a condition
+            self.all_vars = self.axis_vars + [v.X(self._components_without_condition()[0])]
 
     def generate_automatic_starting_points(self):
         """

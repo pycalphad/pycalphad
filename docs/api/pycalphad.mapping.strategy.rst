@@ -20,6 +20,14 @@ pycalphad.mapping.strategy.isopleth\_strategy module
    :show-inheritance:
    :undoc-members:
 
+pycalphad.mapping.strategy.liquidus\_strategy module
+----------------------------------------------------
+
+.. automodule:: pycalphad.mapping.strategy.liquidus_strategy
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 pycalphad.mapping.strategy.step\_strategy module
 ------------------------------------------------
 

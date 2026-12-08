@@ -13,7 +13,7 @@ from pycalphad.core.composition_set import CompositionSet
 from pycalphad.property_framework import as_property
 from pycalphad.property_framework.units import Q_, unit_conversion_context, to_display_units
 
-from pycalphad.mapping import StepStrategy, IsoplethStrategy, TielineStrategy, BinaryStrategy, TernaryStrategy, plot_step, plot_isopleth, plot_ternary
+from pycalphad.mapping import StepStrategy, IsoplethStrategy, TielineStrategy, BinaryStrategy, TernaryStrategy, LiquidusStrategy, plot_step, plot_isopleth, plot_ternary
 from pycalphad.mapping.starting_points import point_from_equilibrium
 from pycalphad.mapping.zpf_equilibrium import find_global_min_point
 from pycalphad.mapping.primitives import Point, Node, Direction, ZPFLine, ZPFState, _get_phase_specific_variable
@@ -32,6 +32,26 @@ NOTES:
         update a composition set. The databases here avoids these cases, but we'll need to address this
     The current tests will not check if mapping created more phase regions than expected
 """
+
+# Toy A-B-C with a liquid miscibility gap (A-B) and fcc miscibility gaps (A-B, A-C, B-C)
+MISCIBILITY_GAPS_TDB = """
+    ELEMENT A BLANK 0 0 0 !
+    ELEMENT B BLANK 0 0 0 !
+    ELEMENT C BLANK 0 0 0 !
+    PHASE LIQUID % 1 1 !
+    CONSTITUENT LIQUID :A,B,C: !
+    PARAMETER L(LIQUID,A,B;0) 1 26000; 6000 N !
+    PARAMETER L(LIQUID,A,C;0) 1 -6000; 6000 N !
+    PARAMETER L(LIQUID,B,C;0) 1 -4000; 6000 N !
+    PHASE FCC_A1 % 1 1 !
+    CONSTITUENT FCC_A1 :A,B,C: !
+    PARAMETER G(FCC_A1,A;0) 1 -10000+10*T; 6000 N !
+    PARAMETER G(FCC_A1,B;0) 1 -9000+10*T; 6000 N !
+    PARAMETER G(FCC_A1,C;0) 1 -12000+10*T; 6000 N !
+    PARAMETER L(FCC_A1,A,B;0) 1 30000; 6000 N !
+    PARAMETER L(FCC_A1,A,C;0) 1 24000; 6000 N !
+    PARAMETER L(FCC_A1,B,C;0) 1 22000; 6000 N !
+    """
 
 @select_database("alcocrni.tdb")
 def test_binary_strategy(load_database):
@@ -1655,3 +1675,151 @@ def test_size_of_the_system_by_mass_or_by_moles_of_a_component(load_database):
     step.do_map()
     nodes = [node for node in step.node_queue.nodes if node.parent is not None]
     np.testing.assert_allclose(sorted(float(np.squeeze(node.get_property(v.T))) for node in nodes), [550.388, 557.047, 677.133], atol=1e-3)
+
+
+@select_database("CrFeNb_Jacob2016.tdb")
+def test_liquidus_projection_and_isotherm(load_database):
+    """
+    Liquidus projection around the L + BCC + C14 + C15 invariant of Cr-Fe-Nb (1866.7 K) and the liquidus isotherm above
+    it. Each map is mapped when its data is read, without do_map.
+    """
+    dbf = load_database()
+    comps = ["CR", "FE", "NB", "VA"]
+    phases = ["LIQUID", "BCC_A2", "LAVES_C14", "LAVES_C15"]
+    conds = {v.N: 1, v.P: 101325, v.T: (1860, 1905, 15), v.X("FE"): (0, 0.1, 0.02), v.X("NB"): (0.14, 0.2, 0.02)}
+    projection = LiquidusStrategy(dbf, comps, phases, conds)
+    # The projection starts from the L + BCC + C15 eutectic of Cr-Nb on the x(FE)=0 face
+    invariants = projection.get_invariant_data(v.X("FE"), v.T, include_faces=True)
+    assert [sorted(invariant.phases) for invariant in invariants] == [["BCC_A2", "LAVES_C14", "LAVES_C15", "LIQUID"], ["BCC_A2", "LAVES_C15", "LIQUID"]]
+    assert np.isclose(invariants[0].y[0], 1866.7, atol=0.5)
+
+    isotherm = LiquidusStrategy(dbf, comps, phases, {**conds, v.T: 1875}, models=projection.models, phase_record_factory=projection.phase_records)
+    isotherm.add_starting_points_from_map(projection)
+    assert sorted(sorted(data.phases) for data in isotherm.get_tieline_data(v.X("FE"), v.X("NB"))) == [["BCC_A2", "LIQUID"], ["LAVES_C14", "LIQUID"], ["LAVES_C15", "LIQUID"]]
+    # The C15 liquidus at 1875 K only runs between the L + BCC + C15 and L + C14 + C15 monovariant lines
+    c15_liquidus = [zpf_line for zpf_line in isotherm.zpf_lines if "LAVES_C15" in zpf_line.stable_phases][0]
+    assert c15_liquidus.status == ZPFState.NEW_NODE_FOUND
+
+def test_liquidus_strategy_monotectic():
+    """
+    The liquidus of the A-B edge with a liquid miscibility gap has the L1 + L2 + fcc(A) monotectic (981.1 K) and the
+    L2 + fcc(A) + fcc(B) eutectic (892.6 K)
+    """
+    dbf = Database(MISCIBILITY_GAPS_TDB)
+    # The A-B face of a liquidus projection of A-B-C
+    strategy = LiquidusStrategy(dbf, ["A", "B", "C"], ["LIQUID", "FCC_A1"], {v.N: 1, v.P: 101325, v.T: (850, 1100, 10), v.X("B"): (0, 1, 0.01), v.X("C"): 0})
+    strategy.do_map()
+    # fcc(A) liquidus on both sides of the miscibility gap, fcc(B) liquidus and the boundary of the miscibility gap
+    assert sorted(zpf_line.stable_phases_with_multiplicity for zpf_line in strategy.zpf_lines) == [["FCC_A1", "LIQUID"]] * 3 + [["LIQUID", "LIQUID#2"]]
+    # The eutectic is found once, though it is reached by the liquidus on both sides
+    invariants = sorted((invariant.phases, invariant.y[0]) for invariant in strategy.get_invariant_data(v.X("B"), v.T))
+    assert [phases for phases, _ in invariants] == [["FCC_A1", "FCC_A1#2", "LIQUID"], ["FCC_A1", "LIQUID", "LIQUID#2"]]
+    assert np.allclose([T for _, T in invariants], [892.6, 981.1], atol=0.5)
+
+@select_database("cuo.tdb")
+def test_liquidus_strategy_line_from_melting_point(load_database):
+    """
+    The Cu liquidus starts at the melting point of Cu, without a line to the oxide-rich liquid above it (Cu-O)
+    """
+    dbf = load_database()
+    conds = {v.N: 1, v.P: 101325, v.T: (1340, 1370, 10), v.X("O"): (0, 0.02, 0.01)}
+    strategy = LiquidusStrategy(dbf, ["CU", "O", "VA"], ["IONIC_LIQ", "FCC_A1", "CU2O"], conds, liquid_phase_name="IONIC_LIQ")
+    strategy.do_map()
+    # Above the melting point, the liquid with fcc at zero amount can only be the oxide-rich liquid (x(O) ~ 0.28)
+    assert len(strategy.zpf_lines) == 1
+    assert np.max(strategy.zpf_lines[0].get_var_list(v.T)) < 1358
+
+def test_liquidus_projection_with_miscibility_gaps():
+    """
+    Liquidus projection lines from the L1 + L2 + fcc(A) + fcc(C) invariant, with miscibility gaps in the liquid (A-B) and in fcc (A-C, B-C)
+    """
+    dbf = Database(MISCIBILITY_GAPS_TDB)
+    strategy = LiquidusStrategy(dbf, ["A", "B", "C"], ["LIQUID", "FCC_A1"], {v.N: 1, v.P: 101325, v.T: (590, 700, 10), v.X("B"): (0, 1, 0.01), v.X("C"): (0, 1, 0.01)})
+    # On the monotectic line L1 + L2 + fcc(A), above the invariant at 592.3 K
+    strategy.add_nodes_from_conditions({v.N: 1, v.P: 101325, v.T: 600, v.X("B"): 0.2, v.X("C"): 0.29})
+    strategy.do_map()
+    invariants = strategy.get_invariant_data(v.X("B"), v.T)
+    assert [sorted(invariant.phases) for invariant in invariants] == [["FCC_A1", "FCC_A1#2", "LIQUID", "LIQUID#2"]]
+    assert np.isclose(invariants[0].y[0], 592.3, atol=0.5)
+    T_ranges = [(sorted(zpf_line.stable_phases), np.min(zpf_line.get_var_list(v.T)), np.max(zpf_line.get_var_list(v.T))) for zpf_line in strategy.zpf_lines]
+    # L1 + fcc(A) + fcc(C) goes up to the A-C eutectic (601.4 K), and L1 + L2 + fcc(C) up to the critical point of the liquids (678 K)
+    assert any(phases == ["FCC_A1", "FCC_A1", "LIQUID"] and T_min < 593 and T_max > 601 for phases, T_min, T_max in T_ranges)
+    assert any(phases == ["FCC_A1", "LIQUID", "LIQUID"] and T_min < 593 and np.isclose(T_max, 678, atol=1) for phases, T_min, T_max in T_ranges)
+
+@select_database("COST507.tdb")
+def test_liquidus_projection_line_ends_at_composition_edge(load_database):
+    """
+    The L + hcp + Mg7Zn3 line of Al-Mg-Zn ends at the Mg-Zn eutectic (614.2 K) instead of following the Mg-Zn edge
+    """
+    dbf = load_database()
+    conds = {v.N: 1, v.P: 101325, v.T: (610, 640, 2), v.X("MG"): (0.6, 0.8, 0.005), v.X("ZN"): (0.2, 0.4, 0.005)}
+    strategy = LiquidusStrategy(dbf, ["AL", "MG", "ZN", "VA"], ["LIQUID", "HCP_A3", "MG7ZN3", "MGZN"], conds)
+    # Between the Mg-Zn eutectic and the L + hcp + Mg7Zn3 + MgZn invariant (613.6 K)
+    strategy.add_nodes_from_conditions({v.N: 1, v.P: 101325, v.T: 613.9, v.X("MG"): 0.7145, v.X("ZN"): 0.285})
+    strategy.do_map()
+    mg7zn3_lines = [zpf_line for zpf_line in strategy.zpf_lines if sorted(zpf_line.stable_phases) == ["HCP_A3", "LIQUID", "MG7ZN3"]]
+    assert len(mg7zn3_lines) > 0
+    # At the edge, the solver can converge with x(AL) at its lower bound, which would continue the line along the edge
+    assert all(np.max(zpf_line.get_var_list(v.T)) < 614.3 for zpf_line in mg7zn3_lines)
+
+def test_liquidus_projection_quaternary_eutectic():
+    """
+    Monovariant lines (liquid + three fcc) of a quaternary meet at the quaternary eutectic (416.6 K), found once from both lines
+    """
+    # Terminal fcc solutions of A, B, C, D (miscibility gaps between all pairs) and a liquid with negative interactions
+    dbf = Database("""
+    ELEMENT A BLANK 0 0 0 !
+    ELEMENT B BLANK 0 0 0 !
+    ELEMENT C BLANK 0 0 0 !
+    ELEMENT D BLANK 0 0 0 !
+    PHASE LIQUID % 1 1 !
+    CONSTITUENT LIQUID :A,B,C,D: !
+    PARAMETER L(LIQUID,A,B;0) 1 -3000; 6000 N !
+    PARAMETER L(LIQUID,A,C;0) 1 -6000; 6000 N !
+    PARAMETER L(LIQUID,A,D;0) 1 -5000; 6000 N !
+    PARAMETER L(LIQUID,B,C;0) 1 -4000; 6000 N !
+    PARAMETER L(LIQUID,B,D;0) 1 -2000; 6000 N !
+    PARAMETER L(LIQUID,C,D;0) 1 -3000; 6000 N !
+    PHASE FCC_A1 % 1 1 !
+    CONSTITUENT FCC_A1 :A,B,C,D: !
+    PARAMETER G(FCC_A1,A;0) 1 -10000+10*T; 6000 N !
+    PARAMETER G(FCC_A1,B;0) 1 -9000+10*T; 6000 N !
+    PARAMETER G(FCC_A1,C;0) 1 -12000+10*T; 6000 N !
+    PARAMETER G(FCC_A1,D;0) 1 -11000+10*T; 6000 N !
+    PARAMETER L(FCC_A1,A,B;0) 1 30000; 6000 N !
+    PARAMETER L(FCC_A1,A,C;0) 1 24000; 6000 N !
+    PARAMETER L(FCC_A1,A,D;0) 1 26000; 6000 N !
+    PARAMETER L(FCC_A1,B,C;0) 1 22000; 6000 N !
+    PARAMETER L(FCC_A1,B,D;0) 1 28000; 6000 N !
+    PARAMETER L(FCC_A1,C,D;0) 1 25000; 6000 N !
+    """)
+    conds = {v.N: 1, v.P: 101325, v.T: (410, 440, 5), v.X("B"): (0, 1, 0.02), v.X("C"): (0, 1, 0.02), v.X("D"): (0, 1, 0.02)}
+    strategy = LiquidusStrategy(dbf, ["A", "B", "C", "D"], ["LIQUID", "FCC_A1"], conds)
+    # Liquid + fcc(A) + fcc(C) + fcc(D) and liquid + fcc(A) + fcc(B) + fcc(C)
+    strategy.add_nodes_from_conditions({v.N: 1, v.P: 101325, v.T: 425, v.X("B"): 0.067, v.X("C"): 0.301, v.X("D"): 0.303})
+    strategy.add_nodes_from_conditions({v.N: 1, v.P: 101325, v.T: 425, v.X("B"): 0.329, v.X("C"): 0.302, v.X("D"): 0.042})
+    strategy.do_map()
+    invariants = strategy.get_invariant_data(v.X("B"), v.T)
+    assert [invariant.phases for invariant in invariants] == [["FCC_A1", "FCC_A1#2", "FCC_A1#3", "FCC_A1#4", "LIQUID"]]
+    assert np.isclose(invariants[0].y[0], 416.6, atol=0.5)
+    # All four monovariant lines (towards the four ternary eutectics) are mapped, each fcc identified by its main component
+    solids = {frozenset(int(np.argmax(cs.X)) for cs in zpf_line.points[0].fixed_composition_sets) for zpf_line in strategy.zpf_lines}
+    assert solids == {frozenset({0, 1, 2}), frozenset({0, 1, 3}), frozenset({0, 2, 3}), frozenset({1, 2, 3})}
+
+
+@select_database("KLiNdCl.tdb")
+def test_liquidus_of_defined_components(load_database):
+    """
+    The KCl-LiCl liquidus of KCl-LiCl-NdCl3 at a prescribed MU(CL2), with NdCl3 absent, starts at the melting points of
+    KCl and LiCl and has the eutectic of the two halites. KCl is the dependent component, and its face is LiCl.
+    """
+    dbf = load_database()
+    KCL, LICL, NDCL3, CL2 = (v.Component(name, constituents) for name, constituents in (
+        ("KCL", {"K": 1, "CL": 1}), ("LICL", {"LI": 1, "CL": 1}), ("NDCL3", {"ND": 1, "CL": 3}), ("CL2", {"CL": 2})))
+    conds = {v.P: 101325, v.N: 1, v.T: (600, 1050, 25), v.X(LICL): (0, 1, 0.05), v.X(NDCL3): 0, v.MU(CL2): -400000}
+    strategy = LiquidusStrategy(dbf, [KCL, LICL, NDCL3, CL2, "VA"], ["IONIC_LIQUID", "HALITE"], conds, liquid_phase_name="IONIC_LIQUID")
+    strategy.do_map()
+    assert [zpf_line.status for zpf_line in strategy.zpf_lines] == [ZPFState.NEW_NODE_FOUND] * 2
+    invariants = strategy.get_invariant_data(v.X(LICL), v.T)
+    assert [invariant.phases for invariant in invariants] == [["HALITE", "HALITE#2", "IONIC_LIQUID"]]
+    np.testing.assert_allclose([invariants[0]["IONIC_LIQUID"].x, invariants[0]["IONIC_LIQUID"].y], [0.5912, 629.61], atol=1e-2)

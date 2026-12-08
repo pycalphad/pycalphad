@@ -60,6 +60,7 @@ class MapStrategy:
     - TielineStrategy: For phase diagrams with tie-lines in the plane of the axis variables
       (binary phase diagrams and ternary isothermal sections).
     - IsoplethStrategy: For isopleths (tested only for 1 composition, 1 potential axis so far).
+    - LiquidusStrategy: For liquidus projections and liquidus isotherms.
 
     Constants
     ---------
@@ -188,6 +189,13 @@ class MapStrategy:
         Since potential and composition variables are on different scales, we normalize by the delta value
         """
         return self.axis_delta[av]
+
+    def _components_without_condition(self):
+        """
+        Components without a condition on their fraction or their chemical potential
+        """
+        listed = {str(key.species) for key in self.conditions if isinstance(key, (v.MoleFraction, v.MassFraction, v.ChemicalPotential))}
+        return [c for c in self.components if str(c) not in {'VA'} | listed]
 
     def _other_avs(self, av):
         """
