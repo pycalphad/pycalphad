@@ -1163,7 +1163,7 @@ def test_MQMQA_reciprocal_interaction_parameter_Dixon(load_database):
     print('GM', eq.GM.values.squeeze())
     print('Y', eq.Y.values.squeeze())
     print('Phase', eq.Phase.values.squeeze())
-    assert_allclose(eq.GM.values.squeeze(), -229356.0, atol=1)  # FactSage result
+    assert_allclose(eq.GM.values.squeeze(), -229356.0, atol=1)
 
 @select_database("FeTiVO.dat")
 def test_DAT_SUBL_constituent_charges_need_an_electron_column(load_database):

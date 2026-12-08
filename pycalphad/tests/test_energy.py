@@ -1022,9 +1022,6 @@ def test_DAT_QKTO_species_with_a_colon_in_its_name(load_database):
     check_energy(mod, {v.T: 1800, y["CAO"]: 0.8, y["(AL2O3):2"]: 0.2}, -382839.958, rtol=0, atol=1e-2)
 
 
-# The Thermochimica references below are from Thermochimica 0c35c8d with the gas constant of pycalphad and with
-# charge-neutral anion coordination numbers for pure quadruplets, as pycalphad reads them. Thermochimica uses the
-# anion coordination numbers in the file.
 @select_database("Viitala.dat")
 def test_MQMQA_site_fraction_energy(load_database):
     dbf = load_database()
@@ -1055,7 +1052,7 @@ def test_MQMQA_site_fraction_energy(load_database):
                 v.T: 800
                 }
 
-    check_energy(mod, subs_dict, -147866.81252565808, mode="sympy", rtol=0, atol=1e-3)  # Thermochimica
+    check_energy(mod, subs_dict, -147866.81252565808, mode="sympy", rtol=0, atol=1e-3)
     assert np.isclose(float(mod.moles("CU").subs(subs_dict)), 0.07692307692,1e-5)
     assert np.isclose(float(mod.moles("CL").subs(subs_dict)), 0.6923076923,1e-5)
     assert np.isclose(float(mod.moles("ZN").subs(subs_dict)), 0.07692307692,1e-5)
@@ -1101,7 +1098,7 @@ def test_MQMQA_SUBQ_Q_mixing_1000K(load_database):
         v.T: 1000.0,
     }
 
-    check_energy(mod, subs_dict, -131831.08376621327, mode="sympy", rtol=0, atol=0.05)  # Thermochimica
+    check_energy(mod, subs_dict, -131831.08376621327, mode="sympy", rtol=0, atol=0.05)
     assert np.isclose(float(mod.moles("FE").subs(subs_dict)), 0.2, 1e-5)
     assert np.isclose(float(mod.moles("SB").subs(subs_dict)), 0.2, 1e-5)
     assert np.isclose(float(mod.moles("O").subs(subs_dict)), 0.3, 1e-5)
@@ -1146,7 +1143,7 @@ def test_MQMQA_SUBQ_Q_mixing_1000K_FACTSAGE(load_database):
         v.T: 1000.0,
     }
     print(mod.GM.subs(subs_dict))
-    check_energy(mod, subs_dict, -131831.0, mode="sympy", rtol=0, atol=0.5)  # FactSage energy, from Max
+    check_energy(mod, subs_dict, -131831.0, mode="sympy", rtol=0, atol=0.5)
     assert np.isclose(float(mod.moles("FE").subs(subs_dict)), 0.2, 1e-5)
     assert np.isclose(float(mod.moles("SB").subs(subs_dict)), 0.2, 1e-5)
     assert np.isclose(float(mod.moles("O").subs(subs_dict)), 0.3, 1e-5)
@@ -1192,7 +1189,7 @@ def test_MQMQA_SUBQ_Q_mixing_400K(load_database):
         v.T: 400.0,
     }
 
-    check_energy(mod, subs_dict, -96074.0362577415, mode="sympy", rtol=0, atol=0.05)  # Thermochimica
+    check_energy(mod, subs_dict, -96074.0362577415, mode="sympy", rtol=0, atol=0.05)
     assert np.isclose(float(mod.moles("FE").subs(subs_dict)), 0.2, 1e-5)
     assert np.isclose(float(mod.moles("SB").subs(subs_dict)), 0.2, 1e-5)
     assert np.isclose(float(mod.moles("O").subs(subs_dict)), 0.3, 1e-5)
@@ -1223,7 +1220,7 @@ def test_MQMQA_SUBQ_Q_mixing_Sb_O_S_400K(load_database):
         v.T: 400.0,
     }
 
-    check_energy(mod, subs_dict, -80497.81927905652, mode="sympy", rtol=0, atol=1e-3)  # Thermochimica
+    check_energy(mod, subs_dict, -80497.81927905652, mode="sympy", rtol=0, atol=1e-3)
     assert np.isclose(float(mod.moles("SB").subs(subs_dict)), 0.4, 1e-5)
     assert np.isclose(float(mod.moles("O").subs(subs_dict)), 0.3, 1e-5)
     assert np.isclose(float(mod.moles("S").subs(subs_dict)), 0.3, 1e-5)
@@ -1252,7 +1249,7 @@ def test_DAT_coordination_numbers_are_order_invariant(load_database):
               mod._X_ijkl(K,K,F,F):0.10462262121293306,
               v.T: 1600}
 
-    check_energy(mod, subs_dict, -335720.42659295164, mode="sympy", rtol=0, atol=1e-3)  # Thermochimica
+    check_energy(mod, subs_dict, -335720.42659295164, mode="sympy", rtol=0, atol=1e-3)
     assert np.isclose(float(mod.moles("K").subs(subs_dict)), 0.2, 1e-5)
     assert np.isclose(float(mod.moles("NI").subs(subs_dict)), 0.2, 1e-5)
     assert np.isclose(float(mod.moles("F").subs(subs_dict)), 0.6, 1e-5)
@@ -1281,7 +1278,7 @@ def test_MQMQA_SUBQ_Q_mixing_Sb_O_S_1000K(load_database):
         v.T: 1000.0,
     }
 
-    check_energy(mod, subs_dict, -118391.48437701706, mode="sympy", rtol=0, atol=1e-3)  # Thermochimica
+    check_energy(mod, subs_dict, -118391.48437701706, mode="sympy", rtol=0, atol=1e-3)
     assert np.isclose(float(mod.moles("SB").subs(subs_dict)), 0.4, 1e-5)
     assert np.isclose(float(mod.moles("O").subs(subs_dict)), 0.3, 1e-5)
     assert np.isclose(float(mod.moles("S").subs(subs_dict)), 0.3, 1e-5)
@@ -1317,7 +1314,7 @@ def test_MQMQA_SUBQ_Q_mixing_Fe_O_S(load_database):
         v.T: 1000.0,
     }
 
-    check_energy(mod, subs_dict, -137904.79685056745, mode="sympy", rtol=0, atol=1e-3)  # Thermochimica
+    check_energy(mod, subs_dict, -137904.79685056745, mode="sympy", rtol=0, atol=1e-3)
     assert np.isclose(float(mod.moles("FE").subs(subs_dict)), 0.4, 1e-5)
     assert np.isclose(float(mod.moles("O").subs(subs_dict)), 0.3, 1e-5)
     assert np.isclose(float(mod.moles("S").subs(subs_dict)), 0.3, 1e-5)
@@ -1352,7 +1349,7 @@ def test_MQMQA_SUBQ_Q_mixing_Fe_O_S_2(load_database):
         v.T: 1000.0,
     }
 
-    check_energy(mod, subs_dict, -139361.37026143455, mode="sympy", rtol=0, atol=0.05)  # Thermochimica
+    check_energy(mod, subs_dict, -139361.37026143455, mode="sympy", rtol=0, atol=0.05)
     assert np.isclose(float(mod.moles("FE").subs(subs_dict)), 0.45, 1e-5)
     assert np.isclose(float(mod.moles("O").subs(subs_dict)), 0.275, 1e-5)
     assert np.isclose(float(mod.moles("S").subs(subs_dict)), 0.275, 1e-5)
@@ -1385,7 +1382,7 @@ def test_MQMQA_SUBQ_Q_mixing_Fe3_Sb_S(load_database):
         v.T: 1000.0,
     }
 
-    check_energy(mod, subs_dict, -67668.66668189518, mode="sympy", rtol=0, atol=1e-3)  # Thermochimica
+    check_energy(mod, subs_dict, -67668.66668189518, mode="sympy", rtol=0, atol=1e-3)
     assert np.isclose(float(mod.moles("FE").subs(subs_dict)), 0.2, 1e-5)
     assert np.isclose(float(mod.moles("SB").subs(subs_dict)), 0.2, 1e-5)
     assert np.isclose(float(mod.moles("S").subs(subs_dict)), 0.6, 1e-5)
@@ -1418,7 +1415,7 @@ def test_MQMQA_SUBQ_Q_mixing_Fe3_Sb_O(load_database):
         v.T: 1000.00,
     }
 
-    check_energy(mod, subs_dict, -186322.34565258535, mode="sympy", rtol=0, atol=1e-3)  # Thermochimica
+    check_energy(mod, subs_dict, -186322.34565258535, mode="sympy", rtol=0, atol=1e-3)
     assert np.isclose(float(mod.moles("FE").subs(subs_dict)), 0.2, 1e-5)
     assert np.isclose(float(mod.moles("SB").subs(subs_dict)), 0.2, 1e-5)
     assert np.isclose(float(mod.moles("O").subs(subs_dict)), 0.6, 1e-5)
@@ -1451,7 +1448,7 @@ def test_MQMQA_SUBQ_Q_mixing_Fe2_Fe3_Sb_S(load_database):
         v.T: 1000.0,
     }
 
-    check_energy(mod, subs_dict, -78290.94927074689, mode="sympy", rtol=0, atol=0.05)  # Thermochimica
+    check_energy(mod, subs_dict, -78290.94927074689, mode="sympy", rtol=0, atol=0.05)
     assert np.isclose(float(mod.moles("FE").subs(subs_dict)), 3.0000E-01, 1e-5)
     assert np.isclose(float(mod.moles("SB").subs(subs_dict)), 0.13333333, 1e-5)
     assert np.isclose(float(mod.moles("S").subs(subs_dict)), 0.56666667, 1e-5)
@@ -1483,7 +1480,7 @@ def test_MQMQA_SUBQ_Q_mixing_Fe2_Fe3_Sb_O(load_database):
         v.T: 1000.00,
     }
 
-    check_energy(mod, subs_dict, -183603.35342218526, mode="sympy", rtol=0, atol=0.05)  # Thermochimica
+    check_energy(mod, subs_dict, -183603.35342218526, mode="sympy", rtol=0, atol=0.05)
     assert np.isclose(float(mod.moles("FE").subs(subs_dict)), 3.0000E-01, 1e-5)
     assert np.isclose(float(mod.moles("SB").subs(subs_dict)), 0.13333333, 1e-5)
     assert np.isclose(float(mod.moles("O").subs(subs_dict)), 0.56666667, 1e-5)

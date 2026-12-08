@@ -142,7 +142,7 @@ def test_species_labels_are_only_names():
     mod = Model(dbf, ["PD", "RU", "TC", "MO"], "LIQN")
     fractions = {"MO": 0.025, "TC": 0.5, "RU": 0.4, "PD": 0.075}
     point = {v.Y("LIQN", 0, s): fractions[next(iter(s.constituents))] for s in dbf.phases["LIQN"].constituents[0]}
-    assert np.isclose(float(mod.GM.subs({**point, v.T: 2500.0})), -1.85308E+05, rtol=1e-5)  # Thermochimica energy
+    assert np.isclose(float(mod.GM.subs({**point, v.T: 2500.0})), -1.85308E+05, rtol=1e-5)
 
 
 def test_dummy_and_dormant_phases_are_left_out():
