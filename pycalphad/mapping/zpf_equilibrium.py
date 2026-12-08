@@ -9,7 +9,7 @@ from pycalphad.core.composition_set import CompositionSet
 from pycalphad.core.eqsolver import add_candidates
 from pycalphad.core.minimizer import refine
 from pycalphad.core.constants import STARTING_GRID_DENSITY, STARTING_GRID_LINE_POINTS
-from pycalphad.core.constants import COMP_DIFFERENCE_TOL
+from pycalphad.core.constants import COMP_DIFFERENCE_TOL, MIN_DRIVING_FORCE
 from pycalphad.property_framework.computed_property import JanssonDerivative
 
 from pycalphad.mapping.primitives import Node, Point
@@ -187,10 +187,10 @@ def _detect_degenerate_phase(point: Point, new_cs: CompositionSet):
     1. Check phase name of new CS against original CS list
     2. If phase name is same, check site fraction constituency between the two CS
     3. If site fraction constituency is different, run a equilibrium calc between
-       the two CS to see if they merge. (There are some cases where the new CS is just
-       beyond the tolerance for site fraction check, in which solving for equilibrium will
-       fix this. In a sense, we can solve equilibrium for all CS pairs with the same name
-       and skip step 2, but step 2 will avoid just unecessary calculations)
+       the two CS, at a composition between them, to see if they merge. (There are some
+       cases where the new CS is just beyond the tolerance for site fraction check, in which
+       solving for equilibrium will fix this. In a sense, we can solve equilibrium for all CS
+       pairs with the same name and skip step 2, but step 2 will avoid just unecessary calculations)
 
     Parameters
     ----------
@@ -216,10 +216,11 @@ def _detect_degenerate_phase(point: Point, new_cs: CompositionSet):
         ref_cs_copy = CompositionSet(cs.phase_record)
         ref_cs_copy.update(cs.dof[num_sv:], 1, cs.dof[:num_sv])
         new_cs_copy = CompositionSet(new_cs.phase_record)
-        new_cs_copy.update(new_cs.dof[num_sv:], 1e-6, new_cs.dof[:num_sv])
-        # Take conditions from current cs (use ref_cs_copy since we set moles to 1) rather than from point.global_conditions
-        # We want the composition conditions to be on the ref_cs_copy. This is sometimes not the case if ref_cs_copy is the zero-fraction phase
-        conds = {key: key.compute_property([ref_cs_copy], point.global_conditions, point.chemical_potentials) for key in point.global_conditions}
+        new_cs_copy.update(new_cs.dof[num_sv:], 1, new_cs.dof[:num_sv])
+        # Take conditions from equal amounts of the two CS rather than from point.global_conditions: a composition between the two,
+        # where two CS on a miscibility gap stay apart. At the composition of the current CS alone, a component that the
+        # current CS does not have (a pure element) would be absent, and the new CS could only merge with it
+        conds = {key: key.compute_property([ref_cs_copy, new_cs_copy], point.global_conditions, point.chemical_potentials) for key in point.global_conditions}
         _log.info(f"Testing free equilibrium with {ref_cs_copy}, {new_cs_copy}")
         try:
             solver = Solver(remove_metastable=True)
@@ -230,7 +231,9 @@ def _detect_degenerate_phase(point: Point, new_cs: CompositionSet):
             return False
 
         _log.info(f"Equilibrium: {ref_cs_copy}, {new_cs_copy}")
-        if np.allclose(ref_cs_copy.dof[num_sv:], new_cs_copy.dof[num_sv:], atol=10*COMP_DIFFERENCE_TOL):
+        # Two CS that end at one composition with one driving force are one state, or one state on equivalent sublattices
+        driving_forces = [np.dot(results.chemical_potentials, c.X) - c.energy for c in (ref_cs_copy, new_cs_copy)]
+        if np.allclose(ref_cs_copy.X, new_cs_copy.X, atol=10*COMP_DIFFERENCE_TOL) and abs(driving_forces[0] - driving_forces[1]) < MIN_DRIVING_FORCE:
             return False
 
     return True
