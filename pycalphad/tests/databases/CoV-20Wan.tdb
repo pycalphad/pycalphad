@@ -5,6 +5,7 @@ $ P. Wang, T. Hammerschmidt, U.R. Kattner, G.B. Olson,
 $ Calphad, 68, 101729(2020).
 $
 $ Dataset created 2020.07.25 by Bengt Hallstedt.
+$ 2026.12.04: Use the BM of SIGMA_D8B per atom, not per formula unit. (Brandon Bocklund)
 $
 $ Sigma is modelled with an add-on model. In the paper the model is fractional
 $ which is converted to integer in this dataset.
@@ -20,9 +21,9 @@ $ ------------------------------------------------------------------------------
 $
 $ELEMENT NAME  REF. STATE               ATOMIC MASS H298-H0    S298    !
 $
- ELEMENT VA   VACUUM                      0.0          0.0      0.0    !
- ELEMENT CO   HCP_A3                     58.9332    4765.567   30.0400 !
- ELEMENT V    BCC_A2                     50.9415    4507.0     30.89   !
+ ELEMENT VA   VACUUM                      0.0          0.0      0.0    ! 
+ ELEMENT CO   HCP_A3                     58.9332    4765.567   30.0400 ! 
+ ELEMENT V    BCC_A2                     50.9415    4507.0     30.89   ! 
 $ ------------------------------------------------------------------------------
 $ Phase definitions
 $
@@ -61,12 +62,12 @@ $
 $
 $ Disordered contribution to SIGMA_D8B
 $
- PHASE DIS_SIGMA % 1 1 !
+ PHASE DIS_SIGMA %A 1 1 !
  CONST DIS_SIGMA : CO V : !
 $
 $ Prototype CrFe (tP30)
 $
- PHASE SIGMA_D8B %P 3 10 4 16 !
+ PHASE SIGMA_D8B %AP 3 10 4 16 !
  CONST SIGMA_D8B : CO V : CO V : CO V : !
 $
 $ Prototype Cr3Si (cP8, Pm-3n)
@@ -112,8 +113,8 @@ $
  PAR  G(CO3V,CO:CO),,                   +4*GHSERCO+4408;,,            N 20Wan !
  PAR  G(DIS_SIGMA,CO),,                 +GHSERCO+6958;,,              N 20Wan !
  PAR  TC(SIGMA_D8B,CO:CO:CO),,           1400.00;,,                   N 20Wan !
-$PAR  BM(SIGMA_D8B,CO:CO:CO),,              1.66;,,                   N 20Wan !
- PAR  BM(SIGMA_D8B,CO:CO:CO),,          5.5776E12;,,                  N 20Wan !
+ PAR  BM(SIGMA_D8B,CO:CO:CO),,              1.66;,,                   N 20Wan !
+$PAR  BM(SIGMA_D8B,CO:CO:CO),,          5.5776E12;,,                  N 20Wan !
 $
  FUNCTION GHSERCO   298.15  +310.241+133.36601*T-25.0861*T*LN(T)
        -0.002654739*T**2-1.7348E-07*T**3+72527*T**(-1);
