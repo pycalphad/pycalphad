@@ -1785,6 +1785,18 @@ def test_eq_starts_at_the_images_of_a_state_are_not_other_starts(load_database):
     assert_allclose(eq.GM.values.squeeze(), -183794.2238, atol=1e-3)
 
 
+@select_database("Cr-Fe-Ni_shallow_bcc.tdb")
+def test_eq_start_in_a_basin_less_than_half_a_site_fraction_away(load_database):
+    """
+    The candidate search starts in the basin of a Cr-rich BCC_A2 whose grid points are 0.4 in a site fraction from the
+    best grid point.
+    """
+    eq = equilibrium(load_database(), ["CR", "FE", "NI", "VA"], ["BCC_A2"],
+                     {v.T: 1300, v.P: 101325, v.N: 1, v.X("FE"): 0.11, v.X("NI"): 0.39})
+    assert_allclose(np.sort(eq.NP.values.squeeze()[:2]), [0.005326, 0.994674], atol=1e-6)
+    assert_allclose(eq.GM.values.squeeze(), -66355.6707, atol=1e-4)
+
+
 @pytest.mark.solver
 @select_database("Al-Cu-Y.tdb")
 def test_eq_fraction_that_the_formula_fixes_says_nothing_about_the_potentials(load_database):

@@ -34,7 +34,7 @@ cdef int best_distinct_point(double[::1] driving_forces, const double[:, ::1] si
     force. These grid points are the images of the configuration on other, equivalent sublattices, and they lead to the
     same state.
     """
-    cdef double MIN_SITE_FRACTION_DISTANCE = 0.5
+    cdef double MIN_SITE_FRACTION_DISTANCE = 0.4
     cdef int idx, k, other
     cdef int best = -1
     cdef double distance
