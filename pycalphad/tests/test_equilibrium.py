@@ -1764,6 +1764,17 @@ def test_eq_orderings_on_equivalent_sublattices_are_one_state(load_database):
     assert_allclose(eq.GM.values.squeeze(), -105923.6936, atol=1e-3)
 
 
+@select_database("alcrni.tdb")
+def test_eq_images_of_one_configuration_are_one_composition_set(load_database):
+    "Grid points of the starting point that go to one B2 configuration and to its mirror image start one composition set."
+    eq = equilibrium(load_database(), ["AL", "CR", "NI", "VA"], ["B2"],
+                     {v.T: 1300, v.P: 101325, v.N: 1, v.X("AL"): 0.36, v.X("CR"): 0.25})
+    # NiAl and the Cr-rich B2
+    assert [phase for phase in eq.Phase.values.squeeze() if phase] == ["B2", "B2"]
+    assert_allclose(eq.NP.values.squeeze()[:2], [0.767868, 0.232132], atol=1e-6)
+    assert_allclose(eq.GM.values.squeeze(), -102925.9011, atol=1e-3)
+
+
 @select_database("TiN-08And-A.tdb")
 def test_eq_starts_at_the_images_of_a_state_are_not_other_starts(load_database):
     """

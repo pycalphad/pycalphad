@@ -71,11 +71,12 @@ cdef int best_distinct_point(double[::1] driving_forces, const double[:, ::1] si
 
 
 @cython.boundscheck(False)
-cdef bint same_state(CompositionSet compset, double driving_force, list others, double[::1] chemical_potentials):
+cdef CompositionSet same_state(CompositionSet compset, double driving_force, list others,
+                               double[::1] chemical_potentials):
     """
-    Whether one of the other composition sets is the same phase at the same composition with the same driving force at
-    these chemical potentials. Such a composition set has the same configuration or an equivalent configuration, for
-    example the same configuration on other, equivalent sublattices.
+    The one of the other composition sets that is the same phase at the same composition with the same driving force
+    at these chemical potentials, or None. Such a composition set has the same configuration or an equivalent
+    configuration, for example the same configuration on other, equivalent sublattices.
     """
     cdef CompositionSet other
     cdef int k
@@ -88,24 +89,6 @@ cdef bint same_state(CompositionSet compset, double driving_force, list others, 
                 other_driving_force += chemical_potentials[k] * other.X[k]
                 distance = max(distance, abs(compset.X[k] - other.X[k]))
             if distance < COMP_DIFFERENCE_TOL and abs(driving_force - other_driving_force) < MIN_DRIVING_FORCE:
-                return True
-    return False
-
-
-@cython.boundscheck(False)
-cdef CompositionSet same_configuration(CompositionSet compset, list others):
-    "The one of the other composition sets that is the same phase with the same site fractions, or None."
-    cdef CompositionSet other
-    cdef int k
-    cdef bint same
-    for other in others:
-        if compset.phase_record is other.phase_record:
-            same = True
-            for k in range(compset.dof.shape[0]):
-                if abs(compset.dof[k] - other.dof[k]) > COMP_DIFFERENCE_TOL:
-                    same = False
-                    break
-            if same:
                 return other
     return None
 
@@ -183,8 +166,8 @@ def add_candidates(list composition_sets, object phase_records, object grid, obj
             driving_force = refine(compset, chemical_potentials, absent_elements, work[phase_name])
             if driving_force > largest:
                 largest = driving_force
-            if same_state(compset, driving_force, composition_sets, chemical_potentials) or \
-                    same_state(compset, driving_force, minima, chemical_potentials):
+            if same_state(compset, driving_force, composition_sets, chemical_potentials) is not None or \
+                    same_state(compset, driving_force, minima, chemical_potentials) is not None:
                 continue
             minima.append(compset)
             if driving_force > MIN_DRIVING_FORCE:
@@ -376,7 +359,7 @@ def _solve_eq_at_conditions(properties, phase_records, grid, conds_keys, state_v
     properties : Dataset
         Modified with equilibrium values.
     """
-    cdef double phase_amt, system_amount
+    cdef double phase_amt, system_amount, driving_force
     cdef int phase_idx
     cdef bint converged
     cdef PhaseRecord phase_record
@@ -427,9 +410,9 @@ def _solve_eq_at_conditions(properties, phase_records, grid, conds_keys, state_v
             compset = new_composition_set(phase_record, sfx, phase_amt, state_variable_values, cur_conds, work)
             if not iter_solver.ignore_convergence:
                 # Each grid point of the starting point goes to its minimum at the starting chemical potentials. Grid
-                # points of a phase that reach the same minimum are one composition set.
-                refine(compset, chemical_potentials, absent_elements, work[phase_name])
-                other = same_configuration(compset, composition_sets)
+                # points of a phase that reach the same state are one composition set (same_state).
+                driving_force = refine(compset, chemical_potentials, absent_elements, work[phase_name])
+                other = same_state(compset, driving_force, composition_sets, chemical_potentials)
                 if other is None:
                     composition_sets.append(compset)
                 else:
