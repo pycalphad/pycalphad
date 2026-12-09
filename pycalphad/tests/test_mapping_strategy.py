@@ -514,6 +514,10 @@ def test_plot_labels():
     assert get_label(v.W('BCC_A2', 'CR')) == 'W(BCC_A2, Cr)'
 
     assert get_label(v.MU('CR')) == 'MU(Cr) (J / mol)'
+    # The name of a component that is not a pure element is used as it is
+    KCl, Cl2 = v.Component('KCl', {'K': 1, 'CL': 1}), v.Component('Cl2', {'CL': 2})
+    assert get_label(v.X('LIQUID', KCl)) == 'X(LIQUID, KCl)'
+    assert get_label(v.MU(Cl2)) == 'MU(Cl2) (J / mol)'
     # The abbreviated notation in pint converts J/mol/K to J/K/mol. This
     # seems to be some internal canonical ordering
     # While this is still correct, I do not like it
