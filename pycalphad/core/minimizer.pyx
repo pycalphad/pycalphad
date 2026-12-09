@@ -51,8 +51,8 @@ cdef bint constituents_at_limit_add_nothing(SystemSpecification spec, SystemStat
 
 cdef bint check_convergence(SystemSpecification spec, SystemState state, Solution solution):
     """
-    Whether the state meets the equilibrium conditions within the tolerances: the prescribed amounts are met, and each
-    stable composition set is on the hyperplane of the chemical potentials and in internal equilibrium with them.
+    Whether the state meets the prescribed amounts, and each stable composition set is on the hyperplane of the
+    chemical potentials and in internal equilibrium with them, within the tolerances.
     """
     cdef bint mass_residuals_converged = amounts_met(spec, state)
     cdef bint components_present = constituents_at_limit_add_nothing(spec, state)
@@ -265,10 +265,10 @@ cdef Solution solve_state(SystemSpecification spec, SystemState state):
     # The distances that the solution leaves are rounding error unless the solve dropped a direction of the system.
     # Then the composition sets cannot all be on one hyperplane.
     for row in range(num_phase_rows):
-        for i in range(size if rank < size else 0):
+        for i in range(size):
             solution.unreached_distances[row] -= state._phase_rows[row, i] * equilibrium_soln[i]
-        if rank == size:
-            solution.unreached_distances[row] = 0
+    if rank == size:
+        solution.unreached_distances[:] = 0
     for i in range(spec.free_chemical_potential_indices.shape[0]):
         equilibrium_soln[i] *= POTENTIAL_SCALE
     bracket_state_variables(spec, state, equilibrium_soln)

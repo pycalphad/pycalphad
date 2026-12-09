@@ -110,8 +110,9 @@ cdef CompositionSet same_state(CompositionSet compset, double driving_force, lis
 
 cdef class CandidateSearch:
     """
-    The composition sets that the grid gives at one point of the conditions: the minima of the phases at the chemical
-    potentials of a solve (add_candidates). The searches of all points share `work`, one CompsetState for each phase.
+    The composition sets that the grid gives at one point of the conditions, which are the minima of the phases at the
+    chemical potentials of a solve (add_candidates). The searches of all points share `work`, one CompsetState for each
+    phase.
 
     Parameters
     ----------

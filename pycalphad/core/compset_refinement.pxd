@@ -32,8 +32,7 @@ cdef class CompsetState:
     cdef double[::1] constraints
     cdef double[::1] moles_normalization_grad
     cdef int[::1] ipiv
-    cdef double[:, ::1] cons_jac_tmp
-    cdef double[:, ::1] phase_local_jac_tmp
+    cdef double[:, ::1] constraint_jac
     cdef double[:, :, ::1] mass_hess_tmp
     cdef double[::1] previous_y
     cdef double[::1] negative_curvature_step
@@ -43,6 +42,7 @@ cdef class CompsetState:
     cdef double[:, ::1] constraint_basis
     cdef double[::1] restoring_multipliers
     cdef void evaluate_constraints(self, CompositionSet compset, double[::1] x)
+    cdef void evaluate_constraint_jac(self, CompositionSet compset, double[::1] x) noexcept nogil
     cdef int independent_constraints(self, int num_dof, bint drop) noexcept nogil
     cdef void evaluate_energy(self, CompositionSet compset, double[::1] x)
     cdef void evaluate(self, CompositionSet compset, double[::1] x, double[::1] chemical_potentials,

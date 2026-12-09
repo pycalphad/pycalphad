@@ -94,17 +94,13 @@ cdef bint invert_phase_matrix(double[:, ::1] inverse, double[:, ::1] phase_matri
 
 
 @cython.boundscheck(False)
-cdef void compute_phase_matrix(double[:, ::1] phase_matrix, double[:, ::1] hess, double[:, ::1] cons_jac_tmp,
-                               double[:, ::1] phase_local_jac_tmp, double[:, :, ::1] mass_hess,
-                               CompositionSet compset, double[::1] chemical_potentials, double[::1] x) noexcept nogil:
+cdef void compute_phase_matrix(double[:, ::1] phase_matrix, double[:, ::1] hess, double[:, ::1] constraint_jac,
+                               double[:, :, ::1] mass_hess, CompositionSet compset, double[::1] chemical_potentials,
+                               double[::1] x) noexcept nogil:
     "Compute the LHS of Eq. 41, Sundman 2015."
     cdef int num_statevars = compset.phase_record.num_statevars
     cdef int num_dof = compset.phase_record.phase_dof
-    cdef int num_internal_cons = compset.phase_record.num_internal_cons
     cdef int comp_idx, i, j
-    compset.phase_record.internal_cons_jac(cons_jac_tmp, x)
-    if compset.num_phase_local_conditions > 0:
-        compset.phase_record.phase_local_cons_jac(phase_local_jac_tmp, x, compset.phase_local_cons_jac)
     for i in range(num_dof):
         for j in range(num_dof):
             phase_matrix[i, j] = hess[num_statevars + i, num_statevars + j]
@@ -116,13 +112,9 @@ cdef void compute_phase_matrix(double[:, ::1] phase_matrix, double[:, ::1] hess,
             for i in range(num_dof):
                 for j in range(num_dof):
                     phase_matrix[i, j] -= chemical_potentials[comp_idx] * mass_hess[comp_idx, num_statevars + i, num_statevars + j]
-    for i in range(num_internal_cons):
+    for i in range(constraint_jac.shape[0]):
         for j in range(num_dof):
-            phase_matrix[num_dof + i, j] = phase_matrix[j, num_dof + i] = cons_jac_tmp[i, num_statevars + j]
-    for i in range(compset.num_phase_local_conditions):
-        for j in range(num_dof):
-            phase_matrix[num_dof + num_internal_cons + i, j] = phase_matrix[j, num_dof + num_internal_cons + i] = \
-                phase_local_jac_tmp[i, num_statevars + j]
+            phase_matrix[num_dof + i, j] = phase_matrix[j, num_dof + i] = constraint_jac[i, num_statevars + j]
 
 
 @cython.boundscheck(False)
@@ -335,8 +327,7 @@ cdef class CompsetState:
         self.gradient_scale = np.zeros(num_dof)
         self.limit_step = np.zeros(num_dof + num_cons)
         self.free_phase_matrix = np.zeros((num_dof + num_cons, num_dof + num_cons))
-        self.cons_jac_tmp = np.zeros((num_internal_cons, num_statevars + num_dof))
-        self.phase_local_jac_tmp = np.zeros((compset.num_phase_local_conditions, num_statevars + num_dof))
+        self.constraint_jac = np.zeros((num_cons, num_statevars + num_dof))
         self.mass_hess_tmp = np.zeros((0 if compset.phase_record.linear_moles else num_components,
                                        num_statevars + num_dof, num_statevars + num_dof))
         self.previous_y = np.zeros(num_dof)
@@ -367,6 +358,15 @@ cdef class CompsetState:
         compset.phase_record.internal_cons_func(self.constraints, x)
         if compset.num_phase_local_conditions > 0:
             compset.phase_record.phase_local_cons_func(self.constraints[num_internal_cons:], x, compset.phase_local_cons_func)
+
+    @cython.boundscheck(False)
+    cdef void evaluate_constraint_jac(self, CompositionSet compset, double[::1] x) noexcept nogil:
+        "Gradients of the internal constraints, then of the phase-local conditions."
+        cdef int num_internal_cons = compset.phase_record.num_internal_cons
+        compset.phase_record.internal_cons_jac(self.constraint_jac, x)
+        if compset.num_phase_local_conditions > 0:
+            compset.phase_record.phase_local_cons_jac(self.constraint_jac[num_internal_cons:], x,
+                                                      compset.phase_local_cons_jac)
 
     @cython.boundscheck(False)
     cdef int independent_constraints(self, int num_dof, bint drop) noexcept nogil:
@@ -434,8 +434,9 @@ cdef class CompsetState:
         phase_record.formulahess(self.hess, x)
         phase_record.formulagrad(self.grad, x)
         self.evaluate_constraints(compset, x)
-        compute_phase_matrix(self.phase_matrix, self.hess, self.cons_jac_tmp, self.phase_local_jac_tmp,
-                             self.mass_hess_tmp, compset, chemical_potentials, x)
+        self.evaluate_constraint_jac(compset, x)
+        compute_phase_matrix(self.phase_matrix, self.hess, self.constraint_jac, self.mass_hess_tmp, compset,
+                             chemical_potentials, x)
         self.independent_constraints(phase_record.phase_dof, False)
         compute_free_mass_jac(self, num_statevars)
         compute_gradient(self, num_statevars, chemical_potentials)

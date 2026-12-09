@@ -17,7 +17,7 @@ import pycalphad.variables as v
 
 
 cdef inline int stable_compset(SystemSpecification spec, int[::1] free_stable, int i) noexcept:
-    "The ith stable composition set: the free ones, then the ones with a fixed amount"
+    "The ith stable composition set, where the free composition sets come before those with a fixed amount"
     return free_stable[i] if i < free_stable.shape[0] else spec.fixed_stable_compset_indices[i - free_stable.shape[0]]
 
 
@@ -179,7 +179,7 @@ cdef int dependent_component(SystemSpecification spec) noexcept:
 
 
 cdef bint is_mole_fraction(double[::1] coefficients) noexcept:
-    "Whether a row is the mole fraction of one component: the largest coefficient is one and the next largest zero"
+    "Whether a row is the mole fraction of one component, with a largest coefficient of one and a next largest of zero"
     cdef double largest = -INFINITY
     cdef double second_largest = -INFINITY
     cdef int k
@@ -231,7 +231,6 @@ cdef class SystemSpecification:
                    tuple condition_names=(), int[::1] absent_element_indices=None, bint debugging_output=False):
         self.num_statevars = num_statevars
         self.num_components = num_components
-        # The prescribed combinations of the moles include the moles of the system
         self.prescribed_mole_amount_coefficients = prescribed_mole_amount_coefficients
         self.prescribed_mole_amount_rhs = prescribed_mole_amount_rhs
         self.fixed_chempot_coefs = np.zeros((0, num_components)) if fixed_chempot_coefs is None else fixed_chempot_coefs
@@ -338,9 +337,9 @@ cdef void tangent_hyperplane(SystemState state, SystemSpecification spec, object
     The chemical potentials where the composition sets are too few for one hyperplane through them. `points` has the
     compositions in the free chemical potentials, of rank `rank`, and chemical_potentials has the hyperplane of least
     norm through them. Of all hyperplanes through the points, take the one that the composition sets are nearest to
-    internal equilibrium with: the gradient of G - mu.N along the gradients of the constraints, in the metric sqrt(y)
-    of the site fractions and without the constituents at the lower limit. At an equilibrium, that hyperplane has its
-    chemical potentials.
+    internal equilibrium with, where the gradient of G - mu.N is along the gradients of the constraints. The least
+    squares are in the metric sqrt(y) of the site fractions, without the constituents at the lower limit. At an
+    equilibrium, that hyperplane has its chemical potentials.
     """
     cdef CompositionSet compset
     cdef CompsetState csst
@@ -356,13 +355,11 @@ cdef void tangent_hyperplane(SystemState state, SystemSpecification spec, object
         x = state.dof[idx, :compset.dof.shape[0]]
         compset.phase_record.formulagrad(csst.grad, x)
         compset.phase_record.formulamoles_jac(csst.mass_jac, x)
-        compset.phase_record.internal_cons_jac(csst.cons_jac_tmp, x)
-        if compset.num_phase_local_conditions > 0:
-            compset.phase_record.phase_local_cons_jac(csst.phase_local_jac_tmp, x, compset.phase_local_cons_jac)
+        csst.evaluate_constraint_jac(compset, x)
         y = np.asarray(x)[num_statevars:]
         metric = np.array([0.0 if at_lower_limit(value) else sqrt(value) for value in y])[:, np.newaxis]
         moles = np.asarray(csst.mass_jac)[:, num_statevars:]
-        constraints = np.concatenate([csst.cons_jac_tmp, csst.phase_local_jac_tmp])[:, num_statevars:]
+        constraints = np.asarray(csst.constraint_jac)[:, num_statevars:]
         of_potentials.append(metric * (moles[free].T @ open_directions))
         of_multipliers.append(metric * constraints.T)
         gradients.append(metric[:, 0] * (np.asarray(csst.grad)[num_statevars:] - np.asarray(state.chemical_potentials) @ moles))
@@ -599,8 +596,8 @@ cpdef fixed_condition_row_differential(SystemSpecification spec, SystemState sta
     """
     if target_row_index < 0 or target_row_index >= len(spec.condition_names):
         if spec.absent_element_indices.shape[0] > 0:
-            # The fraction is of an absent component (Conditions.without_absent_components). On that edge of the
-            # composition space, no derivative along a composition exists.
+            # The fraction is of an absent component (without_absent_components). No derivative along a composition
+            # exists on that edge of the composition space.
             return np.full(spec.num_components, np.nan), np.full(spec.num_statevars, np.nan), np.full(len(state.compsets), np.nan)
         raise ValueError('Target condition is not part of the present calculation')
     equilibrium_matrix, equilibrium_rhs = construct_equilibrium_system(spec, state, 0)
