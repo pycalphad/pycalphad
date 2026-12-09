@@ -115,6 +115,7 @@ class Solver(SolverBase):
         self._fix_state_variables_in_compsets(composition_sets, conditions)
         state = spec.get_new_state(composition_sets)
         converged = spec.run_loop(state, self.options.get("max_iterations", 100))
+        state.update_composition_sets(spec)
 
         if self.remove_metastable:
             # A composition set can be in the equilibrium with zero amount, where its row keeps the chemical potentials

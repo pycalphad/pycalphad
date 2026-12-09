@@ -22,6 +22,7 @@ cdef class SystemState:
     cdef void set_free_stable_compsets(self, SystemSpecification spec, object indices)
     cdef void sum_amounts(self)
     cpdef void recompute(self, SystemSpecification spec, bint curvature_correction=*)
+    cpdef void update_composition_sets(self, SystemSpecification spec)
 
 cdef class SystemSpecification:
     cdef int num_statevars, num_components, max_num_free_stable_phases

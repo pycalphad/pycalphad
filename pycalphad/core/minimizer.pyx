@@ -354,11 +354,6 @@ cdef class SystemState:
         cdef bint linear_moles = True
         cdef int rank
         self.compsets = compsets
-        for compset in compsets:
-            compset.fixed = False
-        for idx in spec.fixed_stable_compset_indices:
-            compset = compsets[idx]
-            compset.fixed = True
         self.cs_states = [CompsetState(compset) for compset in compsets]
         for compset in compsets:
             max_num_dof = max(max_num_dof, compset.dof.shape[0])
@@ -486,7 +481,6 @@ cdef class SystemState:
 
     cdef void set_free_stable_compsets(self, SystemSpecification spec, object indices):
         "Set the composition sets in the equilibrium whose amounts are free. The others, unless fixed, have no amount."
-        cdef CompositionSet compset
         cdef int idx
         self.free_stable_compset_indices = np.array(sorted(indices), dtype=np.int32)
         self.stable_compset_indices = np.union1d(self.free_stable_compset_indices, spec.fixed_stable_compset_indices).astype(np.int32)
@@ -496,8 +490,6 @@ cdef class SystemState:
         self.statevars_resolved = False
         for idx in range(len(self.compsets)):
             if idx not in self.stable_compset_indices:
-                compset = self.compsets[idx]
-                compset.NP = 0
                 self.phase_amt[idx] = 0
 
     @cython.boundscheck(False)
@@ -518,8 +510,25 @@ cdef class SystemState:
             csst.evaluate(compset, x, self.chemical_potentials, spec.absent_element_indices, curvature_correction)
             for comp_idx in range(spec.num_components):
                 self.phase_compositions[idx, comp_idx] = csst.masses[comp_idx]
-            compset.update(x[spec.num_statevars:], self.phase_amt[idx] * csst.moles_normalization, x[:spec.num_statevars])
         self.sum_amounts()
+
+    @cython.boundscheck(False)
+    cpdef void update_composition_sets(self, SystemSpecification spec):
+        "Write the state variables, site fractions and amounts of the state to its composition sets."
+        cdef CompositionSet compset
+        cdef CompsetState csst
+        cdef double[::1] x
+        cdef double moles
+        cdef int idx, comp_idx
+        for idx in range(len(self.compsets)):
+            compset = self.compsets[idx]
+            csst = self.cs_states[idx]
+            x = self.dof[idx, :compset.dof.shape[0]]
+            csst.evaluate_energy(compset, x)
+            moles = 0
+            for comp_idx in range(spec.num_components):
+                moles += csst.masses[comp_idx]
+            compset.update(x[spec.num_statevars:], self.phase_amt[idx] * moles, x[:spec.num_statevars])
 
     @cython.boundscheck(False)
     cdef void sum_amounts(self):
@@ -1000,11 +1009,8 @@ cdef void take_last_step(SystemSpecification spec, SystemState state, double[::1
         compset = state.compsets[idx]
         csst = state.cs_states[idx]
         x = state.dof[idx, :compset.dof.shape[0]]
+        # The moles of the composition sets at the new site fractions, for release_unneeded_amounts
         csst.evaluate_energy(compset, x)
-        moles = 0
-        for comp_idx in range(spec.num_components):
-            moles += csst.masses[comp_idx]
-        compset.update(x[num_statevars:], state.phase_amt[idx] * moles, x[:num_statevars])
 
 
 cdef bint remove_depleted_phase(SystemSpecification spec, SystemState state, double[::1] equilibrium_soln):
@@ -1179,13 +1185,6 @@ cdef void release_unneeded_amounts(SystemSpecification spec, SystemState state):
             state.sum_amounts()
             break
         previous[:] = state.phase_amt
-        for idx in others + [least]:
-            compset = state.compsets[idx]
-            csst = state.cs_states[idx]
-            moles = 0
-            for comp_idx in range(spec.num_components):
-                moles += csst.masses[comp_idx]
-            compset.NP = state.phase_amt[idx] * moles
     free(matrix)
     free(amounts)
 
@@ -1221,10 +1220,6 @@ cdef void scale_to_system_amount(SystemSpecification spec, SystemState state):
         compset = state.compsets[idx]
         csst = state.cs_states[idx]
         state.phase_amt[idx] *= factor
-        moles = 0
-        for comp_idx in range(spec.num_components):
-            moles += csst.masses[comp_idx]
-        compset.NP = state.phase_amt[idx] * moles
     state.sum_amounts()
 
 
@@ -1320,7 +1315,6 @@ cdef bint add_metastable_phase(SystemSpecification spec, SystemState state, bint
             x = state.dof[idx, :compset.dof.shape[0]]
             driving_force = refine_site_fractions(csst, compset, x, state.chemical_potentials,
                                                   spec.absent_element_indices)
-            compset.update(x[spec.num_statevars:], 0, x[:spec.num_statevars])
             state.phase_compositions[idx, :] = csst.masses
         elif csst.moles_normalization > 0:
             driving_force = -free_energy(csst, state.chemical_potentials, &resolution) / csst.moles_normalization
