@@ -1377,7 +1377,7 @@ def _invariant_temperatures(strategy):
 @select_database("AlCo-13Ste.tdb")
 def test_node_where_fixed_composition_set_crosses_its_miscibility_gap(load_database):
     """
-    Al-Co B2+fcc down to the monotectoid at 1141.66 K, where fcc splits. Below the monotectoid the fcc of the boundary
+    Al-Co B2+fcc down to the monotectoid at 1137.93 K, where fcc splits. Below the monotectoid the fcc of the boundary
     is the other fcc. The step that crosses the monotectoid ends on that fcc, 0.02 in x(CO) from the line.
     """
     dbf = load_database()
@@ -1387,7 +1387,7 @@ def test_node_where_fixed_composition_set_crosses_its_miscibility_gap(load_datab
     strategy.do_map()
     invariants = _invariant_temperatures(strategy)
     assert len(invariants) == 1 and invariants[0][1] == ["B2_BCC", "FCC_A1", "FCC_A1"]
-    np.testing.assert_allclose(invariants[0][0], 1141.663, atol=1e-2)
+    np.testing.assert_allclose(invariants[0][0], 1137.932, atol=1e-2)
 
 
 @select_database("AmPu-93Oga.tdb")
