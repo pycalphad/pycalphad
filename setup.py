@@ -23,6 +23,7 @@ CYTHON_EXTENSION_MODULES = [
     Extension('pycalphad.core.linalg', sources=['pycalphad/core/linalg.pyx'], define_macros=CYTHON_DEFINE_MACROS),
     Extension('pycalphad.core.compset_refinement', sources=['pycalphad/core/compset_refinement.pyx'], define_macros=CYTHON_DEFINE_MACROS),
     Extension('pycalphad.core.global_minimization', sources=['pycalphad/core/global_minimization.pyx'], define_macros=CYTHON_DEFINE_MACROS),
+    Extension('pycalphad.core.equilibrium_system', sources=['pycalphad/core/equilibrium_system.pyx'], define_macros=CYTHON_DEFINE_MACROS),
     Extension('pycalphad.core.minimizer', sources=['pycalphad/core/minimizer.pyx'], define_macros=CYTHON_DEFINE_MACROS),
 ]
 

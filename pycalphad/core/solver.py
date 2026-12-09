@@ -1,6 +1,7 @@
 import numpy as np
 from collections import namedtuple
-from pycalphad.core.minimizer import SystemSpecification
+from pycalphad.core.minimizer import minimize
+from pycalphad.core.equilibrium_system import SystemSpecification, SystemState
 from pycalphad.core.condition_rows import condition_rows
 
 SolverResult = namedtuple('SolverResult', ['converged', 'x', 'chemical_potentials'])
@@ -113,8 +114,8 @@ class Solver(SolverBase):
         spec = self.get_system_spec(composition_sets, conditions)
         num_statevars = len(composition_sets[0].phase_record.state_variables)
         self._fix_state_variables_in_compsets(composition_sets, conditions)
-        state = spec.get_new_state(composition_sets)
-        converged = spec.run_loop(state, self.options.get("max_iterations", 100))
+        state = SystemState(spec, composition_sets)
+        converged = minimize(spec, state, self.options.get("max_iterations", 100))
         state.update_composition_sets(spec)
 
         if self.remove_metastable:

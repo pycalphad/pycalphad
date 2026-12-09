@@ -1,6 +1,7 @@
 from pycalphad import Database
 from pycalphad.core.workspace import Workspace
 from pycalphad.core.solver import Solver
+from pycalphad.core.equilibrium_system import SystemState
 from pycalphad.core.composition_set import CompositionSet
 from pycalphad.property_framework import as_property, JanssonDerivative, \
     ModelComputedProperty, T0, IsolatedPhase, DormantPhase, ReferenceState
@@ -221,7 +222,7 @@ def test_jansson_derivative_zero_and_undefined(load_database):
         # Get deltas (denominator of derivative)
         solver = Solver()
         spec = solver.get_system_spec(comp_sets, conds)
-        state = spec.get_new_state(comp_sets)
+        state = SystemState(spec, comp_sets)
         state.chemical_potentials[:] = chem_pots
         state.recompute(spec)
         deltas = var.jansson_deltas(spec, state)

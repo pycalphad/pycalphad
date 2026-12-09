@@ -5,6 +5,7 @@ from symengine import Basic, Mul, Pow, S
 import pycalphad.variables as v
 from pycalphad.core.composition_set import CompositionSet
 from pycalphad.core.solver import Solver
+from pycalphad.core.equilibrium_system import SystemState
 from pycalphad.property_framework.types import ComputableProperty, JanssonDerivativeDeltas, \
     DifferentiableComputableProperty, ConditionableComputableProperty
 from pycalphad.property_framework import units
@@ -331,7 +332,7 @@ class JanssonDerivative:
             return np.nan
         solver = Solver()
         spec = solver.get_system_spec(compsets, cur_conds)
-        state = spec.get_new_state(compsets)
+        state = SystemState(spec, compsets)
         state.chemical_potentials[:] = chemical_potentials
         state.recompute(spec)
         deltas = self.denominator.jansson_deltas(spec, state)

@@ -76,6 +76,14 @@ pycalphad.core.equilibrium module
    :show-inheritance:
    :undoc-members:
 
+pycalphad.core.equilibrium\_system module
+-----------------------------------------
+
+.. automodule:: pycalphad.core.equilibrium_system
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 pycalphad.core.errors module
 ----------------------------
 

@@ -8,7 +8,7 @@ from symengine import Float, Symbol
 from pycalphad.core.cache import lru_cache
 from pycalphad.io.grammar import parse_chemical_formula
 from pycalphad.property_framework.types import JanssonDerivativeDeltas
-from pycalphad.core.minimizer import site_fraction_differential, state_variable_differential, \
+from pycalphad.core.equilibrium_system import site_fraction_differential, state_variable_differential, \
     chemical_potential_differential, fixed_condition_row_differential
 from pycalphad.core.errors import ConditionError
 import numpy as np
