@@ -66,32 +66,24 @@ class Solver(SolverBase):
         rows = condition_rows(conditions, phase_record)
         fixed_chemical_potential_indices = np.sort(rows.fixed_chempot_indices)
         free_chemical_potential_indices = np.array(sorted(set(range(num_components)) - set(fixed_chemical_potential_indices)), dtype=np.int32)
-        condition_names = {str(key) for key in conditions}
+        values = {str(key): value for key, value in conditions.items()}
         fixed_statevar_indices = [statevar_idx for statevar_idx, statevar in enumerate(state_variables)
-                                  if str(statevar) in condition_names]
+                                  if str(statevar) in values]
+        fixed_statevar_values = np.array([float(np.asarray(values[str(state_variables[idx])]).flat[0])
+                                          for idx in fixed_statevar_indices])
         free_statevar_indices = np.array(sorted(set(range(num_statevars)) - set(fixed_statevar_indices)), dtype=np.int32)
         fixed_statevar_indices = np.array(fixed_statevar_indices, dtype=np.int32)
         fixed_stable_compset_indices = np.array([i for i, compset in enumerate(compsets) if compset.fixed], dtype=np.int32)
         spec = SystemSpecification(num_statevars, num_components, rows.amount_coefficients, rows.amount_rhs,
                                    rows.chemical_potentials(), rows.fraction_coefficients, rows.fraction_rhs,
                                    free_chemical_potential_indices, free_statevar_indices,
-                                   fixed_chemical_potential_indices, fixed_statevar_indices,
+                                   fixed_chemical_potential_indices, fixed_statevar_indices, fixed_statevar_values,
                                    fixed_stable_compset_indices, rows.chempot_coefficients, rows.chempot_rhs,
                                    rows.fraction_names + rows.amount_names + rows.chempot_names,
                                    rows.absent_element_indices,
                                    debugging_output=self.options.get("debugging_output", False)
                                    )
         return spec
-
-    @staticmethod
-    def _fix_state_variables_in_compsets(composition_sets, conditions):
-        "Ensure state variables in each CompositionSet are set to the fixed value."
-        str_state_variables = [str(k) for k in composition_sets[0].phase_record.state_variables]
-        fixed = [(str_state_variables.index(str(key)), value) for key, value in conditions.items()
-                 if str(key) in str_state_variables]
-        for compset in composition_sets:
-            for statevar_idx, value in fixed:
-                compset.dof[statevar_idx] = value
 
     def solve(self, composition_sets, conditions):
         """
@@ -113,7 +105,6 @@ class Solver(SolverBase):
             print(f"Solver: Attempting to solve system at conditions {conditions} with starting point: {composition_sets}")
         spec = self.get_system_spec(composition_sets, conditions)
         num_statevars = len(composition_sets[0].phase_record.state_variables)
-        self._fix_state_variables_in_compsets(composition_sets, conditions)
         state = SystemState(spec, composition_sets)
         converged = minimize(spec, state, self.options.get("max_iterations", 100))
         state.update_composition_sets(spec)

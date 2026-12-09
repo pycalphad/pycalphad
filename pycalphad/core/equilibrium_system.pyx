@@ -157,7 +157,8 @@ cdef class SystemSpecification:
                    double[::1] initial_chemical_potentials, double[:, ::1] prescribed_mole_fraction_coefficients,
                    double[::1] prescribed_mole_fraction_rhs, int[::1] free_chemical_potential_indices,
                    int[::1] free_statevar_indices, int[::1] fixed_chemical_potential_indices,
-                   int[::1] fixed_statevar_indices, int[::1] fixed_stable_compset_indices,
+                   int[::1] fixed_statevar_indices, double[::1] fixed_statevar_values,
+                   int[::1] fixed_stable_compset_indices,
                    double[:, ::1] fixed_chempot_coefs=None, double[::1] fixed_chempot_rhs=None,
                    tuple condition_names=(), int[::1] absent_element_indices=None, bint debugging_output=False):
         cdef int num_rows = prescribed_mole_fraction_rhs.shape[0]
@@ -191,6 +192,8 @@ cdef class SystemSpecification:
         self.free_statevar_indices = free_statevar_indices
         self.fixed_chemical_potential_indices = fixed_chemical_potential_indices
         self.fixed_statevar_indices = fixed_statevar_indices
+        # The values of the fixed state variables, in the order of fixed_statevar_indices
+        self.fixed_statevar_values = fixed_statevar_values
         self.fixed_stable_compset_indices = fixed_stable_compset_indices
         # By the Gibbs phase rule, each stable composition set fixes one free potential
         self.max_num_free_stable_phases = len(free_chemical_potential_indices) + len(free_statevar_indices) \
@@ -239,7 +242,8 @@ cdef class SystemSpecification:
                 np.array(self.initial_chemical_potentials), np.array(self.prescribed_mole_fraction_coefficients),
                 np.array(self.prescribed_mole_fraction_rhs), np.array(self.free_chemical_potential_indices),
                 np.array(self.free_statevar_indices), np.array(self.fixed_chemical_potential_indices),
-                np.array(self.fixed_statevar_indices), np.array(self.fixed_stable_compset_indices),
+                np.array(self.fixed_statevar_indices), np.array(self.fixed_statevar_values),
+                np.array(self.fixed_stable_compset_indices),
                 np.array(self.fixed_chempot_coefs), np.array(self.fixed_chempot_rhs), self.condition_names,
                 np.array(self.absent_element_indices))
     def __setstate__(self, state):
@@ -267,6 +271,12 @@ cdef class SystemState:
         for idx in range(len(compsets)):
             compset = compsets[idx]
             self.dof[idx, :compset.dof.shape[0]] = compset.dof
+            # The state variables are those of the system. The conditions give the fixed state variables, and the first
+            # composition set gives the start of the free state variables.
+            for i in range(spec.num_statevars):
+                self.dof[idx, i] = compsets[0].dof[i]
+            for i in range(spec.fixed_statevar_indices.shape[0]):
+                self.dof[idx, spec.fixed_statevar_indices[i]] = spec.fixed_statevar_values[i]
             # A step changes a site fraction by a factor (step_site_fractions), so a site fraction must start above zero
             for i in range(spec.num_statevars, compset.dof.shape[0]):
                 if not self.dof[idx, i] > 0:

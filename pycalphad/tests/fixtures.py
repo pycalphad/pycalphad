@@ -35,6 +35,5 @@ class ConvergenceFailureSolver(Solver):
     """Solver that is guaranteed to produce a convergence failure for any composition sets or conditions passed"""
     def solve(self, composition_sets, conditions):
         spec = self.get_system_spec(composition_sets, conditions)
-        self._fix_state_variables_in_compsets(composition_sets, conditions)
         state = SystemState(spec, composition_sets)
         return SolverResult(converged=False, x=composition_sets[0].dof, chemical_potentials=np.full_like(state.chemical_potentials, 1e10))
