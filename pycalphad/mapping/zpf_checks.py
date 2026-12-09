@@ -60,10 +60,11 @@ def _degenerate_zero_width_tieline(comp_sets: list[CompositionSet], tol: float =
 
 def _tieline_closes_within(zpf_line: ZPFLine, step: float):
     """
-    Returns True if the tie-line of the zpf line, narrowing as over its last step, would close within the next step
+    Returns True if the tie-line of the zpf line would close within the next step, if the tie-line narrows in the next
+    step as much as in the last step
 
-    There the region of the zpf line ends, at a pure component or where two phases reach one composition. No equilibrium
-    of the region exists beyond that end.
+    Where the tie-line closes, the region of the zpf line ends, at a pure component or where two phases reach one
+    composition. No equilibrium of the region exists beyond that end.
     """
     if len(zpf_line.points) < 2:
         return False
@@ -261,8 +262,9 @@ def _leaves_the_line(zpf_line: ZPFLine, new_point: Point, axis_data: Mapping, **
     Returns True if the new point is more than a step away from the point that the line through the last two points
     leads to, in the potentials of the axes or in the composition of one of the composition sets
 
-    Then something happens between the points, for example a phase of the zpf line crosses its miscibility gap. A step
-    along one axis has no line to leave, because its composition sets move from one field into the next.
+    A larger distance shows a change between the points, for example a phase of the zpf line that crosses its
+    miscibility gap. A map along one axis has no line to leave, because its composition sets move from one phase field
+    into the next.
     """
     axis_vars = axis_data["axis_vars"]
     normalize_factor = kwargs.get("normalize_factor", {av: 1 for av in axis_vars})
@@ -306,7 +308,7 @@ def check_on_the_line(zpf_line: ZPFLine, step_results: tuple[Point, list[Composi
     Checks that the new point is where the zpf line leads (_leaves_the_line)
 
     A point that left the line is not the state of the line beyond a node, so the phases that are stable at that point
-    say nothing about the node. This check comes before the checks that make a node from the new point.
+    do not identify the node. This check comes before the checks that make a node from the new point.
 
     4 possible outcomes
         a) The point is on the line -> pass
@@ -547,7 +549,7 @@ def check_global_min(zpf_line: ZPFLine, step_results: tuple[Point, list[Composit
 def check_similar_phase_composition(zpf_line: ZPFLine, step_results: tuple[Point, list[CompositionSet]], axis_data: Mapping, **kwargs):
     """
     If two composition sets of the same phase are close in composition, or swapped sides since the previous point
-    (the zpf line passed a critical point), then we stop zpf line pre-maturely so that they don"t go on top of each other
+    (the zpf line passed a critical point), then the zpf line ends, so that the two composition sets do not merge
 
     If the composition are the same, it can result in ill-defined matrices in the solver
 
