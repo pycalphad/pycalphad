@@ -1,10 +1,5 @@
-.. |logo| image:: pycalphad-logo-notext.png
-          :height: 20pt
-          :width: 20pt
-          :alt: Logo
-
-|logo| PyCalphad: Computational Thermodynamics
-==============================================
+PyCalphad: Computational Thermodynamics
+=======================================
 
 .. figure:: AlNi.png
     :width: 565px

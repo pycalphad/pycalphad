@@ -1,0 +1,6 @@
+/* Plots have white backgrounds. In dark mode, --plot-filter (dark_css_variables in conf.py) dims them. */
+.nboutput img,
+figure img {
+  filter: var(--plot-filter, none);
+  border-radius: 0.25rem;
+}
