@@ -6,8 +6,8 @@ import numpy as np
 from pycalphad import calculate, variables as v
 from pycalphad.core.solver import Solver
 from pycalphad.core.composition_set import CompositionSet
-from pycalphad.core.eqsolver import add_candidates
-from pycalphad.core.minimizer import refine
+from pycalphad.core.global_minimization import CandidateSearch
+from pycalphad.core.compset_refinement import refine
 from pycalphad.core.constants import STARTING_GRID_DENSITY, STARTING_GRID_LINE_POINTS
 from pycalphad.core.constants import COMP_DIFFERENCE_TOL, MIN_DRIVING_FORCE
 from pycalphad.property_framework.computed_property import JanssonDerivative
@@ -114,8 +114,8 @@ def _find_global_min_cs(point: Point, system_info: dict, pdens = None, tol = 1e-
         cs.update(known_cs.dof[len(state_variables):], 0.0, state_variables)
         refine(cs, chemical_potentials, absent_elements)
         composition_sets.append(cs)
-    add_candidates(composition_sets, phase_records, grid, (0,) * (grid.GM.ndim - 1), chemical_potentials,
-                   absent_elements, state_variables, {}, {}, {}, False)
+    CandidateSearch(phase_records, grid, (0,) * (grid.GM.ndim - 1), state_variables, {}, absent_elements,
+                    {}).add_candidates(composition_sets, chemical_potentials)
     cs = None
     dG = 0
     for test_cs in composition_sets[len(point.stable_composition_sets):]:
