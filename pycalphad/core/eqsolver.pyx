@@ -8,19 +8,13 @@ from pycalphad.core.solver import Solver
 from pycalphad.core.hyperplane import hyperplane
 from pycalphad.core.lower_convex_hull import candidate_energies
 from pycalphad.core.composition_set cimport CompositionSet
-from pycalphad.core.minimizer import CompsetState, refine
+from pycalphad.core.compset_refinement import CompsetState, refine
 from pycalphad.core.phase_rec cimport PhaseRecord
 from pycalphad.core.conditions import Conditions, condition_rows
-import pycalphad.core.constants as constants
 from pycalphad.variables import ChemicalPotential, MoleFraction, SystemMolesType
 
-# The constants as C doubles, for the loops of the solver
-cdef double COMP_DIFFERENCE_TOL = constants.COMP_DIFFERENCE_TOL
-cdef double MIN_DRIVING_FORCE = constants.MIN_DRIVING_FORCE
-cdef double MIN_PHASE_AMOUNT = constants.MIN_PHASE_AMOUNT
-cdef double COMPOSITION_RESOLUTION = constants.COMPOSITION_RESOLUTION
+from pycalphad.core.tolerances cimport COMP_DIFFERENCE_TOL, MIN_DRIVING_FORCE, MIN_PHASE_AMOUNT, COMPOSITION_RESOLUTION, FICTITIOUS_ENERGY
 cdef double MIN_COMPOSITION = Conditions.minimum_composition
-cdef double FICTITIOUS_ENERGY = constants.FICTITIOUS_ENERGY
 
 
 @cython.boundscheck(False)

@@ -3,30 +3,9 @@ cimport numpy as np
 import numpy as np
 cimport cython
 from libc.stdlib cimport malloc, free
-cimport scipy.linalg.cython_lapack as cython_lapack
 from libc.math cimport fabs
-import pycalphad.core.constants as constants
-
-cdef double COMPOSITION_RESOLUTION = constants.COMPOSITION_RESOLUTION
-
-
-@cython.boundscheck(False)
-cdef void solve(double* A, int N, double* x, int* ipiv) noexcept nogil:
-    cdef int i
-    cdef int info = 0
-    cdef int NRHS = 1
-    cython_lapack.dgesv(&N, &NRHS, A, &N, ipiv, x, &N, &info)
-    # Special for our case: singular matrix results get set to a special value
-    if info != 0:
-        for i in range(N):
-            x[i] = -1e19
-
-
-@cython.boundscheck(False)
-cdef void prodsum(double[::1] chempots, double[:,::1] points, double[::1] result) noexcept nogil:
-    for i in range(chempots.shape[0]):
-        for j in range(result.shape[0]):
-            result[j] -= chempots[i]*points[j,i]
+from pycalphad.core.linalg cimport solve
+from pycalphad.core.tolerances cimport COMPOSITION_RESOLUTION
 
 
 @cython.boundscheck(False)
@@ -37,17 +16,6 @@ cdef double _min(double* a, int a_shape) noexcept nogil:
         if a[i] < result:
             result = a[i]
     return result
-
-@cython.boundscheck(False)
-cdef int argmin(double* a, int a_shape, double* lowest) noexcept nogil:
-    cdef int i
-    cdef int result = 0
-    for i in range(a_shape):
-        if a[i] < lowest[0]:
-            lowest[0] = a[i]
-            result = i
-    return result
-
 
 @cython.boundscheck(False)
 cdef int argmax(double* a, int a_shape) noexcept nogil:

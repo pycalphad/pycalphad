@@ -1,6 +1,6 @@
 from typing import Dict, List, Optional, Tuple, Union, TYPE_CHECKING
 import numpy.typing as npt
-from pycalphad.core.minimizer import refine
+from pycalphad.core.compset_refinement import refine
 from pycalphad.core.composition_set import CompositionSet
 from pycalphad.core.solver import Solver
 if TYPE_CHECKING:

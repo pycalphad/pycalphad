@@ -28,6 +28,14 @@ pycalphad.core.composition\_set module
    :show-inheritance:
    :undoc-members:
 
+pycalphad.core.compset\_refinement module
+-----------------------------------------
+
+.. automodule:: pycalphad.core.compset_refinement
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 pycalphad.core.conditions module
 --------------------------------
 
@@ -100,6 +108,14 @@ pycalphad.core.light\_dataset module
    :show-inheritance:
    :undoc-members:
 
+pycalphad.core.linalg module
+----------------------------
+
+.. automodule:: pycalphad.core.linalg
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 pycalphad.core.lower\_convex\_hull module
 -----------------------------------------
 
@@ -144,6 +160,14 @@ pycalphad.core.starting\_point module
 -------------------------------------
 
 .. automodule:: pycalphad.core.starting_point
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+pycalphad.core.tolerances module
+--------------------------------
+
+.. automodule:: pycalphad.core.tolerances
    :members:
    :show-inheritance:
    :undoc-members:
