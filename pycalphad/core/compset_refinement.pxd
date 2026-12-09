@@ -3,9 +3,8 @@ from pycalphad.core.tolerances cimport MIN_SITE_FRACTION
 
 cdef inline bint at_lower_limit(double site_fraction) noexcept nogil:
     """
-    Whether a site fraction is at its lower limit. A site fraction is at the limit while it has less left to give than
-    MIN_SITE_FRACTION. MIN_SITE_FRACTION is the resolution of the constraints, and the response of a held constituent to
-    the chemical potentials moves the site fraction within that resolution.
+    Whether a site fraction has less than MIN_SITE_FRACTION, the resolution of the constraints, left to give. The
+    response of a held constituent to the chemical potentials moves it within that resolution.
     """
     return site_fraction - MIN_SITE_FRACTION <= MIN_SITE_FRACTION
 
@@ -54,6 +53,7 @@ cdef class CompsetState:
 cdef bint step_site_fractions(CompositionSet compset, CompsetState csst, double[::1] x, double step_size,
                               bint exponential_growth)
 cdef double free_energy(CompsetState csst, double[::1] chemical_potentials, double* resolution)
+cdef double slope_of_step(CompsetState csst, double[::1] chemical_potentials) noexcept nogil
 cdef double refine_site_fractions(CompsetState csst, CompositionSet compset, double[::1] x,
                                   double[::1] chemical_potentials, const int[::1] absent_elements)
 cpdef double refine(CompositionSet compset, double[::1] chemical_potentials, const int[::1] absent_elements,

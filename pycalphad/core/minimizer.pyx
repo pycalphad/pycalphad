@@ -11,7 +11,7 @@ from libc.math cimport isnan, sqrt, fabs, fmax, fmin, INFINITY
 from libc.float cimport DBL_EPSILON
 from pycalphad.core.linalg cimport lstsq
 from pycalphad.core.compset_refinement cimport CompsetState, at_lower_limit, step_site_fractions, free_energy, \
-    refine_site_fractions, largest_relative_step
+    slope_of_step, refine_site_fractions, largest_relative_step
 from pycalphad.core.equilibrium_system cimport SystemSpecification, SystemState, fill_equilibrium_system, \
     equilibrium_system_size, construct_equilibrium_system
 from pycalphad.core.tolerances cimport MIN_DRIVING_FORCE, COMPOSITION_RESOLUTION, COMP_DIFFERENCE_TOL, \
@@ -341,12 +341,7 @@ cdef void advance_state(SystemSpecification spec, SystemState state, double[::1]
         x = state.dof[idx, :compset.dof.shape[0]]
         csst.previous_y[:] = x[num_statevars:]
         energy = free_energy(csst, state.chemical_potentials, &resolution)
-        slope = 0
-        for k in range(csst.delta_y.shape[0]):
-            gradient = csst.grad[num_statevars + k]
-            for comp_idx in range(spec.num_components):
-                gradient -= state.chemical_potentials[comp_idx] * csst.mass_jac[comp_idx, num_statevars + k]
-            slope += gradient * csst.delta_y[k]
+        slope = slope_of_step(csst, state.chemical_potentials)
         step_size = step
         # A step that restores the constraints need not go down. With free state variables, the energy before the step
         # is the energy at other state variables.
