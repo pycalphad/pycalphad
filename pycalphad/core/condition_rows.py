@@ -15,15 +15,10 @@ if TYPE_CHECKING:
 
 def without_absent_components(conds: Mapping, components: Sequence["v.Component"]) -> tuple[Mapping, list[str]]:
     """
-    The conditions at one point, a dict of property to value, without the conditions of the components that have no
-    amount, and the names of those components. The function changes a copy of the conditions. The components with no
-    amount are the components with a mole or mass fraction of zero, and the dependent component when the fractions
-    of the other components add up to one. In the second case the largest fraction is removed, because it depends on
-    the other fractions.
-
-    A component with no amount is absent and not dilute. At the minimum composition, the component would still
-    dissolve in phases or form trace amounts of other phases, and its mass balance would be the difference of all
-    the other mass balances.
+    A copy of the conditions without the fractions of the components that have no amount, and the names of those
+    components. These are the components with a mole or mass fraction of zero, and the dependent component when the
+    other fractions add up to one, whose largest fraction then depends on the others. A component with no amount is
+    absent and not dilute, so that its mass balance is not the difference of all the other mass balances.
     """
     absent = []
     for kind in (v.MoleFraction, v.MassFraction):
@@ -43,7 +38,6 @@ def without_absent_components(conds: Mapping, components: Sequence["v.Component"
     return conds, absent
 
 
-
 class ConditionRows(NamedTuple):
     "The conditions on amounts and potentials at one point, as linear combinations over the nonvacant elements."
     fraction_coefficients: np.ndarray  # of the mole fractions x of the elements: coefficients . x = rhs
@@ -60,7 +54,7 @@ class ConditionRows(NamedTuple):
     chempot_names: tuple
 
     def chemical_potentials(self):
-        "The chemical potentials of the elements: the fixed chemical potentials, and zero for the others."
+        "The chemical potentials of the elements, which are the fixed chemical potentials and zero for the others."
         result = np.zeros(self.fraction_coefficients.shape[1])
         result[self.fixed_chempot_indices] = self.fixed_chempot_values
         return result
@@ -68,8 +62,7 @@ class ConditionRows(NamedTuple):
     def of_mole_fractions(self):
         """
         Coefficients and right-hand sides of all rows on the mole fractions of the elements. The rows are the prescribed
-        fractions, the sum of the fractions, which is one, and the ratios of the prescribed amounts. The size of the
-        prescribed amounts does not change the mole fractions.
+        fractions, the sum of the fractions, which is one, and the ratios of the prescribed amounts.
         """
         num_elements = self.fraction_coefficients.shape[1]
         ratios = [self.amount_rhs[0] * row - rhs * self.amount_coefficients[0]
@@ -81,10 +74,9 @@ class ConditionRows(NamedTuple):
 
 def fixed_composition_is_negative(coefficients: np.ndarray, rhs: np.ndarray) -> bool:
     """
-    Whether the rows on the mole fractions of the elements (ConditionRows.of_mole_fractions) fix all mole fractions, and
-    the mole fraction of an element is negative. No composition meets the rows then, for example X(A) + X(B) > 1 in
-    A-B-C. In the basis AO2, B2O3, O2, the composition X(AO2) = 0.6, X(B2O3) = 0.5 exists, because the fraction
-    X(O2) = -0.1 leaves positive fractions of the elements.
+    Whether the rows on the mole fractions of the elements (ConditionRows.of_mole_fractions) fix a negative mole
+    fraction of an element, for example X(A) + X(B) > 1 in A-B-C. A negative fraction of a component of several elements
+    can leave positive fractions of the elements, for example X(O2) = -0.1 in the basis AO2, B2O3, O2.
     """
     if coefficients.shape[0] != coefficients.shape[1]:
         return False
@@ -96,12 +88,10 @@ def fixed_composition_is_negative(coefficients: np.ndarray, rhs: np.ndarray) -> 
 
 def _fraction_row(key, value: float, numerator: np.ndarray, denominator: np.ndarray) -> tuple[np.ndarray, float, str]:
     """
-    The row of the condition `key` = value on a fraction, its right-hand side and its name. The row over the mole
-    fractions x of the elements is (numerator - value * denominator) . x = 0. The row of the mole fraction of one
-    element among all atoms is numerator . x = value. SystemSpecification can then use the balance of the dependent
-    element in place of the balance of the element with the largest fraction. No composition of the elements meets a
-    fraction whose row has coefficients of one sign, for example a negative fraction of an element, so the function
-    raises a ConditionError for it. A fraction of a component can be negative.
+    The row of the condition `key` = value on a fraction, (numerator - value * denominator) . x = 0, with its
+    right-hand side and name. The mole fraction of one element among all atoms is numerator . x = value, so that
+    SystemSpecification can use the balance of a dependent element. A row with coefficients of one sign has no
+    composition of the elements and raises a ConditionError.
     """
     plain = np.all(denominator == 1) and sorted(numerator)[-2:] == [0, 1]
     row = numerator if plain else numerator - value * denominator
@@ -110,69 +100,73 @@ def _fraction_row(key, value: float, numerator: np.ndarray, denominator: np.ndar
     return row, value if plain else 0.0, str(key)
 
 
+def _absent_elements(phase_records: "PhaseRecordFactory", absent: list[str]) -> tuple[list[int], list[tuple]]:
+    """
+    The elements that only the components with no amount have, and the rows of zero amount of the absent components
+    whose elements the other components all have, for example zero oxygen beyond the oxides of a join.
+    """
+    basis = np.asarray(phase_records.component_basis)
+    components = phase_records.basis_component_index
+    present = [idx for name, idx in components.items() if name not in absent]
+    elements, fractions = [], []
+    for name in absent:
+        own = [int(el) for el in np.flatnonzero(basis[components[name]]) if not np.any(basis[present, el])]
+        if len(own) == 0:
+            fractions.append((phase_records.component_rows[name][0], 0.0, str(v.X(name))))
+        elements.extend(own)
+    return elements, fractions
+
+
+def _named_condition(key):
+    "The property of a condition that a Solver can be given by its name ('N', 'N_AL', 'MU_AL')"
+    if not isinstance(key, str):
+        return key
+    return v.N if key == 'N' else v.Moles(key[2:]) if key.startswith('N_') else v.MU(key[3:]) if key.startswith('MU_') else key
+
+
 def condition_rows(conds: Mapping, phase_records: "PhaseRecordFactory | PhaseRecord") -> ConditionRows:
     """
     The conditions at one point, a dict of property to value, as ConditionRows. State variables and phase-local
-    conditions are not part of the rows.
-
-    `phase_records`, a PhaseRecordFactory or a PhaseRecord, has the components of the conditions. The components are the
-    elements, or a basis of as many combinations of the elements (S, with one row of elements for each component). The
-    moles, the mass or a fraction of components is a linear combination of the moles of the elements, or the ratio of
-    two such combinations (the `coefficients` of the property). The row of an amount is numerator . n = value. The row
-    of a fraction is (numerator - value * denominator) . x = 0. The row of MU(c) = k is S[c] . mu = k.
+    conditions are not part of the rows. `phase_records` has the basis of the components, S, with one row over the
+    elements for each component. From the `coefficients` of a property, the row of an amount is numerator . n = value
+    and the row of a fraction is (numerator - value * denominator) . x = 0. The row of MU(c) = k is S[c] . mu = k. The
+    elements that only components with no amount have get the chemical potential ABSENT_POTENTIAL.
     """
     phase_records = getattr(phase_records, 'phase_record_factory', phase_records)
     elements = list(phase_records.nonvacant_elements)
     components = phase_records.basis_component_index
-    fractions, amounts, chempots, fixed_chempot_indices, absent_elements = [], [], [], [], []
-    fixed_chempot_values = []
-
-    conds, absent = without_absent_components(conds, phase_records.basis_components)
-    # A component with no amount makes absent the elements that only components with no amount have. These elements get
-    # the fixed chemical potential ABSENT_POTENTIAL. If the other components have all elements of a component with no
-    # amount, that component is not absent. Its zero amount is then a condition like other conditions, for example zero
-    # oxygen beyond the oxides of a join.
     basis = np.asarray(phase_records.component_basis)
-    present = [idx for name, idx in components.items() if name not in absent]
-    for name in absent:
-        own = [el for el in np.flatnonzero(basis[components[name]]) if not np.any(basis[present, el])]
-        if len(own) == 0:
-            fractions.append((phase_records.component_rows[name][0], 0.0, str(v.X(name))))
-        for el in own:
-            fixed_chempot_indices.append(int(el))
-            absent_elements.append(int(el))
-            fixed_chempot_values.append(ABSENT_POTENTIAL)
+    conds, absent = without_absent_components(conds, phase_records.basis_components)
+    absent_elements, fractions = _absent_elements(phase_records, absent)
+    fixed_chempots = [(el, ABSENT_POTENTIAL) for el in absent_elements]
+    amounts, chempots = [], []
     for key, value in conds.items():
-        if isinstance(key, str):
-            # A Solver can be given the names of conditions
-            key = v.N if key == 'N' else v.Moles(key[2:]) if key.startswith('N_') else v.MU(key[3:]) if key.startswith('MU_') else key
-        value = float(np.asarray(value).flat[0])
+        key = _named_condition(key)
         if isinstance(key, (str, v.IndependentPotential, v.SiteFraction)) or getattr(key, 'phase_name', None) is not None:
             continue
         for symbol in getattr(key, 'symbols', [key]):
             if getattr(symbol, 'species', None) is not None and str(symbol.species) not in components:
                 raise ConditionError(f"{str(symbol.species)!r} is not one of the components {list(components)}")
+        value = float(np.asarray(value).flat[0])
         if isinstance(key, v.ChemicalPotential):
-            # The chemical potential of a component is the combination of the chemical potentials of its elements
             row = basis[components[str(key.species)]]
             if np.count_nonzero(row) == 1:
                 el = int(np.flatnonzero(row)[0])
-                fixed_chempot_indices.append(el)
-                fixed_chempot_values.append(value / row[el])
+                fixed_chempots.append((el, value / row[el]))
             else:
                 chempots.append((row, value, str(key)))
-            continue
-        if not hasattr(key, 'coefficients'):
+        elif not hasattr(key, 'coefficients'):
             raise ValueError(f'Unsupported condition {key}')
-        numerator, denominator = key.coefficients(phase_records)
-        if denominator is None:
-            amounts.append((numerator, value, str(key)))
         else:
-            fractions.append(_fraction_row(key, value, numerator, denominator))
+            numerator, denominator = key.coefficients(phase_records)
+            if denominator is None:
+                amounts.append((numerator, value, str(key)))
+            else:
+                fractions.append(_fraction_row(key, value, numerator, denominator))
 
     def rows(triples):
         return (np.array([coefficients for coefficients, _, _ in triples], dtype=np.float64).reshape(-1, len(elements)),
                 np.array([rhs for _, rhs, _ in triples], dtype=np.float64), tuple(name for _, _, name in triples))
-    return ConditionRows(*rows(fractions), *rows(amounts), np.array(fixed_chempot_indices, dtype=np.int32),
-                         np.array(fixed_chempot_values, dtype=np.float64),
+    return ConditionRows(*rows(fractions), *rows(amounts), np.array([el for el, _ in fixed_chempots], dtype=np.int32),
+                         np.array([value for _, value in fixed_chempots], dtype=np.float64),
                          np.array(absent_elements, dtype=np.int32), *rows(chempots))
