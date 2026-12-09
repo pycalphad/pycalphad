@@ -194,19 +194,19 @@ class IsoplethStrategy(MapStrategy):
         """
         Given a list of composition sets, compute the phase fraction for each phase using the fixed node global conditions
 
-        Global conditions will account for v.N (sum of phase fractions == 1) and v.X (or linear combination of v.X)
-            v.N is also included to make the matrix full rank
+        Global conditions will account for the size of the system (v.N, v.B or an amount of a component) and v.X (or linear combination of v.X)
+            The size of the system is also included to make the matrix full rank
             This ignores the axis variables we're mapping against along with v.T and v.P
 
         Linear system will be composed of equations of sum(condition_alpha * NP_alpha) = condition_global
 
         Since the exits from an invariant is n-2 free phases + 1 fixed phase, we need C-1 fixed conditions (assuming we're mapping along one potential and one composition variable)
             C is number of components
-            For now, this is essentially v.N + C-2 composition or linear combination variables
+            For now, this is essentially the size of the system + C-2 composition or linear combination variables
 
         NOTE: this is its own function since we use this for plotting as well
         """
-        # NOTE: Since the map strategy implicitly adds v.N to conditions, then fixed_var will always contain v.N, which we need
+        # NOTE: The conditions of a map include the size of the system, so fixed_var always contains it, which we need
         fixed_var = [av for av in node.global_conditions if (av != v.T and av != v.P and av not in self.axis_vars)]
 
         # Phase matrix is all conditions of fixed variable (for v.X, we use the composition set value, rather than global)
@@ -222,7 +222,7 @@ class IsoplethStrategy(MapStrategy):
         if np.linalg.matrix_rank(phase_X_matrix) != phase_X_matrix.shape[0]:
             return None
 
-        # Exit is valid if phase fractions are positive (we don't check if phase fraction > 1 since it will sum to 1 from the v.N condition)
+        # Exit is valid if phase fractions are positive (we don't check if phase fraction > 1 since it will sum to 1 from the size of the system)
         phase_NP = np.matmul(np.linalg.inv(phase_X_matrix), b).flatten()
         return phase_NP
 
