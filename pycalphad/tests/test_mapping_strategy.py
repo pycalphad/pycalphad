@@ -1187,6 +1187,17 @@ def test_issue_662_phase_boundary_loop(load_database):
     # without fail
     plot_ternary(strat, label_nodes=True)
 
+@select_database("Al-Cu-Y.tdb")
+def test_exit_on_an_edge_steps_only_into_the_composition_space(load_database):
+    "The exit along the ALY + AL2Y3 tie-line on the Al-Y edge at 830 K has no starting point at X(CU) < 0."
+    dbf = load_database()
+    conds = {v.T: 830, v.P: 101325, v.N: 1, v.X("CU"): (0, 1, 0.02), v.X("Y"): (0, 1, 0.02)}
+    strategy = TielineStrategy(dbf, ["AL", "CU", "Y", "VA"], sorted(dbf.phases), conds)
+    strategy.add_nodes_from_conditions({v.T: 830, v.P: 101325, v.N: 1, v.X("CU"): 0.05, v.X("Y"): 0.53})
+    for _ in range(4):
+        strategy.iterate()
+    assert ["AL2Y3", "ALCUY", "ALY2"] in [sorted(node.stable_phases) for node in strategy.node_queue.nodes]
+
 def test_starting_points_across_stoichiometric_tielines():
     """
     Exits between two stoichiometric phases add the tie-triangle across the tie-line as a starting point,
