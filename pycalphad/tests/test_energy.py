@@ -1025,6 +1025,20 @@ def test_DAT_QKTO_species_with_a_colon_in_its_name(load_database):
     check_energy(mod, {v.T: 1800, y["CAO"]: 0.8, y["(AL2O3):2"]: 0.2}, -382839.958, rtol=0, atol=1e-2)
 
 
+@select_database("Al-Fe-O_Lindwall2015.dat")
+def test_DAT_SUBI_ionic_liquid(load_database):
+    """The Al-Fe-O_Lindwall2015.dat ionic liquid has the same energies as Al-Fe-O_Lindwall2015.tdb (gh-418)."""
+    dbf = load_database()
+    mod = Model(dbf, ["AL", "FE", "O", "VA"], "IONIC_LIQ")
+    y = {sf.species.name: sf for sf in mod.site_fractions}
+    check_energy(mod, {v.T: 2000, v.P: 101325, y["AL+3"]: 0.25, y["FE+2"]: 0.75, y["O-2"]: 0.5, y["VA"]: 0.5,
+                       y["AL1O1.5"]: 1e-12, y["FE1O1.5"]: 1e-12}, -229223.95, rtol=0, atol=0.1)
+    mod = Model(dbf, ["AL", "O", "VA"], "IONIC_LIQ")
+    y = {sf.species.name: sf for sf in mod.site_fractions}
+    check_energy(mod, {v.T: 2000, v.P: 101325, y["AL+3"]: 1.0, y["O-2"]: 1e-12, y["VA"]: 0.5, y["AL1O1.5"]: 0.5},
+                 -299252.28, rtol=0, atol=0.1)
+
+
 @select_database("Viitala.dat")
 def test_MQMQA_site_fraction_energy(load_database):
     dbf = load_database()
