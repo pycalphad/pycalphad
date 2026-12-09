@@ -9,13 +9,12 @@ cdef class SystemState:
     cdef double[::1] phase_amt, delta_statevars, last_statevar_step, statevar_below, statevar_above
     cdef bint statevars_resolved
     cdef public double[::1] chemical_potentials
+    cdef double[::1] next_chemical_potentials
     cdef double[:, ::1] phase_compositions
-    cdef double step_size, largest_phase_residual, largest_internal_step
     cdef int[::1] free_stable_compset_indices
     cdef readonly int[::1] stable_compset_indices
     cdef double system_amount
     cdef double[::1] mole_fractions
-    cdef double[::1] unreached_distances
     cdef double[:, ::1] _phase_rows
     cdef double[::1, :] _equilibrium_matrix
     cdef double[::1] _equilibrium_rhs
@@ -40,6 +39,8 @@ cdef class SystemSpecification:
     cdef bint debugging_output
 
 cdef void fill_equilibrium_system(double[::1,:] equilibrium_matrix, double[::1] equilibrium_rhs,
-                                  SystemSpecification spec, SystemState state, bint dependent_balance)
-cdef int equilibrium_system_size(SystemSpecification spec, SystemState state, int num_reserved_rows) except -1
-cpdef construct_equilibrium_system(SystemSpecification spec, SystemState state, int num_reserved_rows)
+                                  SystemSpecification spec, SystemState state, int[::1] free_stable,
+                                  bint dependent_balance)
+cdef int equilibrium_system_size(SystemSpecification spec, int num_free_stable, int num_reserved_rows) except -1
+cpdef construct_equilibrium_system(SystemSpecification spec, SystemState state, int num_reserved_rows,
+                                   object free_stable=*)
