@@ -208,7 +208,7 @@ cpdef double[::1] solve_state(SystemSpecification spec, SystemState state):
         state._equilibrium_rhs[:] = 0
     equilibrium_matrix = state._equilibrium_matrix
     equilibrium_soln = state._equilibrium_rhs
-    fill_equilibrium_system(equilibrium_matrix, equilibrium_soln, spec, state, spec.balance_coefficients, spec.balance_rhs)
+    fill_equilibrium_system(equilibrium_matrix, equilibrium_soln, spec, state, True)
 
     # The system is written for the chemical potentials. The solve is for the changes of the chemical potentials, so
     # that the error of the solve is relative to the step. Relative to chemical potentials of 1e5 J/mol, the error of

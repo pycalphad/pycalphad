@@ -40,7 +40,6 @@ cdef class SystemSpecification:
     cdef bint debugging_output
 
 cdef void fill_equilibrium_system(double[::1,:] equilibrium_matrix, double[::1] equilibrium_rhs,
-                                  SystemSpecification spec, SystemState state,
-                                  double[:, ::1] mole_fraction_coefficients, double[::1] mole_fraction_rhs)
+                                  SystemSpecification spec, SystemState state, bint dependent_balance)
 cdef int equilibrium_system_size(SystemSpecification spec, SystemState state, int num_reserved_rows) except -1
 cpdef construct_equilibrium_system(SystemSpecification spec, SystemState state, int num_reserved_rows)

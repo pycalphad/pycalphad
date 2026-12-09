@@ -94,8 +94,15 @@ cdef void write_row_prescribed_moles(double[:] out_row, double* out_rhs, double*
 
 
 cdef void fill_equilibrium_system(double[::1,:] equilibrium_matrix, double[::1] equilibrium_rhs,
-                                  SystemSpecification spec, SystemState state,
-                                  double[:, ::1] mole_fraction_coefficients, double[::1] mole_fraction_rhs):
+                                  SystemSpecification spec, SystemState state, bint dependent_balance):
+    """
+    Write the equilibrium system at the state. With dependent_balance, the rows of the prescribed mole fractions are the
+    rows of the Newton steps (SystemSpecification.balance_coefficients). Otherwise these rows are the prescribed mole
+    fractions in the order of SystemSpecification.condition_names.
+    """
+    cdef double[:, ::1] mole_fraction_coefficients = spec.balance_coefficients if dependent_balance \
+        else spec.prescribed_mole_fraction_coefficients
+    cdef double[::1] mole_fraction_rhs = spec.balance_rhs if dependent_balance else spec.prescribed_mole_fraction_rhs
     cdef int i, idx, comp_idx, cond_idx
     cdef CompsetState csst
     cdef int num_components = state.chemical_potentials.shape[0]
@@ -479,8 +486,7 @@ cpdef construct_equilibrium_system(SystemSpecification spec, SystemState state, 
     cdef int size = equilibrium_system_size(spec, state, num_reserved_rows)
     equilibrium_matrix = np.zeros((size, size), order='F')  # Fortran ordering required by call into lapack
     equilibrium_rhs = np.zeros(size)
-    fill_equilibrium_system(equilibrium_matrix, equilibrium_rhs, spec, state,
-                            spec.prescribed_mole_fraction_coefficients, spec.prescribed_mole_fraction_rhs)
+    fill_equilibrium_system(equilibrium_matrix, equilibrium_rhs, spec, state, False)
     return equilibrium_matrix, equilibrium_rhs
 
 cdef void phase_amount_differentials_to_atoms(SystemSpecification spec, SystemState state,
