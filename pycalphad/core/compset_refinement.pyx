@@ -646,15 +646,14 @@ cdef bint negative_curvature_search(CompsetState csst, CompositionSet compset, d
     cdef int num_dof = csst.delta_y.shape[0]
     cdef double largest_step = 0
     cdef double step_size, trial_energy, resolution
-    cdef int k, direction
+    cdef int k, side
     cdef bint feasible
     cdef double NEGATIVE_CURVATURE_STEP = 0.1
     for k in range(num_dof):
         largest_step = fmax(largest_step, fabs(csst.negative_curvature_step[k]))
-    for direction in (1, -1):
+        csst.delta_y[k] = csst.negative_curvature_step[k]
+    for side in range(2):
         step_size = NEGATIVE_CURVATURE_STEP / largest_step
-        for k in range(num_dof):
-            csst.delta_y[k] = direction * csst.negative_curvature_step[k]
         while step_size * largest_step > NEWTON_RTOL:
             feasible = step_site_fractions(compset, csst, x, step_size, False)
             if is_vacant_lattice(compset.phase_record, y):
@@ -665,6 +664,9 @@ cdef bint negative_curvature_search(CompsetState csst, CompositionSet compset, d
                 energy[0] = trial_energy
                 return True
             step_size *= BACKTRACKING_FACTOR
+        # The evaluations overwrite negative_curvature_step, so the opposite direction is from delta_y
+        for k in range(num_dof):
+            csst.delta_y[k] = -csst.delta_y[k]
     return False
 
 
