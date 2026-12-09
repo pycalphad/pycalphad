@@ -14,10 +14,7 @@ import numpy as np
 
 
 def _cached(method):
-    """
-    Cache the results of a method on its instance. The cache does not evict results, and the cache is freed with the
-    instance.
-    """
+    "Cache the results of a method on its instance, without eviction."
     @wraps(method)
     def wrapper(self, *args, **kwargs):
         key = (method.__name__, args, tuple(kwargs.items()))
@@ -50,16 +47,12 @@ class PhaseRecordFactory(object):
 
     def _build_component_basis(self, components: Sequence[v.Component]) -> None:
         """
-        Set the basis of the components over the nonvacant elements and the coefficients of each component.
-        v.unpack_components makes the components from the names or species that PhaseRecordFactory takes.
-
-        A redefined basis has one component for each nonvacant element, and the components are linearly independent,
-        for example AL2O3, ND2O3, ZRO2 and O2 over AL, ND, O and ZR. Otherwise the components are the nonvacant
-        elements, and the basis is the identity.
+        Set the basis of the components over the nonvacant elements and the coefficients of each component. A redefined
+        basis has one linearly independent component for each nonvacant element, for example AL2O3, ND2O3, ZRO2 and O2
+        over AL, ND, O and ZR. Otherwise the components are the nonvacant elements.
         """
         elements = self.nonvacant_elements
-        # Charged species, for example F and F-1.0, have the same elements and are one component of a basis over the
-        # neutral elements. Vacancies are not components of the basis.
+        # Charged species with the same elements, for example F and F-1.0, are one component. Vacancies are not.
         by_composition = {}
         for c in components:
             if c.number_of_atoms > 0:
@@ -72,9 +65,7 @@ class PhaseRecordFactory(object):
                 f"{[str(c) for c in components]} cannot span {len(elements)} non-vacant "
                 f"element(s) {elements}. Provide exactly one component per non-vacant "
                 f"element to redefine the basis.")
-        # An empty system, or more components than elements, is not a redefined basis, and the components are the
-        # elements. More components than elements come from an ordinary list of species, with charged species or
-        # expanded by unpack_species.
+        # More components than elements come from an ordinary list of species, for example with charged species
         if len(components) != len(elements) or np.allclose(S, np.eye(len(elements))):
             components, S = [v.Component(el, {el: 1.0}) for el in elements], np.eye(len(elements))
         elif np.linalg.matrix_rank(S) < len(components):
@@ -87,9 +78,8 @@ class PhaseRecordFactory(object):
         self.component_basis = S
         self.component_basis_inv_T = np.linalg.inv(S.T)
         self.component_molar_masses = S @ self.molar_masses
-        # For each component and each element, the coefficients over the elements of its moles and of the moles that it
-        # is a fraction of, and its molar mass. The mole fraction of an element is a fraction of the moles of atoms,
-        # also if the element is not a component.
+        # The coefficients of the moles of each component and element, of the moles that it is a fraction of, and its
+        # molar mass. The mole fraction of an element is of all atoms, also if the element is not a component.
         moles_of_all = self.component_basis_inv_T.sum(axis=0)
         self.component_rows = {el: (row, np.ones(len(elements)), mass)
                                for el, row, mass in zip(elements, np.eye(len(elements)), self.molar_masses)}
@@ -113,10 +103,8 @@ class PhaseRecordFactory(object):
     @_cached
     def get_phase_moles(self, phase_name, per_formula_unit=True):
         """
-        Functions of the moles of each nonvacant element (ConstraintFunctions). The solver balances the moles per
-        formula unit, so these functions have their Jacobian, and their Hessians unless the moles are linear in the site
-        fractions. The moles are not linear in the site fractions of an ionic liquid. The mole fractions have no
-        derivatives.
+        Functions of the moles of each nonvacant element (ConstraintFunctions). The moles per formula unit have their
+        Jacobian, and their Hessians where they are not linear in the site fractions, as in an ionic liquid.
         """
         mod = self.models[phase_name]
         # TODO: In principle, we should also check for undefs in mod.moles()

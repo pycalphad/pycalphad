@@ -125,8 +125,7 @@ class ModelComputedProperty(object):
                 jansson_derivative += np.dot(deltas.delta_statevars, grad_value[:len(state_variables)])
                 jansson_derivative += np.dot(delta_sitefracs, grad_value[len(state_variables):])
         if self.phase_name is None and self._is_molar():
-            # Per mole of atoms of the system. The moles of the system, which are the sum of the amounts of the
-            # composition sets, change too unless they are prescribed. The quotient rule applies.
+            # Per mole of atoms of the system, by the quotient rule, because the moles of the system can change too
             moles = v.N.compute_property(compsets, cur_conds, chemical_potentials)
             jansson_derivative = (jansson_derivative - total / moles * np.sum(deltas.delta_phase_amounts)) / moles
         return jansson_derivative

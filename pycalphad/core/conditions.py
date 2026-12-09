@@ -107,12 +107,10 @@ class Conditions:
     
     def _fractions_within_limits(self, prop, fractions):
         """
-        Fractions clipped to their limits. For the mole and mass fractions of the system, zero and one are exact,
-        because a component with no amount is absent (without_absent_components). A fraction up to
-        COMPOSITION_RESOLUTION, which is what the lower limit of the site fractions leaves of an absent component in a
-        result, is zero too. A fraction of the system below zero or above one is not clipped, because a fraction of a
-        component of several elements can be negative (an oxygen deficit is a negative X(O2) of the components AO2,
-        B2O3, O2). condition_rows raises for a fraction that no composition of the elements has.
+        Fractions clipped to their limits. A fraction of the system within COMPOSITION_RESOLUTION of zero or one is
+        exactly zero or one, because a component with no amount is absent (without_absent_components). A fraction of
+        the system outside zero to one stays, because a fraction of a component of several elements can be negative
+        (an oxygen deficit is a negative X(O2) of the components AO2, B2O3, O2).
         """
         minimum = MIN_SITE_FRACTION if isinstance(prop, v.SiteFraction) else self.minimum_composition
         of_system = not isinstance(prop, v.SiteFraction) and prop.phase_name is None

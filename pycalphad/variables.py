@@ -551,17 +551,15 @@ class PhaseFraction(StateVariable):
 
 class MolesRatio(StateVariable):
     """
-    A linear combination of the moles of the elements, or the ratio of two such combinations, for the system or for one
-    phase. Examples are the moles, the mass and a fraction of a component. A subclass gives the coefficients
-    (`coefficients`). The value, the Jansson derivative and the row among the equilibrium conditions
-    (pycalphad.core.conditions.condition_rows) follow from the coefficients.
+    A linear combination of the moles of the elements, or the ratio of two such combinations, of the system or of one
+    phase, for example the moles, the mass or a fraction of a component. The value, the Jansson derivative and the row
+    of the condition (condition_rows) follow from the `coefficients` of a subclass.
     """
     _prefix = ''
 
     def __init__(self, *args):
         if len(args) not in (1, 2):
             raise ValueError(f'{type(self).__name__} is not defined for arguments: {args!r}')
-        # The arguments are a component of the system, or a phase name and a component of one phase
         phase_name = args[0].upper() if len(args) == 2 else None
         species = Component(args[-1])
         super().__init__('_'.join(filter(None, (self._prefix, phase_name, species.escaped_name.upper()))))
@@ -870,13 +868,11 @@ class Moles(MolesRatio):
     _prefix = 'N'
 
     def __new__(cls, *args):
-        # Without arguments, the result is the moles of the system (``Moles() is v.N``) or the mass of the system
-        # (``Mass() is v.B``). These have their own types, so that ``isinstance`` can identify them.
+        # Moles() is v.N and Mass() is v.B, of their own types so that isinstance can identify them
         if len(args) == 0 and cls in (Moles, Mass):
             return (SystemMolesType if cls is Moles else SystemMassType)()
         return StateVariable.__new__(cls, *args)
-    # StateVariable.__copy__ calls the unwrapped constructor, cls.__new__.__wrapped__, which is not in the lru_cache.
-    # This __new__ would hide that attribute, so the attribute is set again.
+    # StateVariable.__copy__ calls cls.__new__.__wrapped__, the constructor without the lru_cache
     __new__.__wrapped__ = StateVariable.__new__.__wrapped__
 
     @property
