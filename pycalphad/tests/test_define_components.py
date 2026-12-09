@@ -517,7 +517,7 @@ def test_negative_fraction_of_a_component(load_database):
 
 @select_database("alzn_mey.tdb")
 def test_derivatives_with_respect_to_amounts_and_potentials_of_components(load_database):
-    "Derivatives with respect to N(c), B and MU of a component of one or two elements, which are conditions (PYC-49)."
+    "Derivatives with respect to N(c), B and MU of a component of one or two elements, which are conditions."
     dbf = load_database()
     phases = ['FCC_A1', 'HCP_A3', 'LIQUID']
     base = {v.T: 900.0, v.P: 1e5}

@@ -1799,7 +1799,7 @@ def test_eq_start_in_a_basin_less_than_half_a_site_fraction_away(load_database):
 
 @select_database("PbSe-12Liu.tdb")
 def test_eq_dilute_state_next_to_an_endmember(load_database):
-    "The Se-rich liquid next to the Se endmember is found (PYC-31)."
+    "The Se-rich liquid next to the Se endmember is found."
     eq = equilibrium(load_database(), ["PB", "SE", "VA"], ["LIQUID", "PBSE_B1"],
                      {v.T: 946.71, v.P: 1e5, v.N: 1, v.X("SE"): 0.7354})
     assert_allclose(np.sort(eq.X.sel(component="SE").values.squeeze()[:2]), [0.5, 0.97207], atol=1e-5)

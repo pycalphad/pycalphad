@@ -575,8 +575,8 @@ class TielineStrategy(MapStrategy):
         for av, norm_dir in zip(self.axis_vars, normal):
             copy_conds[av] += 1e-3*norm_dir*direction.value
         if not map_utils.is_composition(copy_conds, self.phase_records):
-            # An exit on an edge of the composition space can step out of it
-            _log.info(f"No point at {copy_conds}, which no composition meets")
+            _log.info(f"No starting point from exit {point.fixed_phases}, {point.free_phases}, {point.global_conditions}: "
+                      f"the step along the normal {np.asarray(normal)} leaves the composition space at {copy_conds}")
             return
 
         _log.info(f"Attemping to add point at {copy_conds}")

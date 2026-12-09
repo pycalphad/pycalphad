@@ -2,7 +2,6 @@ from libc.math cimport sqrt
 from libc.float cimport DBL_EPSILON
 import pycalphad.core.constants as constants
 
-# The tolerances of constants.py
 MIN_SITE_FRACTION = constants.MIN_SITE_FRACTION
 MIN_DRIVING_FORCE = constants.MIN_DRIVING_FORCE
 MIN_PHASE_AMOUNT = constants.MIN_PHASE_AMOUNT
