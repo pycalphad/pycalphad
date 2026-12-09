@@ -1,6 +1,7 @@
 import numpy as np
 from collections import namedtuple
 from pycalphad.core.minimizer import SystemSpecification
+from pycalphad.core.condition_rows import condition_rows
 
 SolverResult = namedtuple('SolverResult', ['converged', 'x', 'chemical_potentials'])
 
@@ -49,14 +50,11 @@ class Solver(SolverBase):
         SystemSpecification
 
         """
-        # Prevent circular import
-        from pycalphad.core.conditions import condition_rows
         compsets = composition_sets
         phase_record = compsets[0].phase_record
         state_variables = phase_record.state_variables
         num_statevars = len(state_variables)
         num_components = len(phase_record.nonvacant_elements)
-        chemical_potentials = np.zeros(num_components)
         local_conditions = {key: value for key, value in conditions.items()
                             if getattr(key, 'phase_name', None) is not None}
         for compset in compsets:
@@ -64,7 +62,7 @@ class Solver(SolverBase):
                                       if compset.phase_record.phase_name == key.phase_name}
             if len(phase_local_conditions) > 0:
                 compset.set_local_conditions(phase_local_conditions)
-        rows = condition_rows(conditions, phase_record, chemical_potentials)
+        rows = condition_rows(conditions, phase_record)
         fixed_chemical_potential_indices = np.sort(rows.fixed_chempot_indices)
         free_chemical_potential_indices = np.array(sorted(set(range(num_components)) - set(fixed_chemical_potential_indices)), dtype=np.int32)
         condition_names = {str(key) for key in conditions}
@@ -74,7 +72,7 @@ class Solver(SolverBase):
         fixed_statevar_indices = np.array(fixed_statevar_indices, dtype=np.int32)
         fixed_stable_compset_indices = np.array([i for i, compset in enumerate(compsets) if compset.fixed], dtype=np.int32)
         spec = SystemSpecification(num_statevars, num_components, rows.amount_coefficients, rows.amount_rhs,
-                                   chemical_potentials, rows.fraction_coefficients, rows.fraction_rhs,
+                                   rows.chemical_potentials(), rows.fraction_coefficients, rows.fraction_rhs,
                                    free_chemical_potential_indices, free_statevar_indices,
                                    fixed_chemical_potential_indices, fixed_statevar_indices,
                                    fixed_stable_compset_indices, rows.chempot_coefficients, rows.chempot_rhs,

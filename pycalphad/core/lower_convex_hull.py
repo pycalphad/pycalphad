@@ -2,7 +2,7 @@
 The lower_convex_hull module handles geometric calculations associated with
 equilibrium calculation.
 """
-from pycalphad.core.conditions import ConditionRows, condition_rows, fixed_composition_is_negative
+from pycalphad.core.condition_rows import ConditionRows, condition_rows, fixed_composition_is_negative
 from pycalphad.core.errors import ConditionError
 from pycalphad.core.constants import COMPOSITION_RESOLUTION
 from .hyperplane import hyperplane
@@ -121,10 +121,10 @@ def lower_convex_hull(global_grid, state_variables, conds_keys, phase_record_fac
         idx_global_grid_X_values = global_grid_X_values[grid_index]
         idx_global_grid_GM_values = global_grid_GM_values[grid_index]
         idx_result_array_MU_values = result_array_MU_values[it.multi_index]
-        idx_result_array_MU_values[:] = 0
         point_conds = {conds_keys[str_conds_keys.index(str_cond_key)]: result_array.coords[str_cond_key][primary_index[coord_idx]]
                        for coord_idx, str_cond_key in enumerate(sorted(result_array.coords.keys())) if str_cond_key in str_conds_keys}
-        rows = condition_rows(point_conds, phase_record_factory, idx_result_array_MU_values)
+        rows = condition_rows(point_conds, phase_record_factory)
+        idx_result_array_MU_values[:] = rows.chemical_potentials()
         idx_fixed_lincomb_molefrac_coefs, idx_fixed_lincomb_molefrac_rhs = rows.of_mole_fractions()
         if fixed_composition_is_negative(idx_fixed_lincomb_molefrac_coefs, idx_fixed_lincomb_molefrac_rhs):
             # No result, and no error, so that a grid of compositions can go past the edge of the composition space

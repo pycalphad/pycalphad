@@ -36,6 +36,14 @@ pycalphad.core.compset\_refinement module
    :show-inheritance:
    :undoc-members:
 
+pycalphad.core.condition\_rows module
+-------------------------------------
+
+.. automodule:: pycalphad.core.condition_rows
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 pycalphad.core.conditions module
 --------------------------------
 

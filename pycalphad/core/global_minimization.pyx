@@ -11,7 +11,8 @@ cimport cython
 from libc.math cimport INFINITY
 from pycalphad.core.composition_set cimport CompositionSet
 from pycalphad.core.compset_refinement import CompsetState, refine
-from pycalphad.core.conditions import Conditions, condition_rows
+from pycalphad.core.conditions import Conditions
+from pycalphad.core.condition_rows import condition_rows
 from pycalphad.core.tolerances cimport COMP_DIFFERENCE_TOL, COMPOSITION_RESOLUTION, FICTITIOUS_ENERGY, MIN_DRIVING_FORCE, \
     MIN_PHASE_AMOUNT
 from pycalphad.core.hyperplane import hyperplane
@@ -223,7 +224,7 @@ cdef class CandidateSearch:
                 self.last_searches[phase_name] = (largest, chemical_potentials)
         return added
 
-    def lower_hull(self, composition_sets, conditions, with_grid=True):
+    def lower_hull(self, composition_sets, conditions, rows, with_grid=True):
         """
         Give the composition sets the amounts that they have on their lower convex hull under the conditions. A
         composition set that is not on the hull gets zero amount. The solver can still add it, possibly after the
@@ -238,8 +239,7 @@ cdef class CandidateSearch:
         system_amount = float(conditions.get(SystemMolesType(), 1.0))
         if len(composition_sets) == 1:
             return True
-        chemical_potentials = np.zeros(num_comps)
-        rows = condition_rows(conditions, self.phase_records, chemical_potentials)
+        chemical_potentials = rows.chemical_potentials()
         coefficients, rhs = rows.of_mole_fractions()
         fixed_chempot_indices = rows.fixed_chempot_indices.astype(np.uintp)
         # As in the grid, the first points are one fictitious point for each pure component, and these points are the
@@ -277,7 +277,7 @@ cdef class CandidateSearch:
         return True
 
 
-def equilibrate(list composition_sets, object conditions, object solver, CandidateSearch search):
+def equilibrate(list composition_sets, object conditions, object rows, object solver, CandidateSearch search):
     """
     Take the composition sets to the equilibrium under the conditions. Each round runs the solver from the amounts
     that the composition sets have, adds the candidates that are below the hyperplane (CandidateSearch.add_candidates),
@@ -302,7 +302,7 @@ def equilibrate(list composition_sets, object conditions, object solver, Candida
                 search.add_candidates(composition_sets, chemical_potentials)):
             return result, result.converged
         if search.grid_at_state_variables and len(potential_conditions) == 0:
-            search.lower_hull(composition_sets, conditions)
+            search.lower_hull(composition_sets, conditions, rows)
         if len(potential_conditions) == 1 and len(set(potential_conditions[0].species.constituents) - {'VA'}) == 1 \
                 and round_idx >= ROUNDS_BEFORE_COMPOSITION_SEARCH and not at_prescribed_potential(
                 composition_sets, conditions, potential_conditions[0], solver, search):
@@ -335,10 +335,11 @@ def at_prescribed_potential(list composition_sets, object conditions, object pot
     mole_fraction = float(MoleFraction(potential.species).compute_property(composition_sets, conditions, None)[0])
     for _ in range(MAX_STEPS):
         closed[MoleFraction(potential.species)] = mole_fraction
+        closed_rows = condition_rows(closed, search.phase_records)
         if search.grid_at_state_variables:
             # The composition sets were found at another composition
-            search.lower_hull(composition_sets, closed)
-        result, converged = equilibrate(composition_sets, closed, solver, search)
+            search.lower_hull(composition_sets, closed, closed_rows)
+        result, converged = equilibrate(composition_sets, closed, closed_rows, solver, search)
         residual = target - result.chemical_potentials[component_idx]
         if not converged or abs(residual) < POTENTIAL_TOLERANCE:
             return converged
@@ -414,8 +415,9 @@ def _solve_eq_at_conditions(properties, phase_records, grid, conds_keys, state_v
         state_variable_values = [cur_conds[state_variables[str_state_variables.index(key)]] for key in str_state_variables]
         state_variable_values = np.array(state_variable_values)
         chemical_potentials = prop_MU_values[it.multi_index]
-        absent_elements = condition_rows(cur_conds, phase_records, chemical_potentials).absent_element_indices
-        search = CandidateSearch(phase_records, grid, curr_idx, state_variable_values, cur_conds, absent_elements, work,
+        rows = condition_rows(cur_conds, phase_records)
+        chemical_potentials[rows.fixed_chempot_indices] = rows.fixed_chempot_values
+        search = CandidateSearch(phase_records, grid, curr_idx, state_variable_values, cur_conds, rows.absent_element_indices, work,
                                  grid_at_state_variables, verbose)
         composition_sets = []
         for phase_idx, phase_name in enumerate(prop_Phase_values[it.multi_index]):
@@ -446,8 +448,8 @@ def _solve_eq_at_conditions(properties, phase_records, grid, conds_keys, state_v
         if len(composition_sets) > 0 and not converged:
             if not any(isinstance(key, ChemicalPotential) for key in cur_conds):
                 # The refined points of the starting hull have their own hull, and that hull does not need the grid
-                search.lower_hull(composition_sets, cur_conds, with_grid=False)
-            result, converged = equilibrate(composition_sets, cur_conds, iter_solver, search)
+                search.lower_hull(composition_sets, cur_conds, rows, with_grid=False)
+            result, converged = equilibrate(composition_sets, cur_conds, rows, iter_solver, search)
             chemical_potentials[:] = result.chemical_potentials
         if converged:
             system_amount = sum(compset.NP for compset in composition_sets)
