@@ -1,7 +1,8 @@
 from pycalphad import Database
 from pycalphad.core.workspace import Workspace
 from pycalphad.core.solver import Solver
-from pycalphad.core.equilibrium_system import SystemState
+from pycalphad.core.equilibrium_system import state_at_solution, differentials
+from pycalphad.property_framework.types import JanssonDerivativeDeltas
 from pycalphad.core.composition_set import CompositionSet
 from pycalphad.property_framework import as_property, JanssonDerivative, \
     ModelComputedProperty, T0, IsolatedPhase, DormantPhase, ReferenceState
@@ -220,12 +221,11 @@ def test_jansson_derivative_zero_and_undefined(load_database):
         del conds[condition_to_drop]
 
         # Get deltas (denominator of derivative)
-        solver = Solver()
-        spec = solver.get_system_spec(comp_sets, conds)
-        state = SystemState(spec, comp_sets)
-        state.chemical_potentials[:] = chem_pots
-        state.recompute(spec)
-        deltas = var.jansson_deltas(spec, state)
+        spec, state = state_at_solution(comp_sets, conds, chem_pots)
+        delta_chemical_potentials, delta_statevars, delta_phase_amounts, delta_sitefracs = differentials(spec, state, var)
+        deltas = JanssonDerivativeDeltas(delta_chemical_potentials=delta_chemical_potentials, delta_statevars=delta_statevars,
+                                         delta_phase_amounts=delta_phase_amounts, delta_sitefracs=delta_sitefracs,
+                                         delta_parameters=None)
 
         #Restore condition
         conds[condition_to_drop] = drop_val

@@ -4,8 +4,7 @@ from typing import Dict, Union, List, Optional
 from symengine import Basic, Mul, Pow, S
 import pycalphad.variables as v
 from pycalphad.core.composition_set import CompositionSet
-from pycalphad.core.solver import Solver
-from pycalphad.core.equilibrium_system import SystemState
+from pycalphad.core.equilibrium_system import state_at_solution, differentials
 from pycalphad.property_framework.types import ComputableProperty, JanssonDerivativeDeltas, \
     DifferentiableComputableProperty, ConditionableComputableProperty
 from pycalphad.property_framework import units
@@ -285,8 +284,7 @@ class JanssonDerivative:
         if not isinstance(self.numerator, DifferentiableComputableProperty):
             raise TypeError(f'{self.numerator} is not a differentiable property')
         self.denominator = as_property(denominator)
-        if not isinstance(self.denominator, ConditionableComputableProperty) or \
-                getattr(self.denominator, 'phase_name', None) is not None:
+        if not isinstance(self.denominator, v.StateVariable) or getattr(self.denominator, 'phase_name', None) is not None:
             raise TypeError(f'{self.denominator} cannot be used in the denominator of a Jansson derivative')
 
     @property
@@ -330,12 +328,12 @@ class JanssonDerivative:
     def compute_property(self, compsets, cur_conds, chemical_potentials):
         if len(compsets) == 0:
             return np.nan
-        solver = Solver()
-        spec = solver.get_system_spec(compsets, cur_conds)
-        state = SystemState(spec, compsets)
-        state.chemical_potentials[:] = chemical_potentials
-        state.recompute(spec)
-        deltas = self.denominator.jansson_deltas(spec, state)
+        spec, state = state_at_solution(compsets, cur_conds, np.asarray(chemical_potentials, dtype=float))
+        delta_chemical_potentials, delta_statevars, delta_phase_amounts, delta_sitefracs = \
+            differentials(spec, state, self.denominator)
+        deltas = JanssonDerivativeDeltas(delta_chemical_potentials=delta_chemical_potentials,
+                                         delta_statevars=delta_statevars, delta_phase_amounts=delta_phase_amounts,
+                                         delta_sitefracs=delta_sitefracs, delta_parameters=None)
         return self.numerator.jansson_derivative(compsets, cur_conds, chemical_potentials, deltas)
 
     def __str__(self):

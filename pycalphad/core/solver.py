@@ -1,8 +1,7 @@
 import numpy as np
 from collections import namedtuple
 from pycalphad.core.minimizer import minimize
-from pycalphad.core.equilibrium_system import SystemSpecification, SystemState
-from pycalphad.core.condition_rows import condition_rows
+from pycalphad.core.equilibrium_system import SystemState, set_phase_local_conditions, system_specification
 
 SolverResult = namedtuple('SolverResult', ['converged', 'x', 'chemical_potentials'])
 
@@ -51,39 +50,8 @@ class Solver(SolverBase):
         SystemSpecification
 
         """
-        compsets = composition_sets
-        phase_record = compsets[0].phase_record
-        state_variables = phase_record.state_variables
-        num_statevars = len(state_variables)
-        num_components = len(phase_record.nonvacant_elements)
-        local_conditions = {key: value for key, value in conditions.items()
-                            if getattr(key, 'phase_name', None) is not None}
-        for compset in compsets:
-            phase_local_conditions = {key: value for key, value in local_conditions.items()
-                                      if compset.phase_record.phase_name == key.phase_name}
-            if len(phase_local_conditions) > 0:
-                compset.set_local_conditions(phase_local_conditions)
-        rows = condition_rows(conditions, phase_record)
-        fixed_chemical_potential_indices = np.sort(rows.fixed_chempot_indices)
-        free_chemical_potential_indices = np.array(sorted(set(range(num_components)) - set(fixed_chemical_potential_indices)), dtype=np.int32)
-        values = {str(key): value for key, value in conditions.items()}
-        fixed_statevar_indices = [statevar_idx for statevar_idx, statevar in enumerate(state_variables)
-                                  if str(statevar) in values]
-        fixed_statevar_values = np.array([float(np.asarray(values[str(state_variables[idx])]).flat[0])
-                                          for idx in fixed_statevar_indices])
-        free_statevar_indices = np.array(sorted(set(range(num_statevars)) - set(fixed_statevar_indices)), dtype=np.int32)
-        fixed_statevar_indices = np.array(fixed_statevar_indices, dtype=np.int32)
-        fixed_stable_compset_indices = np.array([i for i, compset in enumerate(compsets) if compset.fixed], dtype=np.int32)
-        spec = SystemSpecification(num_statevars, num_components, rows.amount_coefficients, rows.amount_rhs,
-                                   rows.chemical_potentials(), rows.fraction_coefficients, rows.fraction_rhs,
-                                   free_chemical_potential_indices, free_statevar_indices,
-                                   fixed_chemical_potential_indices, fixed_statevar_indices, fixed_statevar_values,
-                                   fixed_stable_compset_indices, rows.chempot_coefficients, rows.chempot_rhs,
-                                   rows.fraction_names + rows.amount_names + rows.chempot_names,
-                                   rows.absent_element_indices,
-                                   debugging_output=self.options.get("debugging_output", False)
-                                   )
-        return spec
+        set_phase_local_conditions(composition_sets, conditions)
+        return system_specification(composition_sets, conditions, self.options.get("debugging_output", False))
 
     def solve(self, composition_sets, conditions):
         """

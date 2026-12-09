@@ -12,6 +12,8 @@ from libc.float cimport DBL_EPSILON
 from pycalphad.core.linalg cimport lstsq, lstsq_check_infeasible
 from pycalphad.core.compset_refinement cimport CompsetState, at_lower_limit
 from pycalphad.core.tolerances cimport MIN_SITE_FRACTION
+from pycalphad.core.condition_rows import condition_rows
+import pycalphad.variables as v
 
 
 cdef void write_row_stable_phase(double[:] out_row, double* out_rhs, int[::1] free_chemical_potential_indices,
@@ -616,3 +618,87 @@ cpdef site_fraction_differential(CompsetState csst, double[::1] delta_chempots, 
         for chempot_idx in range(delta_chempots.shape[0]):
             delta_y[i] += csst.c_component[chempot_idx, i] * delta_chempots[chempot_idx]
     return np.asarray(delta_y)
+
+
+def set_phase_local_conditions(list compsets, object conditions):
+    "Give each composition set the phase-local conditions of its phase."
+    for compset in compsets:
+        local = {key: value for key, value in conditions.items()
+                 if getattr(key, 'phase_name', None) == compset.phase_record.phase_name}
+        if len(local) > 0:
+            compset.set_local_conditions(local)
+
+
+def system_specification(list compsets, object conditions, bint debugging_output=False):
+    """
+    The SystemSpecification of the conditions for these composition sets. The composition sets with compset.fixed are
+    the stable composition sets with a fixed amount. The phase-local conditions are those of the composition sets
+    (set_phase_local_conditions).
+    """
+    phase_record = compsets[0].phase_record
+    state_variables = phase_record.state_variables
+    num_statevars = len(state_variables)
+    num_components = len(phase_record.nonvacant_elements)
+    rows = condition_rows(conditions, phase_record)
+    fixed_chemical_potential_indices = np.sort(rows.fixed_chempot_indices)
+    free_chemical_potential_indices = np.array(sorted(set(range(num_components)) - set(fixed_chemical_potential_indices)), dtype=np.int32)
+    values = {str(key): value for key, value in conditions.items()}
+    fixed_statevar_indices = [statevar_idx for statevar_idx, statevar in enumerate(state_variables)
+                              if str(statevar) in values]
+    fixed_statevar_values = np.array([float(np.asarray(values[str(state_variables[idx])]).flat[0])
+                                      for idx in fixed_statevar_indices])
+    free_statevar_indices = np.array(sorted(set(range(num_statevars)) - set(fixed_statevar_indices)), dtype=np.int32)
+    fixed_statevar_indices = np.array(fixed_statevar_indices, dtype=np.int32)
+    fixed_stable_compset_indices = np.array([i for i, compset in enumerate(compsets) if compset.fixed], dtype=np.int32)
+    return SystemSpecification(num_statevars, num_components, rows.amount_coefficients, rows.amount_rhs,
+                               rows.chemical_potentials(), rows.fraction_coefficients, rows.fraction_rhs,
+                               free_chemical_potential_indices, free_statevar_indices,
+                               fixed_chemical_potential_indices, fixed_statevar_indices, fixed_statevar_values,
+                               fixed_stable_compset_indices, rows.chempot_coefficients, rows.chempot_rhs,
+                               rows.fraction_names + rows.amount_names + rows.chempot_names,
+                               rows.absent_element_indices, debugging_output=debugging_output)
+
+
+def state_at_solution(list compsets, object conditions, double[::1] chemical_potentials):
+    "The specification and the evaluated state of an equilibrium: its composition sets and chemical potentials."
+    set_phase_local_conditions(compsets, conditions)
+    spec = system_specification(compsets, conditions)
+    state = SystemState(spec, compsets)
+    state.chemical_potentials[:] = chemical_potentials
+    state.recompute(spec)
+    return spec, state
+
+
+def differentials(SystemSpecification spec, SystemState state, object condition):
+    """
+    The changes of the chemical potentials, of the state variables, of the amounts of the composition sets (moles of
+    atoms) and of the site fractions of each composition set for a unit change of `condition`, one of the conditions of
+    the specification (Sundman et al., 2015, Eqs. 73, 74 and 78).
+    """
+    if isinstance(condition, v.ChemicalPotential):
+        factory = state.compsets[0].phase_record.phase_record_factory
+        row = factory.component_basis[factory.basis_component_index[str(condition.species)]]
+        if np.count_nonzero(row) > 1:
+            deltas = fixed_condition_row_differential(spec, state, spec.condition_names.index(str(condition)))
+        else:
+            # The chemical potential of a component of one element, for example O2, fixes the chemical potential of
+            # the element
+            el = int(np.flatnonzero(row)[0])
+            deltas = tuple(delta / row[el] for delta in chemical_potential_differential(spec, state, el))
+    elif isinstance(condition, v.MolesRatio):
+        _, denominator = condition.coefficients(state.compsets[0].phase_record)
+        row_index = spec.condition_names.index(str(condition)) if str(condition) in spec.condition_names else -1
+        deltas = fixed_condition_row_differential(spec, state, row_index)
+        if denominator is not None:
+            # The row of the fraction is (numerator - value * denominator) . x. A unit change of the value changes the
+            # row by denominator . x. The row of an amount is numerator . n = value.
+            moles = sum(compset.NP * np.asarray(compset.X) for compset in state.compsets)
+            scale = denominator @ moles / moles.sum()
+            deltas = tuple(scale * delta for delta in deltas)
+    else:
+        state_variables = state.compsets[0].phase_record.state_variables
+        deltas = state_variable_differential(spec, state, sorted(state_variables, key=str).index(condition))
+    delta_chemical_potentials, delta_statevars, delta_phase_amounts = deltas
+    delta_site_fractions = [site_fraction_differential(csst, delta_chemical_potentials, delta_statevars)
+                            for csst in state.cs_states]
+    return delta_chemical_potentials, delta_statevars, delta_phase_amounts, delta_site_fractions
