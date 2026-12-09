@@ -19,7 +19,6 @@ cdef class SystemState:
     cdef double[::1, :] _equilibrium_matrix
     cdef double[::1] _equilibrium_rhs
     cdef int _equilibrium_size
-    cdef void tangent_hyperplane(self, SystemSpecification spec, object points, int rank)
     cdef void set_free_stable_compsets(self, SystemSpecification spec, object indices)
     cdef void sum_amounts(self)
     cpdef void recompute(self, SystemSpecification spec, bint curvature_correction=*)

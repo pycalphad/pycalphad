@@ -15,7 +15,7 @@ from pycalphad.core.compset_refinement cimport CompsetState, at_lower_limit, ste
 from pycalphad.core.equilibrium_system cimport SystemSpecification, SystemState, fill_equilibrium_system, \
     equilibrium_system_size, construct_equilibrium_system
 from pycalphad.core.tolerances cimport MIN_DRIVING_FORCE, COMPOSITION_RESOLUTION, COMP_DIFFERENCE_TOL, \
-    POTENTIAL_SCALE, NEWTON_RTOL, ALLOWED_PHASE_RESIDUAL, BACKTRACKING_FACTOR, SUFFICIENT_DECREASE
+    POTENTIAL_SCALE, NEWTON_RTOL, ALLOWED_PHASE_RESIDUAL, BACKTRACKING_FACTOR, SUFFICIENT_DECREASE, SUM_RTOL
 
 
 cdef class Solution:
@@ -496,7 +496,7 @@ cdef void release_unneeded_amounts(SystemSpecification spec, SystemState state):
                     for comp_idx in range(spec.num_components):
                         term += spec.prescribed_mole_fraction_coefficients[row - num_amounts, comp_idx] * csst.masses[comp_idx]
                         scale += fabs(spec.prescribed_mole_fraction_coefficients[row - num_amounts, comp_idx] * csst.masses[comp_idx])
-                    if fabs(term) < 8 * DBL_EPSILON * scale:
+                    if fabs(term) < SUM_RTOL * scale:
                         # The term cancels to rounding error for a composition set at the prescribed composition
                         term = 0
                 if j < len(others):

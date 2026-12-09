@@ -27,3 +27,5 @@ ALLOWED_PHASE_RESIDUAL = 1e-6
 # SUFFICIENT_DECREASE times the decrease that the slope gives (the Armijo condition)
 BACKTRACKING_FACTOR = 0.5
 SUFFICIENT_DECREASE = 1e-4
+# A sum smaller than SUM_RTOL times the sum of the magnitudes of its terms is the rounding error of zero
+SUM_RTOL = 8 * DBL_EPSILON
