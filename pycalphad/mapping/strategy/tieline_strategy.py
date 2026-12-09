@@ -192,8 +192,8 @@ class TielineStrategy(MapStrategy):
                              f"{list(rows.fraction_names)} do not keep them there. Prescribe the chemical potentials of "
                              f"these components in their place, or use IsoplethStrategy.")
         if self.num_potential_condition == 0:
-            # The dependent composition variable is of the component that no condition is about
-            listed = {str(key.species) for key in self.conditions if getattr(key, 'species', None) is not None}
+            # The dependent composition variable is of the component that no fraction or chemical potential condition is about
+            listed = {str(key.species) for key in self.conditions if isinstance(key, (v.MoleFraction, v.MassFraction, v.ChemicalPotential))}
             unlisted_components = [c for c in self.components if str(c) not in {'VA'} | listed]
             self.all_vars = self.axis_vars + [v.X(unlisted_components[0])]
 
