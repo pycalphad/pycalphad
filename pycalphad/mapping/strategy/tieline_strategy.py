@@ -181,9 +181,10 @@ class TielineStrategy(MapStrategy):
     """
     def __init__(self, dbf: Database, components: list[str], phases: list[str], conditions: dict[v.StateVariable, Union[float, tuple[float]]], **kwargs):
         super().__init__(dbf, components, phases, conditions, **kwargs)
-        # The tie-lines are in the plane of the axes if the chemical potential of each other component is prescribed.
-        # A prescribed fraction of another component keeps them there only if each phase has that fraction. A fraction
-        # of zero of a component whose elements no other component has is not a row but an absent component.
+        # The tie-lines are in the plane of the axes if the chemical potential of each other component is prescribed. A
+        # prescribed fraction of another component keeps the tie-lines in the plane only if each phase has that
+        # fraction. A fraction of zero of a component whose elements no other component has is not a row but an absent
+        # component.
         off_axes = {key: value for key, value in self.conditions.items()
                     if isinstance(key, (v.MoleFraction, v.MassFraction)) and key not in self.axis_vars}
         rows = condition_rows(off_axes, self.phase_records)
@@ -192,7 +193,8 @@ class TielineStrategy(MapStrategy):
                              f"{list(rows.fraction_names)} do not keep them there. Prescribe the chemical potentials of "
                              f"these components in their place, or use IsoplethStrategy.")
         if self.num_potential_condition == 0:
-            # The dependent composition variable is of the component that no fraction or chemical potential condition is about
+            # The dependent composition variable is the mole fraction of the component without a condition on its
+            # fraction or its chemical potential
             listed = {str(key.species) for key in self.conditions if isinstance(key, (v.MoleFraction, v.MassFraction, v.ChemicalPotential))}
             unlisted_components = [c for c in self.components if str(c) not in {'VA'} | listed]
             self.all_vars = self.axis_vars + [v.X(unlisted_components[0])]
