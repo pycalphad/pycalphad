@@ -1,8 +1,7 @@
-"""Tests for the redefined-component-basis ("define components") feature.
-
-A component basis gives conditions and outputs in components that are linear combinations of the nonvacant
-elements, for example AL2O3, SIO2 and O2. PhaseRecordFactory builds and validates the change-of-basis matrix S
-(components x nonvacant elements). For a list of pure elements, S is the identity.
+"""
+Conditions and outputs in a basis of components that are linear combinations of the nonvacant elements, for example
+AL2O3, SIO2 and O2. PhaseRecordFactory builds and validates the matrix S of the basis (components x nonvacant
+elements). For a list of pure elements, S is the identity.
 """
 import numpy as np
 import pytest
@@ -11,10 +10,6 @@ from pycalphad.core.errors import ConditionError
 from pycalphad.property_framework import as_property, JanssonDerivative
 from pycalphad.tests.fixtures import select_database, load_database
 
-
-# ---------------------------------------------------------------------------
-# Change-of-basis matrix and its validation
-# ---------------------------------------------------------------------------
 
 @select_database("alzn_mey.tdb")
 def test_trivial_basis_is_identity(load_database):
@@ -91,8 +86,8 @@ def test_incomplete_basis_raises(load_database):
 @select_database("alzn_mey.tdb")
 def test_overdetermined_components_fall_back_to_element_basis(load_database):
     """
-    More components than elements is not a redefined basis. The components are then the elements, as for the lists
-    of ionic or expanded species of `calculate`.
+    More components than elements are not a basis. The components are then the elements, as for the lists of ionic
+    or expanded species of `calculate`.
     """
     dbf = load_database()
     wks = Workspace(dbf, ['AL', 'ZN', 'ALZN', 'VA'], ['FCC_A1'])
@@ -108,10 +103,6 @@ def test_linearly_dependent_basis_raises(load_database):
     with pytest.raises(ConditionError, match="linearly dependent"):
         Workspace(dbf, ['ALZN', 'AL2ZN2', 'VA'], ['FCC_A1'])
 
-
-# ---------------------------------------------------------------------------
-# Property outputs. MU(component) is a sum over S, and an output outside the basis raises.
-# ---------------------------------------------------------------------------
 
 @select_database("alcrni.tdb")
 def test_mu_component_output_forward_S(load_database):
@@ -135,10 +126,6 @@ def test_component_amount_output_not_in_basis_raises(load_database):
         wks.get('X(ALZN)')
 
 
-# ---------------------------------------------------------------------------
-# Amount and fraction conditions in the component basis give the equilibrium of the elements
-# ---------------------------------------------------------------------------
-
 def _assert_props_match(wks_a, wks_b, props, atol=1e-6):
     for prop in props:
         np.testing.assert_allclose(
@@ -147,14 +134,9 @@ def _assert_props_match(wks_a, wks_b, props, atol=1e-6):
             atol=atol, err_msg=f"property {prop} differs between component and element bases")
 
 
-# Collision-free synthetic bases (component names differ from element names, as real
-# oxide/fluoride bases do), so element outputs are unambiguous.
-#   binary  [AL2ZN, ALZN2] over [AL, ZN]:  n_AL = 2a+b, n_ZN = a+2b
-#   ternary [AL2CR, CRNI2, NI3] over [AL, CR, NI]:  n_AL=2p, n_CR=p+q, n_NI=2q+3r
-
 @select_database("alzn_mey.tdb")
 def test_binary_amount_conditions_equivalence(load_database):
-    """N(component) conditions reproduce the equivalent pure-element equilibrium."""
+    """N(AL2ZN) = a and N(ALZN2) = b are the equilibrium of n_AL = 2a + b and n_ZN = a + 2b."""
     dbf = load_database()
     phases = ['FCC_A1', 'HCP_A3', 'LIQUID']
     base = {v.T: 600.0, v.P: 1e5}
@@ -237,10 +219,6 @@ def test_element_condition_under_component_basis_raises(load_database):
                   {v.T: 600.0, v.P: 1e5, v.X('AL'): 0.3, v.N: 1.0})
 
 
-# ---------------------------------------------------------------------------
-# Linear combination conditions over the components of the basis
-# ---------------------------------------------------------------------------
-
 @select_database("alzn_mey.tdb")
 def test_linear_combination_condition_over_components(load_database):
     """A linear combination of component mole fractions is satisfied at equilibrium."""
@@ -269,10 +247,6 @@ def test_linear_combination_ratio_over_components(load_database):
     # change of basis is exact: ratio 2.5 over [AL2ZN, ALZN2] gives n_AL = (4/3) n_ZN -> X(AL)=4/7
     np.testing.assert_allclose(float(np.squeeze(wks.get('X(AL)'))), 4.0 / 7.0, atol=1e-6)
 
-
-# ---------------------------------------------------------------------------
-# MU(component) conditions, which are fixed linear combinations of chemical potentials
-# ---------------------------------------------------------------------------
 
 @select_database("alzn_mey.tdb")
 def test_mu_component_condition_enforced(load_database):
@@ -310,10 +284,6 @@ def test_mu_single_element_multiple_component(load_database):
                                3 * float(np.squeeze(ref.get('MU(NI)'))), atol=1e-4)
 
 
-# ---------------------------------------------------------------------------
-# String parsing, outputs outside the basis, and a real database
-# ---------------------------------------------------------------------------
-
 def test_unpack_components_parses_formula_strings():
     """Multi-element component strings parse to their elemental constituents (including
     fractional stoichiometry)."""
@@ -337,7 +307,7 @@ def test_manual_component_construction_for_adjacent_single_letters():
 
 @select_database("alcrni.tdb")
 def test_outputs_outside_basis(load_database):
-    """In a redefined basis, X of an element and MU of elements and of components outside the basis are outputs."""
+    """In a basis of compounds, X of an element and MU of elements and of components outside the basis are outputs."""
     dbf = load_database()
     phases = ['FCC_A1', 'BCC_A2', 'LIQUID']
     wks = Workspace(dbf, ['AL2CR', 'CRNI2', 'NI3', 'VA'], phases,
@@ -378,10 +348,6 @@ def test_realistic_oxide_fluoride_equivalence(load_database):
     np.testing.assert_allclose(np.squeeze(wks_comp.get(v.MU(F2))),
                                2 * float(np.squeeze(wks_comp.get('MU(F)'))), atol=1e-4)
 
-
-# ---------------------------------------------------------------------------
-# Fraction conditions of components and their derivatives
-# ---------------------------------------------------------------------------
 
 @select_database("alzn_mey.tdb")
 def test_one_hot_component_fraction_condition(load_database):
@@ -424,7 +390,7 @@ def test_component_fraction_jansson_derivatives(load_database):
 
 @select_database("alzn_mey.tdb")
 def test_phase_local_component_fraction_output(load_database):
-    """X(phase, component) in a redefined basis follows from the elements of the phase."""
+    """X(phase, component) in a basis of compounds follows from the elements of the phase."""
     dbf = load_database()
     phases = ['FCC_A1', 'HCP_A3', 'LIQUID']
     # two-phase FCC + HCP region at low temperature
@@ -454,10 +420,6 @@ def test_mu_condition_is_of_a_component(load_database):
     test = Workspace(dbf, ['ALZN', 'ZN', 'VA'], phases, {**base, v.MU('ALZN'): mu_target})
     np.testing.assert_allclose(test.get('MU(AL)') + test.get('MU(ZN)'), mu_target, atol=1e-3)
 
-
-# ---------------------------------------------------------------------------
-# MU(component) conditions as fixed potentials
-# ---------------------------------------------------------------------------
 
 @select_database("ao2_b2o3_fictitious.tdb")
 def test_fixed_multi_element_mu_with_fixed_element_mu(load_database):
