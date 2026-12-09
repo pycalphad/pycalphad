@@ -51,7 +51,7 @@ def update_equilibrium_with_new_conditions(point: Point, new_conditions: dict[v.
         new_state_conds = map_utils.get_statevars_array(new_conditions, state_variables)
         cs.update(cs.dof[len(state_variables):], cs.NP, new_state_conds)
 
-    # Remove free variable conditions - this assumes that Gibbs phase rule will be satisfied if done
+    # Remove the conditions on the free variables, which assumes that the Gibbs phase rule holds without them
     for free_var in free_vars:
         del new_conditions[free_var]
 
@@ -65,7 +65,7 @@ def update_equilibrium_with_new_conditions(point: Point, new_conditions: dict[v.
     except Exception:
         return None
 
-    # Add free variables back
+    # Restore the conditions on the free variables, at their values in the new point
     for free_var in free_vars:
         new_conditions[free_var] = free_var.compute_property(comp_sets, new_conditions, results.chemical_potentials)
 
@@ -76,7 +76,7 @@ def _find_global_min_cs(point: Point, system_info: dict, pdens = None, tol = 1e-
     """
     The composition set that an equilibrium calculation would add to the point, if any. The candidates are the grid
     points of each phase with the largest driving forces, minimized at the chemical potentials of the point
-    (add_candidates), and the `known` composition sets, minimized in the same way.
+    (CandidateSearch.add_candidates), and the `known` composition sets, minimized in the same way.
 
     Parameters
     ----------
@@ -85,11 +85,11 @@ def _find_global_min_cs(point: Point, system_info: dict, pdens = None, tol = 1e-
     system_info : dict
         Dictionary containing information for pycalphad.calculate, and the absent elements of the map (MapStrategy)
     pdens : int
-        Sampling density. By default that of the starting grid of an equilibrium calculation.
+        Sampling density. By default the sampling density of the starting grid of an equilibrium calculation.
     tol : float
         Tolerance for whether a new CS is considered stable
     known : [CompositionSet]
-        Composition sets near the point that the caller knows, for example those of the node that the point comes from
+        Composition sets near the point, for example the composition sets of the node at the start of the zpf line of the point
 
     Returns
     -------
@@ -154,7 +154,7 @@ def find_global_min_point(point: Point, system_info: dict, pdens = None, tol = 1
     tol : float
         Tolerance for whether a new CS is considered stable
     known : [CompositionSet]
-        Composition sets that are candidates beside those of the grid (_find_global_min_cs)
+        Composition sets that are candidates in addition to the grid points (_find_global_min_cs)
 
     Returns
     -------
@@ -217,9 +217,10 @@ def _detect_degenerate_phase(point: Point, new_cs: CompositionSet):
         ref_cs_copy.update(cs.dof[num_sv:], 1, cs.dof[:num_sv])
         new_cs_copy = CompositionSet(new_cs.phase_record)
         new_cs_copy.update(new_cs.dof[num_sv:], 1, new_cs.dof[:num_sv])
-        # Take conditions from equal amounts of the two CS rather than from point.global_conditions: a composition between the two,
-        # where two CS on a miscibility gap stay apart. At the composition of the current CS alone, a component that the
-        # current CS does not have (a pure element) would be absent, and the new CS could only merge with it
+        # The conditions are the composition of equal amounts of the two CS, not point.global_conditions. At that
+        # composition between the two CS, two CS on a miscibility gap stay apart. At the composition of the current CS
+        # alone, a component that the current CS does not have (a pure element) would be absent, and the new CS could
+        # only merge with the current CS
         conds = {key: key.compute_property([ref_cs_copy, new_cs_copy], point.global_conditions, point.chemical_potentials) for key in point.global_conditions}
         _log.info(f"Testing free equilibrium with {ref_cs_copy}, {new_cs_copy}")
         try:
@@ -242,7 +243,7 @@ def _keep_nearer_cs_on_line(added_cs: CompositionSet, line_cs: list[CompositionS
     """
     At a node that adds a CS to a CS of the same phase, the CS of the zpf line takes the state of the added CS if that
     state is nearer to its own state at the last point of the line, and the added CS takes the other state. A solve
-    from a point inside a miscibility gap can end with the two at either end of the gap
+    from a point inside a miscibility gap can end with the two CS at either end of the gap
 
     Parameters
     ----------
@@ -281,11 +282,11 @@ def create_node_from_different_points(new_point: Point, orig_cs: list[Compositio
         Variables to free when node finding
         One variable per fixed composition set
     last_point : Point
-        Point that the step to new_point came from, with the composition sets of orig_cs in their order
-        If a CS was removed, the node is solved from the composition sets of this point, where all of them were in
-        equilibrium. The step leaves a CS that is no longer stable in an arbitrary state, which can be that of another CS
-        If a CS was added to a CS of the same phase, the one of the two that is nearer to the CS of this point stays
-        the CS of the zpf line (_keep_nearer_cs_on_line)
+        Point that the step to new_point came from, with the composition sets of orig_cs in the same order
+        If a CS was removed, the node is solved from the composition sets of last_point, which were all in equilibrium.
+        The step leaves a CS that is no longer stable in an arbitrary state, which can be the state of another CS
+        If a CS was added to a CS of the same phase, the CS of the two that is nearer to the CS of last_point stays the
+        CS of the zpf line (_keep_nearer_cs_on_line)
 
     Returns
     -------

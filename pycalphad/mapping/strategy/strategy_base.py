@@ -24,14 +24,14 @@ _log = logging.getLogger(__name__)
 
 def _tieline_compositions(point: Point):
     """
-    Phase compositions of point, ordered by phase name
+    Phase compositions of the point, ordered by phase name
     """
     rows = sorted((cs.phase_record.phase_name, tuple(np.asarray(cs.X, dtype=float))) for cs in point.stable_composition_sets)
     return np.array([comps for _, comps in rows])
 
 def _same_tieline(key, other_key, potential_tol: float = 0.75, composition_tol: float = 0.01):
     """
-    Compares tie-line keys from MapStrategy._tieline_key, with potential_tol in axis steps and composition_tol in mole fraction
+    Whether two tie-line keys of MapStrategy._tieline_key are one tie-line, with potential_tol in axis steps and composition_tol in mole fraction
     """
     phases, potentials, comps = key
     other_phases, other_potentials, other_comps = other_key
@@ -43,7 +43,7 @@ def _same_tieline(key, other_key, potential_tol: float = 0.75, composition_tol: 
 
 def _get_phase_local_property(point: Point, comp_set: CompositionSet, var: v.StateVariable):
     """
-    Local property of the composition set in point with the same phase as comp_set
+    Local property of the composition set of the point that has the phase of comp_set and the composition nearest to comp_set
     """
     phase_name = comp_set.phase_record.phase_name
     candidates = [cs for cs in point.stable_composition_sets if cs.phase_record.phase_name == phase_name]
@@ -70,7 +70,7 @@ class MapStrategy:
     GLOBAL_CHECK_INTERVAL : int
         Number of iterations before global minimum check. Proceed with caution for any interval >1 (default: 1).
     GLOBAL_MIN_PDENS : int
-        Sampling density for global minimum check (default: that of the starting grid of an equilibrium calculation).
+        Sampling density for global minimum check (default: the sampling density of the starting grid of an equilibrium calculation).
     GLOBAL_MIN_TOL : float
         Minimum driving force for a composition set to pass the global minimum check (default: 1e-4).
     """
@@ -114,8 +114,6 @@ class MapStrategy:
         self.num_fixed_potentials = len([key for key in self.conditions if isinstance(key, (v.IndependentPotential, v.ChemicalPotential)) and key not in self.axis_vars])
         self.phase_records = kwargs.get('phase_record_factory') or PhaseRecordFactory(self.dbf, self.components, state_vars, self.models)
 
-        # A component is absent at all points of the map if the conditions beside the axes leave no amount of it. The
-        # composition of a point does not make a component absent: a composition set of the point with no amount can hold it.
         fixed_conditions = {key: value for key, value in self.conditions.items() if key not in self.axis_vars}
 
         # In case we need to call pycalphad functions outside this class
@@ -193,7 +191,7 @@ class MapStrategy:
 
     def _other_avs(self, av):
         """
-        Returns the axis variables other than av, which are freed when stepping in av
+        Returns the axis variables other than av. A step along av frees these axis variables.
         """
         return [other for other in self.axis_vars if other != av]
 
@@ -377,7 +375,7 @@ class MapStrategy:
         """
         Adjust conditions and compute equilibrium, this will return a new point (or None if equilibrium fails)
 
-        A step to an axis limit is the last of its zpf line (zpf_checks.check_axis_values). No step leads on from there.
+        A step to an axis limit is the last step of its zpf line (zpf_checks.check_axis_values), so a point at the axis limit has no next step.
         """
         new_conds, hit_axis_limit = self._step_conditions(point, axis_var, axis_delta, axis_lims, direction)
         if hit_axis_limit and new_conds[axis_var] == point.global_conditions[axis_var]:
@@ -446,7 +444,8 @@ class MapStrategy:
                 break
 
         # If the zpf line reached a limit, for example an axis limit or a similar phase composition, the point can still
-        # be added. No point exists where the line ends because its region ends.
+        # be added. If the zpf line ended because its region ended, no equilibrium of the region exists at the step, and
+        # step_results is None.
         valid_statuses = [ZPFState.NOT_FINISHED, ZPFState.REACHED_LIMIT]
         if zpf_line.status in valid_statuses and step_results is not None:
             new_point, _ = step_results
@@ -591,7 +590,7 @@ class MapStrategy:
         We check whether stepping is possible by checking if equilibrium converged, if it"s still global min and if the number of phases stayed the same
             We"ll skip the other two checks (axis lims/distance and similar compositions) since technically, these are valid points that can be added
 
-        The composition sets of the node that the point leaves behind are candidates of the global min check: the point is an exit of the node in the direction in which they are not stable
+        The composition sets of the node that are not in the point are candidates of the global min check, because the point is an exit of the node in the direction in which those composition sets are not stable
 
         Returns the step size if stepping works, otherwise None
         """
@@ -638,7 +637,7 @@ class MapStrategy:
 
     def _exit_already_mapped(self, exit_point: Point, axis_var: v.StateVariable, direction: Direction, distance_tol: float = 0.25):
         """
-        Returns True if a zpf line through the same tie-line as exit_point already continues more than distance_tol (in axis steps) past it in direction
+        Returns True if a zpf line through the same tie-line as exit_point already continues more than distance_tol (in axis steps) past exit_point in direction
         """
         exit_key = self._tieline_key(exit_point)
         free_cs = exit_point.free_composition_sets[0]
@@ -699,7 +698,7 @@ class MapStrategy:
 
         invariant_data = []
         for node in self.node_queue.nodes:
-            # Nodes have one more composition set than the zpf lines
+            # An invariant node has one more composition set than the zpf lines that meet at the node
             if len(node.stable_composition_sets) == len(self.axis_vars) + 1:
                 node_phases = node.stable_phases_with_multiplicity
                 data = []

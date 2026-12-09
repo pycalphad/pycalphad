@@ -206,7 +206,8 @@ class IsoplethStrategy(MapStrategy):
 
         NOTE: this is its own function since we use this for plotting as well
         """
-        # NOTE: The conditions of a map include the size of the system, so fixed_var always contains it, which we need
+        # NOTE: The conditions of a map include the size of the system, so fixed_var always contains the size of the
+        # system
         fixed_var = [av for av in node.global_conditions if (av != v.T and av != v.P and av not in self.axis_vars)]
 
         # Phase matrix is all conditions of fixed variable (for v.X, we use the composition set value, rather than global)
@@ -222,7 +223,8 @@ class IsoplethStrategy(MapStrategy):
         if np.linalg.matrix_rank(phase_X_matrix) != phase_X_matrix.shape[0]:
             return None
 
-        # Exit is valid if phase fractions are positive (we don't check if phase fraction > 1 since it will sum to 1 from the size of the system)
+        # An exit is valid if the phase fractions are positive. No phase fraction is larger than 1, because the row of
+        # the size of the system makes the phase fractions sum to 1
         phase_NP = np.matmul(np.linalg.inv(phase_X_matrix), b).flatten()
         return phase_NP
 

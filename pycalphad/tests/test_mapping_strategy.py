@@ -477,7 +477,8 @@ def test_ternary_strategy_process_metastable_node(load_database):
     metastable_point = point_from_equilibrium(dbf, comps, metastable_phases, eq_conds, models=models, phase_record_factory=phase_record_factory)
     metastable_node = Node(metastable_point.global_conditions, metastable_point.chemical_potentials, [], metastable_point.stable_composition_sets, None)
 
-    # In _process_new_node, this will fail the global min check, so the zpf line steps again with a smaller step
+    # In _process_new_node, the metastable node fails the global min check, so the zpf line steps again with a smaller
+    # step
     num_nodes = len(strategy.node_queue.nodes)
     delta = strategy.zpf_lines[0].current_delta
     strategy._process_new_node(strategy.zpf_lines[0], metastable_node)
@@ -869,7 +870,7 @@ def test_circular_loop_check_normalizes_axes():
 @select_database("GaLa-11Idb.tdb")
 def test_narrow_field_from_coarse_edge_step_map(load_database):
     """
-    The narrow La BCC window (1134-1194 K) is mapped from an edge step map whose coarse step goes past it
+    The narrow La BCC window (1134-1194 K) is mapped from an edge step map whose coarse step goes past the window
     """
     from pycalphad.mapping.primitives import MIN_COMPOSITION
     dbf = load_database()
@@ -878,8 +879,8 @@ def test_narrow_field_from_coarse_edge_step_map(load_database):
     conds = {v.P: 101325, v.N: 1, v.T: (1100, 1250, 20), v.X("LA"): (0.9, 1, 0.05)}
     strategy = TielineStrategy(dbf, ["GA", "LA", "VA"], phases, conds)
     # Step map of the automatic starting point search along the x(LA)=1 edge of the full Ga-La map (300-4000 K).
-    # Its coarse step (dT = 185 K) jumps over the BCC window to a metastable FCC_A1+LIQUID node, so it steps again
-    # with smaller steps and finds the BCC_A2+LIQUID node
+    # The coarse step of the step map (dT = 185 K) crosses the BCC window to a metastable FCC_A1+LIQUID node, so the
+    # step map steps again with smaller steps and finds the BCC_A2+LIQUID node
     step_conds = {v.P: 101325, v.N: 1, v.T: (300, 4000, 185), v.X("LA"): 1 - MIN_COMPOSITION}
     step = StepStrategy(dbf, ["GA", "LA", "VA"], phases, step_conds, models=strategy.models, phase_record_factory=strategy.phase_records)
     step.do_map()
@@ -1400,7 +1401,7 @@ def test_node_just_before_the_end_of_a_region(load_database):
     dbf = load_database()
     conds = {v.P: 1e5, v.N: 1, v.T: (740, 770, 5), v.X("PU"): (0.98, 1, 0.01)}
     strategy = TielineStrategy(dbf, ["AM", "PU", "VA"], ["BCC_A2", "FCC_A1", "TETRAGONAL_A6"], conds)
-    # From 759.3 K no step of the usual sizes (0.5 K and up) lands between the two
+    # From 759.3 K no step of the usual sizes (0.5 K and up) ends between the two temperatures
     strategy.add_nodes_from_conditions({v.P: 1e5, v.N: 1, v.T: 759.3, v.X("PU"): 0.9935}, Direction.NEGATIVE)
     strategy.do_map()
     invariants = _invariant_temperatures(strategy)
@@ -1435,7 +1436,7 @@ def test_pseudobinary_of_an_oxide_join(load_database):
 def test_pseudoternary_of_a_salt(load_database):
     """
     In a section of three chlorides at a prescribed MU(CL2), the dependent component is KCl, which has no condition, not
-    the first by name.
+    the first component by name.
     """
     dbf = load_database()
     KCL, LICL, NDCL3, CL2 = (v.Component(name, constituents) for name, constituents in (
@@ -1452,7 +1453,8 @@ def test_pseudoternary_of_a_salt(load_database):
 @select_database("alzn_mey.tdb")
 def test_zpf_line_ends_on_the_axis_limit(load_database):
     """
-    A step that would cross an axis limit goes to the limit, and the zpf line ends there. It failed above the limit.
+    A step that would cross an axis limit goes to the limit, and the zpf line ends at the limit. The zpf line failed
+    above the limit.
     """
     dbf = load_database()
     conds = {v.P: 101325, v.N: 1, v.T: (500, 600, 10), v.X("ZN"): (0, 1, 0.01)}
@@ -1467,8 +1469,8 @@ def test_zpf_line_ends_on_the_axis_limit(load_database):
 def test_composition_set_of_a_zpf_line_is_the_near_one_at_its_node(load_database):
     """
     The step map of Cr-Ni at 300 K steps from fcc at x(NI) = 0.90 into the fcc miscibility gap (0.9054 to 0.9958), past
-    its spinodal. The node that is solved from there had the fcc of the line at the far end of the gap and the added fcc
-    at the near end, so the line of one fcc went on to 0.9958 and the map had no two-phase field.
+    its spinodal. The node that is solved from that point had the fcc of the line at the far end of the gap and the
+    added fcc at the near end, so the line of one fcc continued to 0.9958 and the map had no two-phase field.
     """
     dbf = load_database()
     conds = {v.P: 1e5, v.N: 1, v.T: 300, v.X("NI"): (0, 1, 0.05)}
@@ -1498,7 +1500,7 @@ def test_exit_goes_where_the_other_composition_set_of_its_node_is_not_stable(loa
     """
     Three liquids of Ag-Y are in equilibrium at 4904.8 K (x(Y) = 0.325, 0.756, 0.971). The two fields with the liquid in
     the middle are below that temperature. The starting grid has no point near the minimum of the third liquid, so the
-    search did not find it above the node, and one of the two fields was followed upwards for two points.
+    search did not find the third liquid above the node, and one of the two fields was followed upwards for two points.
     """
     dbf = load_database()
     conds = {v.P: 1e5, v.N: 1, v.T: (4850, 4950, 5), v.X("Y"): (0, 1, 0.01)}
@@ -1514,9 +1516,9 @@ def test_exit_goes_where_the_other_composition_set_of_its_node_is_not_stable(loa
 @select_database("AlTe-19Shi.tdb")
 def test_composition_of_a_point_does_not_make_a_component_absent(load_database):
     """
-    Te with Al2Te5 melts at 699.65 K. On the zpf line with Al2Te5 at zero amount, the composition is x(TE) = 1: a point
-    of the line, not a condition that leaves no Al. The global minimum check took Al for absent and did not find the
-    liquid until 12 K above the eutectic, which is too far from the line for a node.
+    Te with Al2Te5 melts at 699.65 K. On the zpf line with Al2Te5 at zero amount, the composition is x(TE) = 1. That
+    composition is a point of the line, not a condition that leaves no Al. The global minimum check treated Al as absent
+    and did not find the liquid until 12 K above the eutectic, which is too far from the line for a node.
     """
     dbf = load_database()
     conds = {v.P: 1e5, v.N: 1, v.T: (670, 730, 2), v.X("TE"): (0.6, 1, 0.01)}
@@ -1529,9 +1531,10 @@ def test_composition_of_a_point_does_not_make_a_component_absent(load_database):
 @select_database("AlNa-06Zha.tdb")
 def test_composition_sets_of_one_phase_are_compared_at_a_composition_between_them(load_database):
     """
-    Liquid Na with fcc Al meets the Al-rich liquid at 932.27 K. The check whether the Al-rich liquid is a new composition
-    set, or the liquid of the line again, solved the two at the composition of the liquid of the line, x(NA) = 1, where
-    Al is absent. Both ended as liquid Na, so the Al-rich liquid was not counted and the line went on.
+    Liquid Na with fcc Al meets the Al-rich liquid at 932.27 K. The check whether the Al-rich liquid is a new
+    composition set, or the liquid of the line again, solved the two liquids at the composition of the liquid of the
+    line, x(NA) = 1, where Al is absent. Both liquids ended as liquid Na, so the Al-rich liquid was not counted and the
+    line continued.
     """
     dbf = load_database()
     conds = {v.P: 1e5, v.N: 1, v.T: (900, 960, 5), v.X("NA"): (0, 1, 0.01)}
@@ -1548,7 +1551,8 @@ def test_node_is_not_made_from_a_point_that_left_the_zpf_line(load_database):
     """
     The liquid with Ti-rich TiO ends at 1975.32 K, where the other TiO of the miscibility gap forms. The step past that
     temperature has no equilibrium near the line and ends on the liquid with the other TiO, where Ti2O3 is stable. That
-    point gave the node of those three at 1983.86 K as the end of the line, 0.1 in x(TI) from its last point.
+    point gave the node of the liquid, TiO and Ti2O3 at 1983.86 K as the end of the line, 0.1 in x(TI) from the last
+    point of the line.
     """
     dbf = load_database()
     conds = {v.P: 1e5, v.N: 1, v.T: (1970, 2000, 5), v.X("O"): (0.4, 0.6, 0.01)}
@@ -1565,7 +1569,7 @@ def test_node_where_a_composition_set_jumped_is_near_the_zpf_line(load_database)
     """
     The liquid with B2 of In-Pd ends where B2 melts at x(PD) = 1, at 5173.2 K. The step past that point has no
     equilibrium near the line. The node of B2 with the two liquids of the miscibility gap is at 4503.7 K, 670 K away,
-    and it was taken for the end of the line because it is near the point that the step ended on.
+    and the map took that node as the end of the line, because the node is near the point where the step ended.
     """
     dbf = load_database()
     conds = {v.P: 1e5, v.N: 1, v.T: (4450, 5250, 5), v.X("PD"): (0, 1, 0.01)}
@@ -1598,7 +1602,8 @@ def test_transition_at_one_temperature_has_one_node_with_the_liquid(load_databas
 @select_database("alzn_mey.tdb")
 def test_miscibility_gap_zpf_line_ends_at_critical_point(load_database):
     """
-    The fcc miscibility gap of Al-Zn is mapped up to its critical point (625.7 K), not back down the other side
+    The fcc miscibility gap of Al-Zn is mapped to its critical point (625.7 K), and the zpf line does not continue down
+    the other side of the gap
     """
     dbf = load_database()
     strategy = TielineStrategy(dbf, ["AL", "ZN", "VA"], ["FCC_A1"], {v.N: 1, v.P: 101325, v.T: (500, 700, 10), v.X("ZN"): (0, 1, 0.02)})
@@ -1606,7 +1611,8 @@ def test_miscibility_gap_zpf_line_ends_at_critical_point(load_database):
     strategy.do_map()
     Ts = [zpf_line.get_var_list(v.T) for zpf_line in strategy.zpf_lines]
     assert max(np.max(T) for T in Ts) > 625
-    # The two composition sets swap sides past the critical point, so T has a maximum inside the line if it continues
+    # The two composition sets change sides past the critical point, so T has a maximum inside the line if the line
+    # continues
     assert all(np.argmax(T) in (0, len(T) - 1) for T in Ts)
 
 

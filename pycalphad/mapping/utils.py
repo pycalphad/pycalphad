@@ -42,7 +42,7 @@ def degrees_of_freedom(point: Union[Point, Node], components: list[str], num_fix
 def step_limits(axis_var: v.StateVariable, axis_lims: tuple[float]):
     """
     Lowest and highest value that a step along the axis goes to. Compositions stay MIN_COMPOSITION inside their axis
-    limits, off the pure components.
+    limits, so that no step goes to a pure component.
     """
     offset = 0 if is_state_variable(axis_var) else MIN_COMPOSITION
     return min(axis_lims) + offset, max(axis_lims) - offset
@@ -103,8 +103,9 @@ def _update_global_conditions(point: Point):
     """
     Recomputes the global conditions of point from its composition sets
 
-    A fraction of the system within COMPOSITION_RESOLUTION of zero or one is zero or one. The lower limit of the site
-    fractions leaves that much of a component with no amount, and the component stays absent (Conditions).
+    A fraction of the system within COMPOSITION_RESOLUTION of zero or one is zero or one, as in Conditions. The lower
+    limit of the site fractions gives a component with no amount a mole fraction smaller than COMPOSITION_RESOLUTION, so
+    the component stays absent.
     """
     for key in point.global_conditions:
         if not isinstance(key, v.ChemicalPotential):
