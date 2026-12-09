@@ -86,10 +86,6 @@ class MapStrategy:
         self.phases = filter_phases(self.dbf, unpack_species(self.dbf, self.components), phases)
         self.conditions = copy.deepcopy(conditions)
 
-        # Add v.N to conditions. Mapping assumes that v.N is in conditions
-        if v.N not in self.conditions:
-            self.conditions[v.N] = 1
-
         self.axis_vars = [key for key, val in self.conditions.items() if len(np.atleast_1d(val)) > 1]
 
         composition_sum = sum([conditions[var] for var in conditions if (isinstance(var, v.MoleFraction) and var not in self.axis_vars)])

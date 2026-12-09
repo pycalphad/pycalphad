@@ -37,7 +37,7 @@ NOTES:
 def test_binary_strategy(load_database):
     dbf = load_database()
 
-    ax, strategy = binplot(dbf, ["CR", "NI", "VA"], ['BCC_A2', 'FCC_A1', 'LIQUID'], conditions={v.T: (1500, 2200, 50), v.X("CR"): (0, 1, 0.05), v.P: 101325}, return_strategy=True)
+    ax, strategy = binplot(dbf, ["CR", "NI", "VA"], ['BCC_A2', 'FCC_A1', 'LIQUID'], conditions={v.T: (1500, 2200, 50), v.X("CR"): (0, 1, 0.05), v.P: 101325, v.N: 1}, return_strategy=True)
     #plt.show()
 
     # Two-phase regions intended to show up in the Cr-Ni system
@@ -59,12 +59,12 @@ def test_binary_strategy(load_database):
 
     num_nodes = len(strategy.node_queue.nodes)
     # Attempting to add node in single phase region will not add a new node
-    strategy.add_nodes_from_conditions({v.T: 1600, v.P: 101325, v.X('CR'): 0.3})
+    strategy.add_nodes_from_conditions({v.T: 1600, v.P: 101325, v.N: 1, v.X('CR'): 0.3})
     new_num_nodes = len(strategy.node_queue.nodes)
     assert new_num_nodes == num_nodes
 
     # Attempt to add node in two phase region. 2 will be created for positive and negative direction
-    strategy.add_nodes_from_conditions({v.T: 1600, v.P: 101325, v.X('CR'): 0.6})
+    strategy.add_nodes_from_conditions({v.T: 1600, v.P: 101325, v.N: 1, v.X('CR'): 0.6})
     new_num_nodes = len(strategy.node_queue.nodes)
     assert new_num_nodes == num_nodes + 2
 
@@ -72,7 +72,7 @@ def test_binary_strategy(load_database):
 def test_ternary_strategy(load_database):
     dbf = load_database()
 
-    ax, strategy = ternplot(dbf, ["CR", "TI", "V", "VA"], ['BCC_A2', 'HCP_A3', 'LAVES_C15'], conds={v.X("V"): (0, 0.2, 0.05), v.X("TI"): (0, 1, 0.05), v.T: 923, v.P: 101325}, return_strategy=True, label_nodes=True)
+    ax, strategy = ternplot(dbf, ["CR", "TI", "V", "VA"], ['BCC_A2', 'HCP_A3', 'LAVES_C15'], conds={v.X("V"): (0, 0.2, 0.05), v.X("TI"): (0, 1, 0.05), v.T: 923, v.P: 101325, v.N: 1}, return_strategy=True, label_nodes=True)
     #plt.show()
     desired_zpf_sets = [{"BCC_A2", "LAVES_C15"}, {"BCC_A2", "HCP_A3"}, {"HCP_A3", "LAVES_C15"}]
     desired_node_sets = [{"BCC_A2", "HCP_A3", "LAVES_C15"}]
@@ -92,18 +92,18 @@ def test_ternary_strategy(load_database):
 
     # Attempt to add node in single-phase region - no nodes added
     num_nodes = len(strategy.node_queue.nodes)
-    strategy.add_nodes_from_conditions({v.T: 923, v.P: 101325, v.X('CR'): 0.2, v.X('TI'): 0.2})
+    strategy.add_nodes_from_conditions({v.T: 923, v.P: 101325, v.N: 1, v.X('CR'): 0.2, v.X('TI'): 0.2})
     new_num_nodes = len(strategy.node_queue.nodes)
     assert new_num_nodes == num_nodes
 
     # Attempt to add node in two-phase region - two nodes added for pos/neg direction
-    strategy.add_nodes_from_conditions({v.T: 923, v.P: 101325, v.X('CR'): 0.4, v.X('TI'): 0.4})
+    strategy.add_nodes_from_conditions({v.T: 923, v.P: 101325, v.N: 1, v.X('CR'): 0.4, v.X('TI'): 0.4})
     new_num_nodes = len(strategy.node_queue.nodes)
     assert new_num_nodes == num_nodes + 2
 
     # Attempt to add node in three-phase region (force adding) - one node is added where directions are determined from the node
     num_nodes = len(strategy.node_queue.nodes)
-    strategy.add_nodes_from_conditions({v.T: 923, v.P: 101325, v.X('CR'): 0.129, v.X('TI'): 0.861}, force_add=True)
+    strategy.add_nodes_from_conditions({v.T: 923, v.P: 101325, v.N: 1, v.X('CR'): 0.129, v.X('TI'): 0.861}, force_add=True)
     new_num_nodes = len(strategy.node_queue.nodes)
     assert new_num_nodes == num_nodes + 1
 
@@ -118,6 +118,7 @@ def test_plot_ternary_without_tielines(load_database):
         v.X("TI"): (0, 1, 0.2),
         v.T: 2000,
         v.P: 101325,
+        v.N: 1,
     }
     strategy = TielineStrategy(dbf, comps, phases, conds)
 
@@ -132,7 +133,7 @@ def test_step_strategy_through_single_phase(load_database):
     dbf = load_database()
 
     # Step strategy through single phase regions
-    strategy = StepStrategy(dbf, ["CR", "NI", "VA"], ["BCC_A2", "FCC_A1", "LIQUID"], conditions={v.T: (1300, 2000, 10), v.X("CR"): 0.8, v.P: 101325})
+    strategy = StepStrategy(dbf, ["CR", "NI", "VA"], ["BCC_A2", "FCC_A1", "LIQUID"], conditions={v.T: (1300, 2000, 10), v.X("CR"): 0.8, v.P: 101325, v.N: 1})
     strategy.do_map()
 
     # Just check that plot_step runs without failing
@@ -182,7 +183,7 @@ def test_step_strategy_through_node(load_database):
     dbf = load_database()
 
     # Step strategy through single phase regions
-    strategy = StepStrategy(dbf, ["PB", "SN", "VA"], None, conditions={v.T: (425, 550, 5), v.X("SN"): 0.5, v.P: 101325})
+    strategy = StepStrategy(dbf, ["PB", "SN", "VA"], None, conditions={v.T: (425, 550, 5), v.X("SN"): 0.5, v.P: 101325, v.N: 1})
     strategy.do_map()
 
     # Just check that plot_step runs without failing
@@ -215,7 +216,7 @@ def test_unary_strategy(load_database):
     in pycalphad.mapping.zpf_equilibrium
     """
     dbf = load_database()
-    strategy = StepStrategy(dbf, ["CR", "VA"], ["BCC_A2", "LIQUID"], conditions={v.T: (2150, 2250, 10), v.P: 101325})
+    strategy = StepStrategy(dbf, ["CR", "VA"], ["BCC_A2", "LIQUID"], conditions={v.T: (2150, 2250, 10), v.P: 101325, v.N: 1})
     strategy.do_map()
     plot_step(strategy, v.T, 'CPM')
 
@@ -224,7 +225,7 @@ def test_isopleth_strategy(load_database):
     dbf = load_database()
     X_V = 0.2
 
-    strategy = IsoplethStrategy(dbf, ["CR", "TI", "V", "VA"], ["BCC_A2", "LIQUID"], conditions={v.T: (1500, 2100, 40), v.X("TI"): (0, 0.2, 0.05), v.X("V"): X_V, v.P: 101325})
+    strategy = IsoplethStrategy(dbf, ["CR", "TI", "V", "VA"], ["BCC_A2", "LIQUID"], conditions={v.T: (1500, 2100, 40), v.X("TI"): (0, 0.2, 0.05), v.X("V"): X_V, v.P: 101325, v.N: 1})
     strategy.do_map()
 
     # Check that plot_isopleth runs without fail
@@ -536,7 +537,7 @@ def test_primitive_representation(load_database):
     Tests that str and repr of Point and Node show the necessary information to describe each object
     """
     dbf = load_database()
-    strategy = StepStrategy(dbf, ["CR", "VA"], ["BCC_A2", "LIQUID"], conditions={v.T: (2150, 2250, 10), v.P: 101325})
+    strategy = StepStrategy(dbf, ["CR", "VA"], ["BCC_A2", "LIQUID"], conditions={v.T: (2150, 2250, 10), v.P: 101325, v.N: 1})
     strategy.do_map()
 
     node_str_keywords = ['Fixed CS', 'Free CS', 'Conditions', 'Chem_pot', 'Axis']
@@ -608,12 +609,12 @@ def test_issue_638_degenerate_cs_ternary(load_database):
     dbf = load_database()
     comps = ['AL', 'CU', 'Y', 'VA']
     phases = list(dbf.phases.keys())
-    conds = {v.T: temperature, v.P:101325, v.X('AL'): (0,1,0.02), v.X('Y'): (0,1,0.02)}
+    conds = {v.T: temperature, v.P: 101325, v.N: 1, v.X('AL'): (0,1,0.02), v.X('Y'): (0,1,0.02)}
     strat = TielineStrategy(dbf, comps, phases, conds)
 
     # this starting point should be in ['LIQUID', 'ALCU5Y']
     # first two nodes should be ['LIQUID', 'ALCU5Y', 'AL7CU2Y3'] and ['LIQUID', 'ALCU5Y', 'ALCUY']
-    strat.add_nodes_from_conditions({v.T: temperature, v.P: 101325, v.X('AL'): 0.4, v.X('Y'): 0.1})
+    strat.add_nodes_from_conditions({v.T: temperature, v.P: 101325, v.N: 1, v.X('AL'): 0.4, v.X('Y'): 0.1})
 
     initial_nodes = len(strat.node_queue.nodes)
     # stop until there's 4 nodes or if mapping finished
@@ -636,10 +637,10 @@ def test_issue_638_degenerate_cs_binary(load_database):
     dbf = load_database()
     comps = ['AU', 'SN', 'VA']
     phases = list(dbf.phases.keys())
-    conds = {v.T: (400, 1300, 20), v.P:101325, v.X('SN'): (0,1,0.02)}
+    conds = {v.T: (400, 1300, 20), v.P: 101325, v.N: 1, v.X('SN'): (0,1,0.02)}
     strat = TielineStrategy(dbf, comps, phases, conds)
 
-    strat.add_nodes_from_conditions({v.T: 650, v.P: 101325, v.X('SN'): 0.2})
+    strat.add_nodes_from_conditions({v.T: 650, v.P: 101325, v.N: 1, v.X('SN'): 0.2})
     initial_nodes = len(strat.node_queue.nodes)
     # stop until there's 4 nodes or if mapping finished
     while strat.node_queue._current_node_index < (initial_nodes+1):
@@ -667,7 +668,7 @@ def test_mapping_runs_just_in_time_on_data_retrieval():
     conds = {v.P: 101325, v.N: 1, v.T: (895, 905, 10), v.X("B"): (0, 1, 0.05)}
     strategy = TielineStrategy(dbf, ["A", "B"], ["LIQUID"], conds)
     # LIQUID+LIQUID#2. Having a starting point skips the automatic starting point search
-    assert strategy.add_nodes_from_conditions({v.T: 900, v.P: 101325, v.X("B"): 0.3}, Direction.POSITIVE)
+    assert strategy.add_nodes_from_conditions({v.T: 900, v.P: 101325, v.N: 1, v.X("B"): 0.3}, Direction.POSITIVE)
 
     # No do_map() before the first retrieval
     tieline_data = strategy.get_tieline_data(v.X("B"), v.T)
@@ -677,7 +678,7 @@ def test_mapping_runs_just_in_time_on_data_retrieval():
     strategy.get_tieline_data(v.X("B"), v.T)
     assert len(strategy.zpf_lines) == 1
 
-    added = strategy.add_nodes_from_conditions({v.T: 900, v.P: 101325, v.X("B"): 0.3}, Direction.NEGATIVE)
+    added = strategy.add_nodes_from_conditions({v.T: 900, v.P: 101325, v.N: 1, v.X("B"): 0.3}, Direction.NEGATIVE)
     assert added
     assert not strategy._mapping_complete
     tieline_data = strategy.get_tieline_data(v.X("B"), v.T)
@@ -702,7 +703,7 @@ def test_mapping_stopped_by_max_iter_finishes_on_data_retrieval():
     conds = {v.P: 101325, v.N: 1, v.T: (895, 905, 10), v.X("B"): (0, 1, 0.05)}
     strategy = TielineStrategy(dbf, ["A", "B"], ["LIQUID"], conds)
     # LIQUID+LIQUID#2
-    assert strategy.add_nodes_from_conditions({v.T: 900, v.P: 101325, v.X("B"): 0.3}, Direction.POSITIVE)
+    assert strategy.add_nodes_from_conditions({v.T: 900, v.P: 101325, v.N: 1, v.X("B"): 0.3}, Direction.POSITIVE)
 
     # The first iteration only finds the exit of the starting point
     strategy.do_map(max_iter=1)
@@ -730,12 +731,12 @@ def test_data_retrieval_leaves_shared_axis_variable_unchanged():
     PARAMETER G(AB,A:B;0) 1 -10000+5*T; 6000 N !
     """)
     comps, phases = ["A", "B"], ["ALPHA", "AB"]
-    tieline = TielineStrategy(dbf, comps, phases, {v.P: 101325, v.T: (445, 455, 10), v.X("B"): (0, 1, 0.05)})
+    tieline = TielineStrategy(dbf, comps, phases, {v.P: 101325, v.N: 1, v.T: (445, 455, 10), v.X("B"): (0, 1, 0.05)})
     # A strategy only picks up a stray X(*,B) if it was created before the axis variable was changed
-    steps = [StepStrategy(dbf, comps, phases, {v.P: 101325, v.T: 450, v.X("B"): (0, 0.1, 0.05)}) for _ in range(2)]
+    steps = [StepStrategy(dbf, comps, phases, {v.P: 101325, v.N: 1, v.T: 450, v.X("B"): (0, 0.1, 0.05)}) for _ in range(2)]
     assert tieline.axis_vars[1] is steps[0].axis_vars[0] is steps[1].axis_vars[0]
     # Start from a single ALPHA + AB tie-line instead of searching the axis limits for starting points
-    tieline.add_nodes_from_conditions({v.P: 101325, v.T: 450, v.X("B"): 0.3})
+    tieline.add_nodes_from_conditions({v.P: 101325, v.N: 1, v.T: 450, v.X("B"): 0.3})
 
     tieline.get_tieline_data(v.X("B"), v.T)
     tieline.get_tieline_data(v.T, v.X("B"))
@@ -854,9 +855,9 @@ def test_circular_loop_check_normalizes_axes():
     CONSTITUENT BCC :A,B: !
     PARAMETER L(BCC,A,B;0) 1 8000; 6000 N !
     """)
-    strategy = TielineStrategy(dbf, ["A", "B"], ["BCC", "LIQUID"], {v.P: 101325, v.T: (850, 1250, 20), v.X("B"): (0, 1, 0.05)})
+    strategy = TielineStrategy(dbf, ["A", "B"], ["BCC", "LIQUID"], {v.P: 101325, v.N: 1, v.T: (850, 1250, 20), v.X("B"): (0, 1, 0.05)})
     # Start just below the A melting point, so the liquidus comes back to the starting temperature on the B-rich side
-    strategy.add_nodes_from_conditions({v.P: 101325, v.T: 990, v.X("B"): 0.02})
+    strategy.add_nodes_from_conditions({v.P: 101325, v.N: 1, v.T: 990, v.X("B"): 0.02})
     strategy.do_map()
 
     T = np.concatenate([zpf_line.get_var_list(v.T) for zpf_line in strategy.zpf_lines])
@@ -1166,9 +1167,9 @@ def test_issue_662_phase_boundary_loop(load_database):
     dbf = load_database()
     comps = ['AL', 'CU', 'Y', 'VA']
     phases = list(dbf.phases.keys())
-    conds = {v.T: T, v.P:101325, v.X('AL'): (0,1,0.015), v.X('Y'): (0,1,0.015)}
+    conds = {v.T: T, v.P: 101325, v.N: 1, v.X('AL'): (0,1,0.015), v.X('Y'): (0,1,0.015)}
     strat = TielineStrategy(dbf, comps, phases, conds)
-    strat.add_nodes_from_conditions({v.T: T, v.P: 101325, v.X('AL'): 0.33, v.X('Y'): 0.33})
+    strat.add_nodes_from_conditions({v.T: T, v.P: 101325, v.N: 1, v.X('AL'): 0.33, v.X('Y'): 0.33})
 
     # this is pretty much the loop in strat.do_map()
     # the conditions we set here should be 90 iterations
@@ -1260,7 +1261,7 @@ def test_starting_points_across_stoichiometric_tielines():
 @select_database("alzn_mey.tdb")
 def test_step_strategy_get_data_respects_display_units_for_state_and_model_properties(load_database):
     dbf = load_database()
-    strategy = StepStrategy(dbf, ["AL", "VA"], ["FCC_A1", "LIQUID"], conditions={v.T: (920, 940, 5), v.P: 101325})
+    strategy = StepStrategy(dbf, ["AL", "VA"], ["FCC_A1", "LIQUID"], conditions={v.T: (920, 940, 5), v.P: 101325, v.N: 1})
     strategy.do_map()
 
     gm_mass = as_property("GM")["J/g"]
@@ -1283,7 +1284,7 @@ def test_step_strategy_get_data_respects_display_units_for_state_and_model_prope
 @select_database("pbsn.tdb")
 def test_step_strategy_get_data_computes_mass_fraction(load_database):
     dbf = load_database()
-    strategy = StepStrategy(dbf, ["PB", "SN", "VA"], ["FCC_A1", "LIQUID"], conditions={v.T: (500, 520, 10), v.X("SN"): 0.5, v.P: 101325})
+    strategy = StepStrategy(dbf, ["PB", "SN", "VA"], ["FCC_A1", "LIQUID"], conditions={v.T: (500, 520, 10), v.X("SN"): 0.5, v.P: 101325, v.N: 1})
     strategy.do_map()
 
     data = strategy.get_data(v.X("SN"), v.W("SN"), global_x=True, global_y=True, set_nan_to_zero=False)
@@ -1303,7 +1304,7 @@ def test_strategy_plotting_respects_units(load_database):
     """Test that giving state variables with units to ZPFLine.get_var_list converts units appropriately"""
 
     dbf = load_database()
-    strategy = StepStrategy(dbf, ["AL", "VA"], ["FCC_A1", "LIQUID"], conditions={v.T: (920, 940, 1), v.P: 101325})
+    strategy = StepStrategy(dbf, ["AL", "VA"], ["FCC_A1", "LIQUID"], conditions={v.T: (920, 940, 1), v.P: 101325, v.N: 1})
     strategy.do_map()
 
     # we should have found a line ending at a node, extract that here
@@ -1623,3 +1624,16 @@ def test_component_at_zero_stays_absent(load_database):
     invariants = _invariant_temperatures(strategy)
     assert len(invariants) == 1
     np.testing.assert_allclose(invariants[0][0], 785.5418, atol=1e-4)
+
+
+@select_database("alzn_mey.tdb")
+def test_size_of_the_system_by_mass_or_by_moles_of_a_component(load_database):
+    dbf = load_database()
+    phases = ["LIQUID", "FCC_A1", "HCP_A3"]
+    tieline = TielineStrategy(dbf, ["AL", "ZN", "VA"], phases, {v.P: 101325, v.B: 30, v.T: (500, 700, 20), v.X("ZN"): (0, 1, 0.02)})
+    tieline.do_map()
+    np.testing.assert_allclose(sorted(T for T, _ in _invariant_temperatures(tieline)), [550.388, 654.009], atol=1e-3)
+    step = StepStrategy(dbf, ["AL", "ZN", "VA"], phases, {v.P: 101325, v.Moles("AL"): 1, v.T: (500, 700, 10), v.X("ZN"): 0.6})
+    step.do_map()
+    nodes = [node for node in step.node_queue.nodes if node.parent is not None]
+    np.testing.assert_allclose(sorted(float(np.squeeze(node.get_property(v.T))) for node in nodes), [550.388, 557.047, 677.133], atol=1e-3)
