@@ -69,12 +69,6 @@ cpdef bint minimize(SystemSpecification spec, SystemState state, int max_iterati
     cdef double[::1] eq_soln
     cdef bint converged = False
     cdef size_t iteration
-    cdef int idx
-    while state.free_stable_compset_indices.shape[0] > spec.max_num_free_stable_phases:
-        # If there are more free stable composition sets than the Gibbs phase rule allows, the composition set with
-        # the least amount starts as metastable
-        idx = state.free_stable_compset_indices[np.argmin(np.asarray(state.phase_amt)[state.free_stable_compset_indices])]
-        state.set_free_stable_compsets(spec, [i for i in state.free_stable_compset_indices if i != idx])
     for iteration in range(max_iterations if state.stable_compset_indices.shape[0] > 0 else 0):
         if spec.debugging_output:
             print(f"---------------")

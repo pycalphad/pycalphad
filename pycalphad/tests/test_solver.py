@@ -99,3 +99,21 @@ def test_solver_starts_from_site_fractions_of_zero(load_database):
         result = Solver().solve([compset], {v.N: 1, v.P: 101325, v.T: 600, v.X("ZN"): 0})
         assert result.converged
         np.testing.assert_allclose(result.chemical_potentials[0], -20002.97565398, rtol=1e-10)
+
+
+@select_database("alzn_mey.tdb")
+def test_solver_starts_from_more_phases_than_the_phase_rule_allows(load_database):
+    "Three composition sets with an amount in a binary at fixed T, P and X go to the equilibrium of one phase."
+    dbf = load_database()
+    phases = ["LIQUID", "FCC_A1", "HCP_A3"]
+    models = instantiate_models(dbf, ["AL", "ZN", "VA"], phases)
+    prf = PhaseRecordFactory(dbf, ["AL", "ZN", "VA"], {v.P, v.T}, models)
+    compsets = []
+    for phase_name, site_fractions in zip(phases, ([0.5, 0.5], [0.9, 0.1], [0.02, 0.98])):
+        compset = CompositionSet(prf[phase_name])
+        compset.update(np.array(site_fractions), 1 / 3, np.array([101325.0, 700.0]))
+        compsets.append(compset)
+    result = Solver().solve(compsets, {v.N: 1, v.P: 101325, v.T: 700, v.X("ZN"): 0.5})
+    assert result.converged
+    assert [(compset.phase_record.phase_name, compset.NP) for compset in compsets] == [("FCC_A1", 1)]
+    np.testing.assert_allclose(compsets[0].energy, -30793.8529206, atol=1e-6)
