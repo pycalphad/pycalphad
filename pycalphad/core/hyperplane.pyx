@@ -1,6 +1,4 @@
 # distutils: language = c++
-cimport numpy as np
-import numpy as np
 cimport cython
 from libc.stdlib cimport malloc, free
 from libc.math cimport fabs
@@ -67,6 +65,71 @@ cdef bint same_free_composition(const double[:,::1] compositions, int point, int
 
 
 @cython.boundscheck(False)
+cdef int free_components(size_t[::1] fixed_chempot_indices, int num_components, int* out) noexcept nogil:
+    "The components whose chemical potentials are not prescribed, in `out`"
+    cdef int i, j
+    cdef int num_free = 0
+    cdef bint fixed
+    for i in range(num_components):
+        fixed = False
+        for j in range(fixed_chempot_indices.shape[0]):
+            fixed = fixed or i == fixed_chempot_indices[j]
+        if not fixed:
+            out[num_free] = i
+            num_free += 1
+    return num_free
+
+
+@cython.boundscheck(False)
+cdef void simplex_potentials(const double[:,::1] compositions, double[::1] energies, double[::1] chemical_potentials,
+                             size_t[::1] fixed_chempot_indices, int* simplex, int* free_chempot_indices,
+                             int simplex_size, double* out_potentials, double* f_matrix, int* int_tmp) noexcept nogil:
+    """
+    The free chemical potentials of the hyperplane through the points of the simplex, at the prescribed chemical
+    potentials. f_matrix and int_tmp are work arrays for simplex_size**2 and simplex_size values.
+    """
+    cdef Py_ssize_t i, ici, idx, chempot_idx
+    for i in range(simplex_size):
+        idx = simplex[i]
+        for ici in range(simplex_size):
+            chempot_idx = free_chempot_indices[ici]
+            f_matrix[i + simplex_size*ici] = compositions[idx, chempot_idx]
+        out_potentials[i] = energies[idx]
+        for ici in range(fixed_chempot_indices.shape[0]):
+            chempot_idx = fixed_chempot_indices[ici]
+            out_potentials[i] -= chemical_potentials[chempot_idx] * compositions[idx, chempot_idx]
+    solve(f_matrix, simplex_size, out_potentials, int_tmp)
+
+
+@cython.boundscheck(False)
+cdef void repeat_simplex(int* trial_simplices, int* simplex, int simplex_size) noexcept nogil:
+    cdef int i, j
+    for i in range(simplex_size):
+        for j in range(simplex_size):
+            trial_simplices[i*simplex_size + j] = simplex[j]
+
+
+@cython.boundscheck(False)
+cdef void write_trial_simplices(int* trial_simplices, int* simplex, int simplex_size, int point,
+                                const double[:,::1] compositions, int* free_chempot_indices) noexcept nogil:
+    """
+    The trial simplices are the simplex with each vertex replaced by the trial point. Exactly one of them contains a
+    given test point, except in edge cases. A point at the composition of a point of the simplex replaces only that
+    point, because a simplex with both points has no extent and no hyperplane goes through it. The amounts cannot
+    identify that case where a chemical potential is prescribed, because the two points can differ in the component of
+    that chemical potential and so in their amounts under the conditions.
+    """
+    cdef int i
+    cdef int same = -1
+    for i in range(simplex_size):
+        if same_free_composition(compositions, point, simplex[i], free_chempot_indices, simplex_size):
+            same = i
+    repeat_simplex(trial_simplices, simplex, simplex_size)
+    for i in range(simplex_size):
+        trial_simplices[i*simplex_size + (i if same < 0 else same)] = point
+
+
+@cython.boundscheck(False)
 cpdef double hyperplane(const double[:,::1] compositions,
                         double[::1] energies,
                         double[::1] chemical_potentials,
@@ -110,97 +173,60 @@ cpdef double hyperplane(const double[:,::1] compositions,
     out_energy : double
         Energy of the output configuration.
 
-    Examples
-    --------
-    None yet.
-
     Notes
     -----
     M: number of energy points that have been sampled
     N: number of components
     P: N+1, max phases by gibbs phase rule that we can find in a point calculations
     """
-    # Scalars
     cdef Py_ssize_t num_points = compositions.shape[0]
     cdef Py_ssize_t num_components = compositions.shape[1]
     cdef Py_ssize_t num_fixed_chempots = fixed_chempot_indices.shape[0]
     cdef Py_ssize_t simplex_size = num_components - num_fixed_chempots
-    cdef Py_ssize_t fixed_index = 0
-    cdef Py_ssize_t saved_trial = 0
-    cdef Py_ssize_t min_df, same
     cdef int max_iterations = 1000
-    cdef int iterations = 0
-    cdef Py_ssize_t i, j, idx, ici, comp_idx, simplex_idx, trial_idx, chempot_idx
-    cdef bint skip_index = False
-    cdef double lowest_df = 0
+    cdef Py_ssize_t iteration, i, ici, chempot_idx, saved_trial, min_df, idx, comp_idx
+    cdef double lowest_df, driving_force
     cdef double out_energy = 0
-    cdef double driving_force
     if fixed_lincomb_molefrac_rhs.shape[0] != simplex_size:
         raise ValueError('Constraint matrix is not square')
-    # 1-D
-    cdef int* best_guess_simplex = <int*>malloc(simplex_size * sizeof(int))
-    for i in range(num_components):
-        skip_index = False
-        for j in range(num_fixed_chempots):
-            if i == fixed_chempot_indices[j]:
-                skip_index = True
-        if skip_index:
-            pass
-        else:
-            best_guess_simplex[fixed_index] = i
-            fixed_index += 1
-    cdef int* free_chempot_indices = <int*>malloc(simplex_size * sizeof(int))
-    cdef int* candidate_simplex = <int*>malloc(simplex_size * sizeof(int))
+    # The trial simplices are simplex_size simplices of simplex_size points each
+    cdef int* best_guess_simplex = <int*>malloc((4 + simplex_size) * simplex_size * sizeof(int))
+    cdef int* free_chempot_indices = best_guess_simplex + simplex_size
+    cdef int* candidate_simplex = free_chempot_indices + simplex_size
+    cdef int* int_tmp = candidate_simplex + simplex_size
+    cdef int* trial_simplices = int_tmp + simplex_size
+    cdef double* free_candidate_potentials = <double*>malloc((2 + 2 * simplex_size) * simplex_size * sizeof(double))
+    cdef double* smallest_fractions = free_candidate_potentials + simplex_size
+    cdef double* fractions = smallest_fractions + simplex_size
+    cdef double* f_candidate_tieline = fractions + simplex_size * simplex_size
+    cdef double* candidate_potentials = <double*>malloc(num_components * sizeof(double))
+    free_components(fixed_chempot_indices, num_components, best_guess_simplex)
     for i in range(simplex_size):
         free_chempot_indices[i] = best_guess_simplex[i]
         candidate_simplex[i] = best_guess_simplex[i]
-    cdef int* int_tmp = <int*>malloc(simplex_size * sizeof(int))
-    cdef double* free_candidate_potentials = <double*>malloc(simplex_size * sizeof(double))
-    cdef double* candidate_potentials = <double*>malloc(num_components * sizeof(double))
     for ici in range(num_fixed_chempots):
         chempot_idx = fixed_chempot_indices[ici]
         candidate_potentials[chempot_idx] = chemical_potentials[chempot_idx]
-    cdef double* smallest_fractions = <double*>malloc(simplex_size * sizeof(double))
-    # 2-D
-    cdef int* trial_simplices = <int*>malloc(simplex_size * simplex_size * sizeof(int))
-    cdef double* fractions = <double*>malloc(simplex_size * simplex_size * sizeof(double))
-    for i in range(simplex_size):
-        for j in range(simplex_size):
-            trial_simplices[i*simplex_size + j] = best_guess_simplex[j]
-    cdef double* f_candidate_tieline = <double*>malloc(simplex_size * simplex_size * sizeof(double))
-
-
-    while iterations < max_iterations:
-        iterations += 1
-
-        for trial_idx in range(simplex_size):
-            for simplex_idx in range(simplex_size):
-                fractions[trial_idx*simplex_size + simplex_idx] = 0
-            simplex_fractions(compositions, &trial_simplices[trial_idx*simplex_size], simplex_size,
-                              fixed_lincomb_molefrac_coefs, fixed_lincomb_molefrac_rhs, &fractions[trial_idx*simplex_size],
+    repeat_simplex(trial_simplices, best_guess_simplex, simplex_size)
+    for iteration in range(max_iterations):
+        for i in range(simplex_size):
+            simplex_fractions(compositions, &trial_simplices[i*simplex_size], simplex_size,
+                              fixed_lincomb_molefrac_coefs, fixed_lincomb_molefrac_rhs, &fractions[i*simplex_size],
                               f_candidate_tieline, int_tmp)
-            smallest_fractions[trial_idx] = _min(&fractions[trial_idx*simplex_size], simplex_size)
+            smallest_fractions[i] = _min(&fractions[i*simplex_size], simplex_size)
         # Choose simplex with the largest smallest-fraction
         saved_trial = argmax(smallest_fractions, simplex_size)
         if smallest_fractions[saved_trial] < -simplex_size:
             break
-        # Should be exactly one candidate simplex
         for i in range(simplex_size):
             candidate_simplex[i] = trial_simplices[saved_trial*simplex_size + i]
-        for i in range(simplex_size):
-            idx = candidate_simplex[i]
-            for ici in range(simplex_size):
-                chempot_idx = free_chempot_indices[ici]
-                f_candidate_tieline[i + simplex_size*ici] = compositions[idx, chempot_idx]
-            free_candidate_potentials[i] = energies[idx]
-            for ici in range(num_fixed_chempots):
-                chempot_idx = fixed_chempot_indices[ici]
-                free_candidate_potentials[i] -= chemical_potentials[chempot_idx] * compositions[idx, chempot_idx]
-        solve(f_candidate_tieline, simplex_size, free_candidate_potentials, int_tmp)
+        simplex_potentials(compositions, energies, chemical_potentials, fixed_chempot_indices, candidate_simplex,
+                           free_chempot_indices, simplex_size, free_candidate_potentials, f_candidate_tieline, int_tmp)
         if free_candidate_potentials[0] == -1e19:
             break
         for ici in range(simplex_size):
             candidate_potentials[free_chempot_indices[ici]] = free_candidate_potentials[ici]
+        # The point furthest below the hyperplane of the candidate potentials
         lowest_df = 1e10
         min_df = -1
         for idx in range(num_points):
@@ -215,50 +241,19 @@ cpdef double hyperplane(const double[:,::1] compositions,
             if candidate_simplex[i] == min_df:
                 # A point of the simplex is on its hyperplane, and a driving force below zero is rounding error
                 lowest_df = 0
-        for i in range(simplex_size):
-            for j in range(simplex_size):
-                trial_simplices[i*simplex_size + j] = best_guess_simplex[j]
-
-        # The trial simplices are the current simplex with each vertex replaced by the trial point. Exactly one of these
-        # simplices contains a given test point, except in edge cases. A point at the composition of a point of the
-        # simplex replaces that point and no other point, because a simplex with both points has no extent and no
-        # hyperplane goes through it. The amounts cannot identify that case where a chemical potential is prescribed,
-        # because the two points can differ in the component of that chemical potential and so in their amounts under
-        # the conditions.
-        same = -1
-        for i in range(simplex_size if lowest_df <= -1e-8 else 0):
-            if same_free_composition(compositions, min_df, best_guess_simplex[i], free_chempot_indices, simplex_size):
-                same = i
-        for i in range(simplex_size):
-            trial_simplices[i*simplex_size + (i if same < 0 else same)] = min_df
         if lowest_df > -1e-8:
             break
-    out_energy = 0
+        write_trial_simplices(trial_simplices, best_guess_simplex, simplex_size, min_df, compositions,
+                              free_chempot_indices)
     for i in range(simplex_size):
-        idx = best_guess_simplex[i]
-        out_energy += fractions[saved_trial*simplex_size + i] * energies[idx]
-    for i in range(simplex_size):
+        out_energy += fractions[saved_trial*simplex_size + i] * energies[best_guess_simplex[i]]
         result_fractions[i] = fractions[saved_trial*simplex_size + i]
-    for ici in range(simplex_size):
-        chempot_idx = free_chempot_indices[ici]
-        chemical_potentials[chempot_idx] = free_candidate_potentials[ici]
-        result_simplex[ici] = best_guess_simplex[ici]
-
-    # Hack to enforce Gibbs phase rule, shape of result is comp+1, shape of hyperplane is comp
+        chemical_potentials[free_chempot_indices[i]] = free_candidate_potentials[i]
+        result_simplex[i] = best_guess_simplex[i]
+    # The results have room for the N+1 points of the Gibbs phase rule, and the hyperplane has N
     result_fractions[simplex_size:] = 0.0
     result_simplex[simplex_size:] = 0
-
-    # 1-D
     free(best_guess_simplex)
-    free(free_chempot_indices)
-    free(candidate_simplex)
-    free(int_tmp)
     free(free_candidate_potentials)
     free(candidate_potentials)
-    free(smallest_fractions)
-    # 2-D
-    free(trial_simplices)
-    free(fractions)
-    free(f_candidate_tieline)
-
     return out_energy

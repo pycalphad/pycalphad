@@ -9,16 +9,13 @@ MIN_PHASE_AMOUNT = constants.MIN_PHASE_AMOUNT
 COMPOSITION_RESOLUTION = constants.COMPOSITION_RESOLUTION
 COMP_DIFFERENCE_TOL = constants.COMP_DIFFERENCE_TOL
 FICTITIOUS_ENERGY = constants.FICTITIOUS_ENERGY
-# The unit (J/mol) of the changes of the chemical potentials in the solve of the equilibrium system. The value is near
-# RT at 1000 K, which is the size of a change of a chemical potential in one Newton step. Then the unknowns of the solve
-# are near one, like the changes of the amounts. With the changes in J/mol, the rank cutoff of the solve drops the
-# response of a phase with a small amount. The value is a power of two, so the scaling adds no rounding error.
+# The unit (J/mol) of the changes of the chemical potentials in the solve of the equilibrium system, near RT at 1000 K,
+# so that the unknowns are near one like the changes of the amounts. In J/mol, the rank cutoff of the solve drops the
+# response of a phase with a small amount. A power of two adds no rounding error.
 POTENTIAL_SCALE = 8192
-# The relative resolution of the Newton iterations. The site fractions have converged when the Newton step of each site
-# fraction is smaller than NEWTON_RTOL times the site fraction. A free state variable is resolved within NEWTON_RTOL of
-# its value (bracket_state_variables). A prescribed amount is met when its residual is smaller than NEWTON_RTOL times
-# the sum of the magnitudes of the terms of its condition, so that trace amounts have a relative tolerance too. The
-# value keeps half the digits of the arithmetic.
+# The relative resolution of the Newton iterations, which keeps half the digits of the arithmetic. It applies to the
+# Newton step of a site fraction, to a free state variable (bracket_state_variables), and to the residual of a
+# prescribed amount relative to the magnitudes of its terms, so that trace amounts have a relative tolerance too
 NEWTON_RTOL = sqrt(DBL_EPSILON)
 # The largest distance (J per mole of formula units) of a stable composition set from the hyperplane of the chemical
 # potentials

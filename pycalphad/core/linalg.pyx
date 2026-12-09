@@ -7,14 +7,32 @@ from libc.math cimport isnan, fabs, fmax, frexp, ldexp
 from libc.float cimport DBL_EPSILON
 
 @cython.boundscheck(False)
-cdef int lstsq(double *A, int M, int N, double* x, double rcond, bint equilibrate=True) noexcept nogil:
+cdef void equilibrate_rows(double* A, int M, int N, double* x) noexcept nogil:
     """
-    Least-squares solution of A x = b. x holds b on input and the solution on output. Singular values below rcond times
-    the largest singular value are dropped. Returns the rank.
+    Scale each row of A x = b by a power of two near its largest entry, exactly. The rows differ by orders of magnitude,
+    for example the mass balance of a dilute component and the response of a nearly stoichiometric phase, and the rank
+    cutoff then compares the rows by their directions and not by their sizes.
     """
-    # Note: This function will destroy input matrix A
     cdef int i, j, exponent
     cdef double largest
+    for i in range(M):
+        largest = 0
+        for j in range(N):
+            largest = fmax(largest, fabs(A[i + j*M]))
+        if largest > 0:
+            frexp(largest, &exponent)
+            for j in range(N):
+                A[i + j*M] = ldexp(A[i + j*M], -exponent)
+            x[i] = ldexp(x[i], -exponent)
+
+
+@cython.boundscheck(False)
+cdef int lstsq(double *A, int M, int N, double* x, double rcond, bint equilibrate=True) noexcept nogil:
+    """
+    Least-squares solution of A x = b, which destroys A. x holds b on input and the solution on output. Singular values
+    below rcond times the largest singular value are dropped. Returns the rank.
+    """
+    cdef int i
     cdef int LDB = max(M, N)
     cdef int NRHS = 1
     cdef int info = 0
@@ -35,19 +53,8 @@ cdef int lstsq(double *A, int M, int N, double* x, double rcond, bint equilibrat
         for i in range(N):
             x[i] = 0
     else:
-        # The rows differ by orders of magnitude, for example the mass balance of a dilute component and the response of
-        # a nearly stoichiometric phase to the chemical potentials. Each row is scaled by a power of two near its
-        # largest entry. The scaling is exact, and the rank cutoff then compares the rows by their directions and not by
-        # their sizes.
-        for i in range(M if equilibrate else 0):
-            largest = 0
-            for j in range(N):
-                largest = fmax(largest, fabs(A[i + j*M]))
-            if largest > 0:
-                frexp(largest, &exponent)
-                for j in range(N):
-                    A[i + j*M] = ldexp(A[i + j*M], -exponent)
-                x[i] = ldexp(x[i], -exponent)
+        if equilibrate:
+            equilibrate_rows(A, M, N, x)
         cython_lapack.dgelsd(&M, &N, &NRHS, A, &M, x, &LDB, singular_values, &rcond, &rank,
                             work, &lwork, iwork, &info)
     free(iwork)
@@ -83,7 +90,7 @@ cdef bint solve_positive_definite(double* A, int N, double* x, double* factor, d
     return True
 
 cpdef void lstsq_check_infeasible(double[:,::] A, double[::] b, double[::] out_x):
-    # Note: This function will destroy input matrix A
+    "Least-squares solution of A x = b, which destroys A, or NaN if the solution leaves a residual"
     A_copy = np.copy(A)
     b_copy = np.copy(b)
     lstsq(&A[0,0], A.shape[0], A.shape[1],
@@ -122,18 +129,30 @@ cdef int num_negative_eigenvalues(double* factor, int* ipiv, int N) noexcept nog
     return count
 
 @cython.boundscheck(False)
+cdef void reduced_hessian(double* matrix, int N, double* Z, int n, int r, double* HZ, double* reduced) noexcept nogil:
+    "Z^T H Z, for H the first n rows and columns of the matrix (C order, N wide) and Z (n x r), in Fortran order."
+    cdef int a, b, k, l
+    for a in range(n):
+        for k in range(r):
+            HZ[k * n + a] = 0
+            for b in range(n):
+                HZ[k * n + a] += matrix[a * N + b] * Z[k * n + b]
+    for k in range(r):
+        for l in range(r):
+            reduced[k * r + l] = 0
+            for a in range(n):
+                reduced[k * r + l] += Z[k * n + a] * HZ[l * n + a]
+
+
+@cython.boundscheck(False)
 cdef void reflect_negative_curvature(double* matrix, int n, int m, double* lowest_direction, double* gradient) noexcept nogil:
     """
     In the phase matrix [[H, J^T], [J, 0]] (n + m square, C order), replace each negative eigenvalue lambda of the
-    reduced Hessian Z^T H Z by |lambda|. Then a Newton step goes down along the eigenvector of lambda as far as the step
-    would go up without the change. Z is an orthonormal basis of the null space of J, from the QR factorization of J^T.
-    Directions of positive curvature do not change. lowest_direction (n) is the eigenvector of the lowest eigenvalue.
-
-    Where the curvature is nearly zero, that step is long. The step along an eigenvector is at most MAX_STEP for the
-    `gradient` (n) at the chemical potentials of the matrix. The curvature and the gradient along a direction scale with
-    the change of the site fractions along that direction, for example with the few defects of a nearly stoichiometric
-    phase. Thus the limit is on the step and not on the curvature. A negative eigenvalue within the rounding error of
-    zero gives no direction to follow and no step.
+    reduced Hessian Z^T H Z by |lambda|, so that a Newton step goes down along its eigenvector. Z is an orthonormal basis
+    of the null space of J. lowest_direction (n) is the eigenvector of the lowest eigenvalue. The step along an
+    eigenvector is at most MAX_STEP for the `gradient` (n), because the curvature and the gradient along a direction
+    scale with the change of the site fractions along it, for example with the few defects of a nearly stoichiometric
+    phase. A negative eigenvalue within the rounding error of zero gives no step.
     """
     # In site fractions scaled by sqrt(y), a step of MAX_STEP moves a major constituent about once across its sublattice
     cdef double MAX_STEP = 1.0
@@ -159,16 +178,7 @@ cdef void reflect_negative_curvature(double* matrix, int n, int m, double* lowes
     cython_lapack.dgeqrf(&n, &m, Q, &n, tau, work, &lwork, &info)
     cython_lapack.dorgqr(&n, &n, &m, Q, &n, tau, work, &lwork, &info)
     # Z is columns m, ..., n - 1 of Q
-    for a in range(n):
-        for k in range(r):
-            HZ[k * n + a] = 0
-            for b in range(n):
-                HZ[k * n + a] += matrix[a * N + b] * Q[(m + k) * n + b]
-    for k in range(r):
-        for l in range(r):
-            reduced[k * r + l] = 0
-            for a in range(n):
-                reduced[k * r + l] += Q[(m + k) * n + a] * HZ[l * n + a]
+    reduced_hessian(matrix, N, Q + m * n, n, r, HZ, reduced)
     cython_lapack.dsyev(&jobz, &uplo, &r, reduced, &r, eigenvalues, work, &lwork, &info)
     # The eigenvalues are in ascending order. Eigenvector k is column k of `reduced`.
     k = 0
