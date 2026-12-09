@@ -84,7 +84,6 @@ cpdef bint minimize(SystemSpecification spec, SystemState state, int max_iterati
         if check_convergence(spec, state):
             if not add_metastable_phase(spec, state, True):
                 converged = True
-                take_last_step(spec, state, eq_soln)
                 release_unneeded_amounts(spec, state)
                 scale_to_system_amount(spec, state)
                 break
@@ -353,46 +352,6 @@ cdef void advance_state(SystemSpecification spec, SystemState state, double[::1]
                 step_site_fractions(compset, csst, x, step_size, False)
 
 
-cdef void take_last_step(SystemSpecification spec, SystemState state, double[::1] equilibrium_soln):
-    """
-    Take the Newton step from a state within the tolerances if the step is small. That step takes the state to the
-    rounding error. A step that is not small is the rounding error of the solve where the conditions hardly determine an
-    amount or a chemical potential. Then the state stays as check_convergence accepted it.
-    """
-    cdef double SMALL_STEP = 1e-6
-    cdef int num_free_chempots = spec.free_chemical_potential_indices.shape[0]
-    cdef int num_statevars = spec.num_statevars
-    cdef int i, idx, comp_idx
-    cdef double largest = 0
-    cdef double moles
-    cdef CompositionSet compset
-    cdef CompsetState csst
-    cdef double[::1] x
-    cdef double[::1] chemical_potentials = np.array(state.chemical_potentials)
-    compute_step(spec, state, equilibrium_soln)
-    for i in range(state.free_stable_compset_indices.shape[0]):
-        largest = fmax(largest, fabs(equilibrium_soln[num_free_chempots + i]) / state.system_amount)
-    for i in range(spec.free_statevar_indices.shape[0]):
-        idx = spec.free_statevar_indices[i]
-        largest = fmax(largest, fabs(state.delta_statevars[idx]) / fmax(fabs(state.dof[0, idx]), 1))
-    for i in range(state.stable_compset_indices.shape[0]):
-        idx = state.stable_compset_indices[i]
-        compset = state.compsets[idx]
-        csst = state.cs_states[idx]
-        largest = fmax(largest, largest_relative_step(csst, state.dof[idx, num_statevars:compset.dof.shape[0]]))
-    if state.step_size < 1 or not largest < SMALL_STEP:
-        state.chemical_potentials[:] = chemical_potentials
-        return
-    advance_state(spec, state, equilibrium_soln)
-    for i in range(state.stable_compset_indices.shape[0]):
-        idx = state.stable_compset_indices[i]
-        compset = state.compsets[idx]
-        csst = state.cs_states[idx]
-        x = state.dof[idx, :compset.dof.shape[0]]
-        # The moles of the composition sets at the new site fractions, for release_unneeded_amounts
-        csst.evaluate_energy(compset, x)
-
-
 cdef bint remove_depleted_phase(SystemSpecification spec, SystemState state, double[::1] equilibrium_soln):
     """
     Remove from the equilibrium the composition set that has no amount left and that the Newton step would decrease the
@@ -573,9 +532,8 @@ cdef void release_unneeded_amounts(SystemSpecification spec, SystemState state):
 cdef void scale_to_system_amount(SystemSpecification spec, SystemState state):
     """
     Scale the amounts of the free composition sets so that the system has its prescribed amount to rounding error. The
-    prescribed amount is the first of the prescribed amounts. amounts_met accepts amounts to half the digits, and
-    take_last_step does not always take the Newton step that gives the remaining digits. The amount of the system is
-    only a scale, so no other property changes with it.
+    prescribed amount is the first of the prescribed amounts. amounts_met accepts amounts to half the digits
+    (NEWTON_RTOL). The amount of the system is only a scale, so no other property changes with it.
     """
     cdef int i, idx, comp_idx
     cdef double moles, factor, coefficient

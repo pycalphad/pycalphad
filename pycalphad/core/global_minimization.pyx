@@ -14,7 +14,7 @@ from pycalphad.core.compset_refinement import CompsetState, refine
 from pycalphad.core.conditions import Conditions
 from pycalphad.core.condition_rows import condition_rows
 from pycalphad.core.tolerances cimport COMP_DIFFERENCE_TOL, COMPOSITION_RESOLUTION, FICTITIOUS_ENERGY, MIN_DRIVING_FORCE, \
-    MIN_PHASE_AMOUNT
+    MIN_PHASE_AMOUNT, NEWTON_RTOL
 from pycalphad.core.hyperplane import hyperplane
 from pycalphad.core.lower_convex_hull import candidate_energies
 from pycalphad.core.solver import Solver
@@ -230,6 +230,10 @@ cdef class CandidateSearch:
         composition set that is not on the hull gets zero amount. The solver can still add it, possibly after the
         compositions of the other composition sets change.
 
+        A fraction on the hull that is smaller than NEWTON_RTOL is zero. The composition sets of a solve meet the
+        conditions only to NEWTON_RTOL, and at the conditions the hull gives other points such fractions to make up
+        the difference.
+
         If the composition sets cannot meet the conditions, for example at another composition than the composition
         where they were found, the hull is of the composition sets and of the grid (with_grid). Then the grid points of
         the hull join the composition sets, refined at the chemical potentials of the hull. Returns whether a hull
@@ -258,20 +262,21 @@ cdef class CandidateSearch:
             simplex = simplex[:num_comps - len(fixed_chempot_indices)]
             fractions = fractions[:len(simplex)]
             # With fewer composition sets than components, the simplex keeps fictitious points with zero amount
-            if np.all(np.isfinite(fractions)) and np.all(fractions[simplex < num_comps] < MIN_PHASE_AMOUNT) \
-                    and np.all(fractions > -MIN_PHASE_AMOUNT):
+            if np.all(np.isfinite(fractions)) and np.all(fractions[simplex < num_comps] < NEWTON_RTOL) \
+                    and np.all(fractions > -NEWTON_RTOL):
                 break
         else:
             return False
         # The hull gives fractions. The solver meets the prescribed amounts other than the amount of the system.
+        fractions[fractions < NEWTON_RTOL] = 0
         for idx, compset in enumerate(composition_sets):
-            compset.NP = system_amount * max(fractions[simplex == num_points + idx].sum(), 0.0)
+            compset.NP = system_amount * fractions[simplex == num_points + idx].sum()
         for idx, fraction in zip(simplex, fractions):
             if num_comps <= idx < num_points:
                 phase_name = str(self.grid.Phase[(*self.grid_index, idx)])
                 num_dof = self.phase_records[phase_name].phase_dof
                 compset = self.new_composition_set(phase_name, self.grid.Y[(*self.grid_index, idx, slice(0, num_dof))],
-                                                   system_amount * max(fraction, 0.0))
+                                                   system_amount * fraction)
                 refine(compset, chemical_potentials, rows.absent_element_indices, self.work[phase_name])
                 composition_sets.append(compset)
         return True

@@ -1833,3 +1833,11 @@ def test_eq_prescribed_potential_with_the_largest_fraction(load_database):
     eq = equilibrium(dbf, ["CR", "TI", "V", "VA"], list(dbf.phases.keys()), conds)
     assert_allclose(eq.GM.values.squeeze(), -71596.25386946, atol=1e-6)
     assert_allclose(eq.X.values.squeeze()[0, 0], 0.2, atol=1e-8)
+
+
+@pytest.mark.solver
+@select_database("AlTe-19Shi.tdb")
+def test_eq_phase_amounts_add_up_to_the_moles_of_the_system(load_database):
+    "The amounts of the phases add up to N to rounding error."
+    eq = equilibrium(load_database(), ["AL", "TE", "VA"], ["LIQUID"], {v.T: 1300, v.P: 101325, v.N: 1, v.X("TE"): 0.42})
+    assert_allclose(np.nansum(eq.NP.values), 1, rtol=0, atol=4 * np.finfo(float).eps)

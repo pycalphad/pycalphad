@@ -18,7 +18,7 @@ POTENTIAL_SCALE = 8192
 # fraction is smaller than NEWTON_RTOL times the site fraction. A free state variable is resolved within NEWTON_RTOL of
 # its value (bracket_state_variables). A prescribed amount is met when its residual is smaller than NEWTON_RTOL times
 # the sum of the magnitudes of the terms of its condition, so that trace amounts have a relative tolerance too. The
-# value keeps half the digits of the arithmetic, and one more Newton step gives all the digits (take_last_step).
+# value keeps half the digits of the arithmetic.
 NEWTON_RTOL = sqrt(DBL_EPSILON)
 # The largest distance (J per mole of formula units) of a stable composition set from the hyperplane of the chemical
 # potentials
