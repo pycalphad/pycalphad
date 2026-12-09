@@ -125,6 +125,7 @@ html_theme = 'furo'
 html_theme_options = {
     'light_logo': 'pycalphad-logo-withtext.svg',
     'dark_logo': 'pycalphad-logo-withtext-dark.svg',
+    'dark_css_variables': {'plot-filter': 'brightness(0.85)'},
 }
 
 # Add any paths that contain custom themes here, relative to this directory.
@@ -146,6 +147,7 @@ html_theme_options = {
 # relative to this directory. They are copied after the builtin static files,
 # so a file named "default.css" will overwrite the builtin "default.css".
 html_static_path = ['_static']
+html_css_files = ['plots.css']
 
 # Add any extra paths that contain custom files (such as robots.txt or
 # .htaccess) here, relative to this directory. These files are copied
