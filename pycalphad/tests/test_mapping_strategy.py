@@ -1432,6 +1432,18 @@ def test_pseudobinary_of_an_oxide_join(load_database):
     assert {phase for line in strategy.zpf_lines for phase in line.fixed_phases + line.free_phases} == {"ALPHA", "BETA", "LIQUID"}
 
 
+@select_database("ao2_b2o3_fictitious.tdb")
+def test_isopleth_at_a_prescribed_chemical_potential(load_database):
+    dbf = load_database()
+    AO2, B2O3, O2 = v.Component("AO2", {"A": 1, "O": 2}), v.Component("B2O3", {"B": 2, "O": 3}), v.Component("O2", {"O": 2})
+    conds = {v.P: 1e5, v.N: 1, v.T: (1300, 1500, 10), v.X(B2O3): (0, 1, 0.02), v.MU(O2): -600000}
+    strategy = IsoplethStrategy(dbf, [AO2, B2O3, O2, "VA"], ["GAS", "LIQUID", "ALPHA", "BETA"], conds)
+    invariants = strategy.get_invariant_data(v.X(B2O3), v.T)
+    assert len(invariants) == 1
+    np.testing.assert_allclose(sorted(invariants[0].x), [0.0148, 0.6736, 0.9852], atol=1e-3)
+    np.testing.assert_allclose(invariants[0].y, 1415.2, atol=0.1)
+
+
 @select_database("KLiNdCl.tdb")
 def test_pseudoternary_of_a_salt(load_database):
     """
