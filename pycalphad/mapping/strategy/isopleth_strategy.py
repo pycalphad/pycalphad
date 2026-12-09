@@ -208,7 +208,7 @@ class IsoplethStrategy(MapStrategy):
         """
         # NOTE: The conditions of a map include the size of the system, so fixed_var always contains the size of the
         # system
-        fixed_var = [av for av in node.global_conditions if (av != v.T and av != v.P and av not in self.axis_vars)]
+        fixed_var = [av for av in node.global_conditions if not isinstance(av, (v.IndependentPotential, v.ChemicalPotential)) and av not in self.axis_vars]
 
         # Phase matrix is all conditions of fixed variable (for v.X, we use the composition set value, rather than global)
         # b is the value of the global condition
