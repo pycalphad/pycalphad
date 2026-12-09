@@ -14,7 +14,7 @@ from pycalphad.core.utils import unpack_species, unpack_condition, unpack_phases
 from pycalphad import calculate
 from pycalphad.core.starting_point import starting_point
 from pycalphad.codegen.phase_record_factory import PhaseRecordFactory
-from pycalphad.core.eqsolver import _solve_eq_at_conditions
+from pycalphad.core.global_minimization import _solve_eq_at_conditions
 from pycalphad.core.composition_set import CompositionSet
 from pycalphad.core.solver import Solver, SolverBase
 from pycalphad.core.light_dataset import LightDataset

@@ -1,20 +1,23 @@
 # distutils: language = c++
+"""
+Equilibrium at each point of the conditions. The solver (Solver) takes the composition sets of the starting point to an
+equilibrium. The minima of the phases below the hyperplane of that equilibrium (CandidateSearch) join the composition
+sets, and the solver runs again, until no minimum is below the hyperplane.
+"""
 from collections import OrderedDict
 import numpy as np
 cimport numpy as np
 cimport cython
 from libc.math cimport INFINITY
-from pycalphad.core.solver import Solver
-from pycalphad.core.hyperplane import hyperplane
-from pycalphad.core.lower_convex_hull import candidate_energies
 from pycalphad.core.composition_set cimport CompositionSet
 from pycalphad.core.compset_refinement import CompsetState, refine
-from pycalphad.core.phase_rec cimport PhaseRecord
 from pycalphad.core.conditions import Conditions, condition_rows
+from pycalphad.core.tolerances cimport COMP_DIFFERENCE_TOL, COMPOSITION_RESOLUTION, FICTITIOUS_ENERGY, MIN_DRIVING_FORCE, \
+    MIN_PHASE_AMOUNT
+from pycalphad.core.hyperplane import hyperplane
+from pycalphad.core.lower_convex_hull import candidate_energies
+from pycalphad.core.solver import Solver
 from pycalphad.variables import ChemicalPotential, MoleFraction, SystemMolesType
-
-from pycalphad.core.tolerances cimport COMP_DIFFERENCE_TOL, MIN_DRIVING_FORCE, MIN_PHASE_AMOUNT, COMPOSITION_RESOLUTION, FICTITIOUS_ENERGY
-cdef double MIN_COMPOSITION = Conditions.minimum_composition
 
 
 @cython.boundscheck(False)
@@ -93,202 +96,222 @@ cdef CompositionSet same_state(CompositionSet compset, double driving_force, lis
     return None
 
 
-cdef CompositionSet new_composition_set(PhaseRecord phase_record, const double[::1] site_fractions, double amount,
-                                        double[::1] state_variables, object conditions, dict work):
-    """
-    A new composition set under the phase-local conditions of its phase. work gets a CompsetState for the phase if work
-    does not have one.
-    """
-    cdef CompositionSet compset = CompositionSet(phase_record)
-    phase_local_conditions = {key: value for key, value in conditions.items()
-                              if getattr(key, 'phase_name', None) == phase_record.phase_name}
-    if len(phase_local_conditions) > 0:
-        compset.set_local_conditions(phase_local_conditions)
-    compset.update(site_fractions, amount, state_variables)
-    if phase_record.phase_name not in work:
-        work[phase_record.phase_name] = CompsetState(compset)
-    return compset
 
-
-def add_candidates(list composition_sets, object phase_records, object grid, object current_idx,
-                   np.ndarray[ndim=1, dtype=np.float64_t] chemical_potentials, const int[::1] absent_elements,
-                   double[::1] state_variables, object conditions, dict work, dict last_searches, bint verbose):
+cdef class CandidateSearch:
     """
-    Add to composition_sets, with zero amount, the configurations below the hyperplane of the chemical potentials.
-    The constituents of the absent_elements (ConditionRows.absent_element_indices) stay at the lower limit. Returns
-    whether the function added a configuration.
+    The composition sets that the grid gives at one point of the conditions.
 
-    A grid point is near the minimum of its phase only where the grid is dense. Thus the grid points of each phase with
-    the largest driving forces are minimized at the chemical potentials (refine), until two of them lead to states that
-    composition_sets does not have (same_state). If a minimized configuration has a driving force larger than
-    MIN_DRIVING_FORCE, composition_sets is not the equilibrium.
+    The candidates are the minima of the phases at the chemical potentials of a solve (add_candidates). The searches
+    of one point skip a phase whose driving force cannot have reached MIN_DRIVING_FORCE since its last search. The
+    searches of all points share `work`, with one CompsetState for each phase.
 
-    The driving force of a configuration, mu.x - G, increases by no more than the largest increase of a chemical
-    potential. `last_searches` has, for each phase, the largest driving force of its last search and the chemical
-    potentials of that search, at the same state variables. A phase is searched again only if that driving force plus
-    the largest increase of a chemical potential since that search is at least MIN_DRIVING_FORCE.
+    Parameters
+    ----------
+    phase_records : PhaseRecordFactory
+    grid : LightDataset or None
+        The grid of the starting point. None if there is no grid, for example for lower_hull(with_grid=False) alone.
+    grid_index : tuple of int
+        The index of the point in the grid, by the phase-local conditions and the state variables of the conditions
+    state_variables : ndarray
+        The values of the state variables of the point
+    conditions : dict
+        The conditions of the point. Only the phase-local conditions apply to a new composition set.
+    absent_elements : ndarray of int
+        The absent elements of the conditions (ConditionRows.absent_element_indices)
+    work : dict
+        Phase name to the CompsetState of the phase. The search adds to it.
+    grid_at_state_variables : bool
+        True if the energies of the grid are at the state variables of the point. False if a state variable is free.
+        Then the grid points do not have a lower convex hull at the conditions.
     """
-    cdef int NUM_MINIMA = 2
-    cdef int MAX_STARTS = 4
-    cdef const double[:, ::1] current_grid_Y = grid.Y[*current_idx, ...]
-    cdef const double[:, ::1] current_grid_X = grid.X[*current_idx, ...]
-    cdef double[::1] driving_forces = np.dot(grid.X[*current_idx, ...], chemical_potentials) - grid.GM[*current_idx, ...]
-    cdef CompositionSet compset
-    cdef PhaseRecord phase_record
-    cdef int idx, num_dof, num_starts
-    cdef double driving_force, largest
-    cdef list taken, minima
-    cdef bint added = False
-    cdef dict rises = {}
-    # Only the phase-local conditions apply to a new composition set. Select them once, because there are many starts.
-    phase_local_conditions = {key: value for key, value in conditions.items() if getattr(key, 'phase_name', None) is not None}
-    for phase_name in sorted(phase_records.keys()):
-        if phase_name in last_searches:
-            largest, potentials = last_searches[phase_name]
-            if id(potentials) not in rises:
-                rises[id(potentials)] = np.max(chemical_potentials - potentials)
-            if largest + rises[id(potentials)] < MIN_DRIVING_FORCE:
-                continue
-        phase_indices = grid.attrs['phase_indices'].get(phase_name, slice(0, 0))
-        phase_record = phase_records[phase_name]
-        num_dof = phase_record.phase_dof
-        taken, minima = [], []
-        largest = -INFINITY
-        for num_starts in range(MAX_STARTS):
-            if len(minima) == NUM_MINIMA:
+    cdef readonly object phase_records, grid
+    cdef readonly tuple grid_index
+    cdef readonly double[::1] state_variables
+    cdef readonly const int[::1] absent_elements
+    cdef readonly dict phase_local_conditions, work, last_searches
+    cdef readonly bint grid_at_state_variables, verbose
+
+    def __init__(self, phase_records, grid, grid_index, state_variables, conditions, absent_elements, work,
+                 grid_at_state_variables=True, verbose=False):
+        self.phase_records = phase_records
+        self.grid = grid
+        self.grid_index = tuple(grid_index)
+        self.state_variables = state_variables
+        self.phase_local_conditions = {key: value for key, value in conditions.items()
+                                       if getattr(key, 'phase_name', None) is not None}
+        self.absent_elements = absent_elements
+        self.work = work
+        self.grid_at_state_variables = grid_at_state_variables
+        self.verbose = verbose
+        # Phase name to the largest driving force and the chemical potentials of the last search of the phase
+        self.last_searches = {}
+
+    cpdef CompositionSet new_composition_set(self, str phase_name, const double[::1] site_fractions, double amount):
+        "A composition set of the phase at the state variables of the point, under its phase-local conditions."
+        cdef CompositionSet compset = CompositionSet(self.phase_records[phase_name])
+        local = {key: value for key, value in self.phase_local_conditions.items() if key.phase_name == phase_name}
+        if len(local) > 0:
+            compset.set_local_conditions(local)
+        compset.update(site_fractions, amount, self.state_variables)
+        if phase_name not in self.work:
+            self.work[phase_name] = CompsetState(compset)
+        return compset
+
+    cpdef double refine(self, CompositionSet compset, double[::1] chemical_potentials):
+        "Minimize the composition set at the chemical potentials (refine). Returns its driving force."
+        return refine(compset, chemical_potentials, self.absent_elements,
+                      self.work[compset.phase_record.phase_name])
+
+    def add_candidates(self, list composition_sets, np.ndarray[ndim=1, dtype=np.float64_t] chemical_potentials):
+        """
+        Add to composition_sets, with zero amount, the minima of the phases that are below the hyperplane of the
+        chemical potentials. Returns whether the function added a composition set.
+
+        A grid point is near the minimum of its phase only where the grid is dense. Thus the grid points of each phase
+        with the largest driving forces are minimized at the chemical potentials (refine), until two of them lead to
+        states that composition_sets does not have (same_state). If a minimum has a driving force larger than
+        MIN_DRIVING_FORCE, composition_sets is not the equilibrium.
+
+        The driving force of a configuration, mu.x - G, increases by no more than the largest increase of a chemical
+        potential. A phase is searched again only if the largest driving force of its last search plus the largest
+        increase of a chemical potential since that search is at least MIN_DRIVING_FORCE.
+        """
+        cdef const double[:, ::1] compositions = self.grid.X[(*self.grid_index, Ellipsis)]
+        cdef const double[:, ::1] site_fractions = self.grid.Y[(*self.grid_index, Ellipsis)]
+        cdef double[::1] driving_forces = np.dot(self.grid.X[(*self.grid_index, Ellipsis)], chemical_potentials) \
+            - self.grid.GM[(*self.grid_index, Ellipsis)]
+        cdef CompositionSet compset
+        cdef int idx, num_dof
+        cdef double driving_force, largest
+        cdef list taken, minima
+        cdef int NUM_MINIMA = 2
+        cdef int MAX_STARTS = 4
+        cdef bint added = False
+        cdef dict rises = {}
+        for phase_name in sorted(self.phase_records.keys()):
+            if phase_name in self.last_searches:
+                largest, potentials = self.last_searches[phase_name]
+                if id(potentials) not in rises:
+                    rises[id(potentials)] = np.max(chemical_potentials - potentials)
+                if largest + rises[id(potentials)] < MIN_DRIVING_FORCE:
+                    continue
+            phase_indices = self.grid.attrs['phase_indices'].get(phase_name, slice(0, 0))
+            num_dof = self.phase_records[phase_name].phase_dof
+            taken, minima = [], []
+            largest = -INFINITY
+            for _ in range(MAX_STARTS):
+                if len(minima) == NUM_MINIMA:
+                    break
+                idx = best_distinct_point(driving_forces, site_fractions, compositions, phase_indices.start,
+                                          phase_indices.stop, num_dof, taken)
+                if idx < 0:
+                    break
+                compset = self.new_composition_set(phase_name, site_fractions[idx, :num_dof], 0.0)
+                driving_force = self.refine(compset, chemical_potentials)
+                if driving_force > largest:
+                    largest = driving_force
+                if same_state(compset, driving_force, composition_sets, chemical_potentials) is not None or \
+                        same_state(compset, driving_force, minima, chemical_potentials) is not None:
+                    continue
+                minima.append(compset)
+                if driving_force > MIN_DRIVING_FORCE:
+                    composition_sets.append(compset)
+                    added = True
+                    if self.verbose:
+                        print('Adding metastable ' + repr(compset) + ' Driving force: ' + str(driving_force))
+            if largest > -INFINITY:
+                self.last_searches[phase_name] = (largest, chemical_potentials)
+        return added
+
+    def lower_hull(self, composition_sets, conditions, with_grid=True):
+        """
+        Give the composition sets the amounts that they have on their lower convex hull under the conditions. A
+        composition set that is not on the hull gets zero amount. The solver can still add it, possibly after the
+        compositions of the other composition sets change.
+
+        If the composition sets cannot meet the conditions, for example at another composition than the composition
+        where they were found, the hull is of the composition sets and of the grid (with_grid). Then the grid points of
+        the hull join the composition sets, refined at the chemical potentials of the hull. Returns whether a hull
+        exists. A single composition set gets the amount of the system, and the solver takes it to the conditions.
+        """
+        num_comps = len(self.phase_records.nonvacant_elements)
+        system_amount = float(conditions.get(SystemMolesType(), 1.0))
+        if len(composition_sets) == 1:
+            return True
+        chemical_potentials = np.zeros(num_comps)
+        rows = condition_rows(conditions, self.phase_records, chemical_potentials)
+        coefficients, rhs = rows.of_mole_fractions()
+        fixed_chempot_indices = rows.fixed_chempot_indices.astype(np.uintp)
+        # As in the grid, the first points are one fictitious point for each pure component, and these points are the
+        # first simplex
+        other_points = [(np.eye(num_comps), np.full(num_comps, FICTITIOUS_ENERGY))]
+        if with_grid:
+            other_points.append((self.grid.X[(*self.grid_index, Ellipsis)], self.grid.GM[(*self.grid_index, Ellipsis)]))
+        for compositions, energies in other_points:
+            num_points = len(energies)
+            fractions = np.zeros(num_comps + 1)
+            simplex = np.zeros(num_comps + 1, dtype=np.int32)
+            compositions = np.concatenate([compositions, [np.asarray(compset.X) for compset in composition_sets]])
+            energies = np.concatenate([energies, [compset.energy for compset in composition_sets]])
+            hyperplane(compositions, candidate_energies(compositions, energies, rows.absent_element_indices),
+                       chemical_potentials, fixed_chempot_indices, coefficients, rhs, fractions, simplex)
+            simplex = simplex[:num_comps - len(fixed_chempot_indices)]
+            fractions = fractions[:len(simplex)]
+            # With fewer composition sets than components, the simplex keeps fictitious points with zero amount
+            if np.all(np.isfinite(fractions)) and np.all(fractions[simplex < num_comps] < MIN_PHASE_AMOUNT) \
+                    and np.all(fractions > -MIN_PHASE_AMOUNT):
                 break
-            idx = best_distinct_point(driving_forces, current_grid_Y, current_grid_X, phase_indices.start,
-                                      phase_indices.stop, num_dof, taken)
-            if idx < 0:
-                break
-            compset = new_composition_set(phase_record, current_grid_Y[idx, :num_dof], 0.0, state_variables,
-                                          phase_local_conditions, work)
-            driving_force = refine(compset, chemical_potentials, absent_elements, work[phase_name])
-            if driving_force > largest:
-                largest = driving_force
-            if same_state(compset, driving_force, composition_sets, chemical_potentials) is not None or \
-                    same_state(compset, driving_force, minima, chemical_potentials) is not None:
-                continue
-            minima.append(compset)
-            if driving_force > MIN_DRIVING_FORCE:
+        else:
+            return False
+        # The hull gives fractions. The solver meets the prescribed amounts other than the amount of the system.
+        for idx, compset in enumerate(composition_sets):
+            compset.NP = system_amount * max(fractions[simplex == num_points + idx].sum(), 0.0)
+        for idx, fraction in zip(simplex, fractions):
+            if num_comps <= idx < num_points:
+                phase_name = str(self.grid.Phase[(*self.grid_index, idx)])
+                num_dof = self.phase_records[phase_name].phase_dof
+                compset = self.new_composition_set(phase_name, self.grid.Y[(*self.grid_index, idx, slice(0, num_dof))],
+                                                   system_amount * max(fraction, 0.0))
+                refine(compset, chemical_potentials, rows.absent_element_indices, self.work[phase_name])
                 composition_sets.append(compset)
-                added = True
-                if verbose:
-                    print('Adding metastable ' + repr(compset) + ' Driving force: ' + str(driving_force))
-        if largest > -INFINITY:
-            last_searches[phase_name] = (largest, chemical_potentials)
-    return added
-
-
-def lower_hull(list composition_sets, object conditions, object phase_records, object grid, object current_idx,
-               double[::1] state_variables, dict work):
-    """
-    Give the composition sets the amounts that they have on their lower convex hull under the conditions, as the
-    starting point does for the grid points from which the composition sets are refined. A composition set that is not
-    on the hull gets zero amount. The solver can still add it, possibly after the compositions of the other composition
-    sets change.
-
-    If the composition sets cannot meet the conditions, for example at another composition than the composition where
-    they were found, the hull is of the composition sets and of the grid, if a grid is given. Then the grid points of
-    the hull join the composition sets, refined at the chemical potentials of the hull. Returns whether a hull exists. A
-    single composition set gets the amount of the system, and the solver takes it to the conditions.
-    """
-    cdef int num_comps = len(phase_records.nonvacant_elements)
-    cdef double system_amount = float(conditions.get(SystemMolesType(), 1.0))
-    cdef int num_points, idx
-    cdef CompositionSet compset
-    if len(composition_sets) == 1:
         return True
-    chemical_potentials = np.zeros(num_comps)
-    rows = condition_rows(conditions, phase_records, chemical_potentials)
-    coefficients, rhs = rows.of_mole_fractions()
-    fixed_chempot_indices = rows.fixed_chempot_indices.astype(np.uintp)
-    # As in the grid, the first points are one fictitious point for each pure component, and these points are the first
-    # simplex
-    other_points = [(np.eye(num_comps), np.full(num_comps, FICTITIOUS_ENERGY))]
-    if grid is not None:
-        other_points.append((grid.X[*current_idx, ...], grid.GM[*current_idx, ...]))
-    for compositions, energies in other_points:
-        num_points = len(energies)
-        fractions = np.zeros(num_comps + 1)
-        simplex = np.zeros(num_comps + 1, dtype=np.int32)
-        compositions = np.concatenate([compositions, [np.asarray(compset.X) for compset in composition_sets]])
-        energies = np.concatenate([energies, [compset.energy for compset in composition_sets]])
-        hyperplane(compositions, candidate_energies(compositions, energies, rows.absent_element_indices),
-                   chemical_potentials, fixed_chempot_indices, coefficients, rhs, fractions, simplex)
-        simplex = simplex[:num_comps - len(fixed_chempot_indices)]
-        fractions = fractions[:len(simplex)]
-        # With fewer composition sets than components, the simplex keeps fictitious points with zero amount
-        if np.all(np.isfinite(fractions)) and np.all(fractions[simplex < num_comps] < MIN_PHASE_AMOUNT) \
-                and np.all(fractions > -MIN_PHASE_AMOUNT):
-            break
-    else:
-        return False
-    # The hull gives fractions. The solver meets the prescribed amounts other than the amount of the system.
-    for idx, compset in enumerate(composition_sets):
-        compset.NP = system_amount * max(fractions[simplex == num_points + idx].sum(), 0.0)
-    for idx, fraction in zip(simplex, fractions):
-        if num_comps <= idx < num_points:
-            phase_name = str(grid.Phase[*current_idx, idx])
-            compset = new_composition_set(phase_records[phase_name], grid.Y[*current_idx, idx, :phase_records[phase_name].phase_dof],
-                                          system_amount * max(fraction, 0.0), state_variables, conditions, work)
-            refine(compset, chemical_potentials, rows.absent_element_indices, work[phase_name])
-            composition_sets.append(compset)
-    return True
 
 
-def equilibrate(list composition_sets, object conditions, object solver, object phase_records, object grid,
-                object current_idx, double[::1] state_variables, const int[::1] absent_elements, dict work,
-                dict last_searches, bint verbose, bint grid_at_state_variables):
+def equilibrate(list composition_sets, object conditions, object solver, CandidateSearch search):
     """
     Take the composition sets to the equilibrium under the conditions. Each round runs the solver from the amounts
-    that the composition sets have, adds the candidates that are below the hyperplane (add_candidates), and gives all
-    composition sets the amounts of their lower convex hull (lower_hull). The rounds stop when no candidate is below
-    the hyperplane. Returns the last result of the solver and whether that result is the equilibrium.
+    that the composition sets have, adds the candidates that are below the hyperplane (CandidateSearch.add_candidates),
+    and gives all composition sets the amounts of their lower convex hull (CandidateSearch.lower_hull). The rounds stop
+    when no candidate is below the hyperplane. Returns the last result of the solver and whether that result is the
+    equilibrium.
 
     At a prescribed composition, each exchange of composition sets lowers the Gibbs energy. At a prescribed chemical
     potential, an exchange does not always lower the Gibbs energy, and the solver can stop on a branch where
     candidates stay below the hyperplane after each exchange. If candidates come back after
     ROUNDS_BEFORE_COMPOSITION_SEARCH rounds, the search continues by composition (at_prescribed_potential).
-
-    Parameters
-    ----------
-    absent_elements : memoryview of int
-        The absent elements of the conditions (ConditionRows.absent_element_indices)
-    last_searches : dict
-        Phase name to the largest driving force and the chemical potentials of the last candidate search of the phase
-        (add_candidates). The function adds to it.
-    grid_at_state_variables : bool
-        True if the energies of the grid are at the state variables of the conditions. False if a state variable is
-        free. Then the grid points do not have a lower convex hull at the conditions.
     """
-    cdef int MAX_ROUNDS = 20
-    cdef int ROUNDS_BEFORE_COMPOSITION_SEARCH = 2
-    cdef int round_idx
+    MAX_ROUNDS = 20
+    ROUNDS_BEFORE_COMPOSITION_SEARCH = 2
     potential_conditions = [key for key in conditions if isinstance(key, ChemicalPotential)]
     for round_idx in range(MAX_ROUNDS):
         result = solver.solve(composition_sets, conditions)
         chemical_potentials = np.array(result.chemical_potentials)
         # If the composition sets cannot reach an equilibrium, a composition set is missing too. Each configuration
         # below their hyperplane gives the next solve more composition sets.
-        if not (np.all(np.isfinite(chemical_potentials)) and add_candidates(
-                composition_sets, phase_records, grid, current_idx, chemical_potentials, absent_elements,
-                state_variables, conditions, work, last_searches, verbose)):
+        if not (np.all(np.isfinite(chemical_potentials)) and
+                search.add_candidates(composition_sets, chemical_potentials)):
             return result, result.converged
-        if grid_at_state_variables and len(potential_conditions) == 0:
-            lower_hull(composition_sets, conditions, phase_records, grid, current_idx, state_variables, work)
+        if search.grid_at_state_variables and len(potential_conditions) == 0:
+            search.lower_hull(composition_sets, conditions)
         if len(potential_conditions) == 1 and len(set(potential_conditions[0].species.constituents) - {'VA'}) == 1 \
                 and round_idx >= ROUNDS_BEFORE_COMPOSITION_SEARCH and not at_prescribed_potential(
-                composition_sets, conditions, potential_conditions[0], solver, phase_records, grid, current_idx,
-                state_variables, absent_elements, work, last_searches, verbose, grid_at_state_variables):
+                composition_sets, conditions, potential_conditions[0], solver, search):
             break
     return result, False
 
 
 def at_prescribed_potential(list composition_sets, object conditions, object potential, object solver,
-                            object phase_records, object grid, object current_idx, double[::1] state_variables,
-                            const int[::1] absent_elements, dict work, dict last_searches, bint verbose,
-                            bint grid_at_state_variables):
+                            CandidateSearch search):
     """
     Find the mole fraction of the component of `potential`, a chemical potential condition, at which the equilibrium at
     that prescribed mole fraction has the prescribed chemical potential. The search stops within POTENTIAL_TOLERANCE.
@@ -299,26 +322,23 @@ def at_prescribed_potential(list composition_sets, object conditions, object pot
     toward the side of the prescribed chemical potential, because the chemical potential of a component increases with
     its amount, also where composition sets enter and leave.
     """
-    cdef int MAX_STEPS = 50
-    cdef double POTENTIAL_TOLERANCE = 1e-2  # J/mol
+    MAX_STEPS = 50
+    POTENTIAL_TOLERANCE = 1e-2  # J/mol
     # The component of the potential is one element, or several atoms of one element, for example O2
     (element, multiplicity), = [(el, amount) for el, amount in potential.species.constituents.items() if el != 'VA']
-    cdef int component_idx = phase_records.nonvacant_elements.index(element)
-    cdef double target = float(conditions[potential]) / multiplicity
-    cdef double lower = MIN_COMPOSITION
-    cdef double upper = 1 - MIN_COMPOSITION - sum(float(value) for key, value in conditions.items()
-                                                  if isinstance(key, MoleFraction) and key.phase_name is None)
-    cdef double mole_fraction, residual
+    component_idx = search.phase_records.nonvacant_elements.index(element)
+    target = float(conditions[potential]) / multiplicity
+    cdef double lower = Conditions.minimum_composition
+    upper = 1 - Conditions.minimum_composition - sum(float(value) for key, value in conditions.items()
+                                                     if isinstance(key, MoleFraction) and key.phase_name is None)
     closed = OrderedDict((key, value) for key, value in conditions.items() if key is not potential)
-    mole_fraction = MoleFraction(potential.species).compute_property(composition_sets, conditions, None)[0]
+    mole_fraction = float(MoleFraction(potential.species).compute_property(composition_sets, conditions, None)[0])
     for _ in range(MAX_STEPS):
         closed[MoleFraction(potential.species)] = mole_fraction
-        if grid_at_state_variables:
+        if search.grid_at_state_variables:
             # The composition sets were found at another composition
-            lower_hull(composition_sets, closed, phase_records, grid, current_idx, state_variables, work)
-        result, converged = equilibrate(composition_sets, closed, solver, phase_records, grid, current_idx,
-                                        state_variables, absent_elements, work, last_searches, verbose,
-                                        grid_at_state_variables)
+            search.lower_hull(composition_sets, closed)
+        result, converged = equilibrate(composition_sets, closed, solver, search)
         residual = target - result.chemical_potentials[component_idx]
         if not converged or abs(residual) < POTENTIAL_TOLERANCE:
             return converged
@@ -362,9 +382,9 @@ def _solve_eq_at_conditions(properties, phase_records, grid, conds_keys, state_v
     cdef double phase_amt, system_amount, driving_force
     cdef int phase_idx
     cdef bint converged
-    cdef PhaseRecord phase_record
     cdef CompositionSet compset
     cdef np.ndarray[ndim=1, dtype=np.float64_t] chemical_potentials
+    cdef CandidateSearch search
     iter_solver = solver if solver is not None else Solver(verbose=verbose, remove_metastable=True)
 
     # Factored out via profiling
@@ -375,6 +395,7 @@ def _solve_eq_at_conditions(properties, phase_records, grid, conds_keys, state_v
     prop_Y_values = properties.Y
     prop_GM_values = properties.GM
     str_state_variables = [str(k) for k in state_variables if str(k) in grid.coords.keys()]
+    grid_at_state_variables = len(str_state_variables) == len(state_variables)
     it = np.nditer(prop_GM_values, flags=['multi_index'])
     work = {}  # phase name -> CompsetState, reused for every refinement of the phase
 
@@ -394,6 +415,8 @@ def _solve_eq_at_conditions(properties, phase_records, grid, conds_keys, state_v
         state_variable_values = np.array(state_variable_values)
         chemical_potentials = prop_MU_values[it.multi_index]
         absent_elements = condition_rows(cur_conds, phase_records, chemical_potentials).absent_element_indices
+        search = CandidateSearch(phase_records, grid, curr_idx, state_variable_values, cur_conds, absent_elements, work,
+                                 grid_at_state_variables, verbose)
         composition_sets = []
         for phase_idx, phase_name in enumerate(prop_Phase_values[it.multi_index]):
             if phase_name == '' or phase_name == '_FAKE_':
@@ -407,11 +430,11 @@ def _solve_eq_at_conditions(properties, phase_records, grid, conds_keys, state_v
                 phase_amt = 0
             # The amounts of the starting point are fractions (lower_hull)
             phase_amt *= float(cur_conds.get(SystemMolesType(), 1.0))
-            compset = new_composition_set(phase_record, sfx, phase_amt, state_variable_values, cur_conds, work)
+            compset = search.new_composition_set(str(phase_name), sfx, phase_amt)
             if not iter_solver.ignore_convergence:
                 # Each grid point of the starting point goes to its minimum at the starting chemical potentials. Grid
                 # points of a phase that reach the same state are one composition set (same_state).
-                driving_force = refine(compset, chemical_potentials, absent_elements, work[phase_name])
+                driving_force = search.refine(compset, chemical_potentials)
                 other = same_state(compset, driving_force, composition_sets, chemical_potentials)
                 if other is None:
                     composition_sets.append(compset)
@@ -423,10 +446,8 @@ def _solve_eq_at_conditions(properties, phase_records, grid, conds_keys, state_v
         if len(composition_sets) > 0 and not converged:
             if not any(isinstance(key, ChemicalPotential) for key in cur_conds):
                 # The refined points of the starting hull have their own hull, and that hull does not need the grid
-                lower_hull(composition_sets, cur_conds, phase_records, None, curr_idx, state_variable_values, work)
-            result, converged = equilibrate(composition_sets, cur_conds, iter_solver, phase_records, grid, curr_idx,
-                                            state_variable_values, absent_elements, work, {}, verbose,
-                                            len(str_state_variables) == len(state_variables))
+                search.lower_hull(composition_sets, cur_conds, with_grid=False)
+            result, converged = equilibrate(composition_sets, cur_conds, iter_solver, search)
             chemical_potentials[:] = result.chemical_potentials
         if converged:
             system_amount = sum(compset.NP for compset in composition_sets)

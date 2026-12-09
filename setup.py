@@ -17,12 +17,12 @@ if os.getenv('CYTHON_COVERAGE', False):
 CYTHON_EXTENSION_INCLUDES = ['.', np.get_include()]
 CYTHON_EXTENSION_MODULES = [
     Extension('pycalphad.core.hyperplane', sources=['pycalphad/core/hyperplane.pyx'], define_macros=CYTHON_DEFINE_MACROS),
-    Extension('pycalphad.core.eqsolver', sources=['pycalphad/core/eqsolver.pyx'], define_macros=CYTHON_DEFINE_MACROS),
     Extension('pycalphad.core.phase_rec', sources=['pycalphad/core/phase_rec.pyx'], define_macros=CYTHON_DEFINE_MACROS),
     Extension('pycalphad.core.composition_set', sources=['pycalphad/core/composition_set.pyx'], define_macros=CYTHON_DEFINE_MACROS),
     Extension('pycalphad.core.tolerances', sources=['pycalphad/core/tolerances.pyx'], define_macros=CYTHON_DEFINE_MACROS),
     Extension('pycalphad.core.linalg', sources=['pycalphad/core/linalg.pyx'], define_macros=CYTHON_DEFINE_MACROS),
     Extension('pycalphad.core.compset_refinement', sources=['pycalphad/core/compset_refinement.pyx'], define_macros=CYTHON_DEFINE_MACROS),
+    Extension('pycalphad.core.global_minimization', sources=['pycalphad/core/global_minimization.pyx'], define_macros=CYTHON_DEFINE_MACROS),
     Extension('pycalphad.core.minimizer', sources=['pycalphad/core/minimizer.pyx'], define_macros=CYTHON_DEFINE_MACROS),
 ]
 

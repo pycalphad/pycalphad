@@ -60,14 +60,6 @@ pycalphad.core.constraints module
    :show-inheritance:
    :undoc-members:
 
-pycalphad.core.eqsolver module
-------------------------------
-
-.. automodule:: pycalphad.core.eqsolver
-   :members:
-   :show-inheritance:
-   :undoc-members:
-
 pycalphad.core.equilibrium module
 ---------------------------------
 
@@ -80,6 +72,14 @@ pycalphad.core.errors module
 ----------------------------
 
 .. automodule:: pycalphad.core.errors
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+pycalphad.core.global\_minimization module
+------------------------------------------
+
+.. automodule:: pycalphad.core.global_minimization
    :members:
    :show-inheritance:
    :undoc-members:

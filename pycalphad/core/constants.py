@@ -27,7 +27,7 @@ MAX_ENDMEMBER_PAIRS = 5000 # ~100 endmembers
 MAX_EXTRA_POINTS = 90000
 # The starting grid of an equilibrium calculation has STARTING_GRID_DENSITY points per internal degree of freedom of a
 # phase, and STARTING_GRID_LINE_POINTS points on each line between two endmembers of a phase. The solver minimizes the
-# grid points with the largest driving forces (eqsolver.add_candidates), so the grid need not be dense near a minimum.
+# grid points with the largest driving forces (CandidateSearch.add_candidates), so the grid need not be dense near a minimum.
 STARTING_GRID_DENSITY = 60
 STARTING_GRID_LINE_POINTS = 8
 # Energy (J/mol) of the fictitious points of a starting grid, one for each pure component, which are above each phase
