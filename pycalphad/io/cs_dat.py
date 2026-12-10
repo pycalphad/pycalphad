@@ -596,8 +596,14 @@ class Phase_SUBI(PhaseBase):
                                           f"Gibbs energies that are not proportional to the charges of their cations.")
             dbf.add_parameter("G", self.phase_name, [[neutral]], 0, copies[0], force_insert=False)
 
+        neutrals = {sp.name for sp in anions if sp.charge == 0 and sp != v.Species("VA")}
         for excess_param in self.excess_parameters:
-            excess_param.insert(dbf, self.phase_name, constituent_array, excess_coefficient_idxs)
+            const_array = excess_param.constituent_array(constituent_array)
+            if neutrals.issuperset(const_array[1]):
+                # A cation in a parameter of only neutral species is a placeholder
+                const_array = const_array[1:]
+            dbf.add_parameter("L", self.phase_name, const_array, excess_param.parameter_order,
+                              excess_param.expr(excess_coefficient_idxs), force_insert=False)
 
 
 @dataclass
