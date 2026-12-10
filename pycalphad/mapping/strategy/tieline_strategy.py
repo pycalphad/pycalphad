@@ -12,7 +12,6 @@ import numpy as np
 
 from pycalphad import Database, variables as v
 from pycalphad.core.composition_set import CompositionSet
-from pycalphad.core.condition_rows import condition_rows
 from pycalphad.property_framework.computed_property import LinearCombination
 
 from pycalphad.mapping.primitives import Node, Point, ExitHint, Direction, MIN_COMPOSITION, _eq_compset
@@ -185,12 +184,9 @@ class TielineStrategy(MapStrategy):
         # prescribed fraction of another component keeps the tie-lines in the plane only if each phase has that
         # fraction. A fraction of zero of a component whose elements no other component has is not a row but an absent
         # component.
-        off_axes = {key: value for key, value in self.conditions.items()
-                    if isinstance(key, (v.MoleFraction, v.MassFraction)) and key not in self.axis_vars}
-        rows = condition_rows(off_axes, self.phase_records)
-        if len(rows.fraction_names) > 0:
+        if len(self.fixed_fractions) > 0:
             raise ValueError(f"The tie-lines of a TielineStrategy are in the plane of its axes, but the conditions "
-                             f"{list(rows.fraction_names)} do not keep them there. Prescribe the chemical potentials of "
+                             f"{list(self.fixed_fractions)} do not keep them there. Prescribe the chemical potentials of "
                              f"these components in their place, or use IsoplethStrategy.")
         if self.num_potential_condition == 0:
             # The dependent composition variable is the mole fraction of the component without a condition on its
