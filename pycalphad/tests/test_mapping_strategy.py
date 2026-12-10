@@ -1628,6 +1628,43 @@ def test_miscibility_gap_zpf_line_ends_at_critical_point(load_database):
     assert all(np.argmax(T) in (0, len(T) - 1) for T in Ts)
 
 
+@select_database("crtiv_ghosh.tdb")
+def test_isopleth_zpf_line_continues_past_plait_point(load_database):
+    """
+    The isopleth at X(V) = 0.34 goes through the bcc miscibility gap of Cr-Ti-V, and the map starts from one boundary
+    point. Near the top of the gap, the free bcc passes the fixed bcc at a plait point, and the zpf line continues down
+    the other side of the gap to 600 K.
+    """
+    dbf = load_database()
+    comps = ["CR", "TI", "V", "VA"]
+    conds = {v.N: 1, v.P: 101325, v.T: (600, 1100, 10), v.X("V"): 0.34, v.X("TI"): (0, 0.66, 0.02)}
+    strategy = IsoplethStrategy(dbf, comps, ["BCC_A2"], conds)
+    step = StepStrategy(dbf, comps, ["BCC_A2"], {**conds, v.X("TI"): 0.1}, models=strategy.models, phase_record_factory=strategy.phase_records)
+    step.do_map()
+    strategy.add_starting_points_from_step(step)
+    strategy.do_map()
+    ends = sorted(zpf_line.get_var_list(v.X("TI"))[-1] for zpf_line in strategy.zpf_lines if zpf_line.get_var_list(v.T)[-1] == 600)
+    np.testing.assert_allclose(ends, [0.0667466, 0.602055], atol=1e-6)
+
+
+@select_database("Cr-Fe-Ni_shallow_bcc.tdb")
+def test_isopleth_zpf_line_continues_past_tip_of_three_phase_region(load_database):
+    """
+    In the isopleth at X(NI) = 0.15, the bcc + bcc + bcc region ends at a tip near 358.7 K, where the fixed bcc passes a
+    free bcc. The zpf line from the boundary at X(CR) = 0.7 continues over the tip and down the other boundary to 300 K.
+    """
+    dbf = load_database()
+    comps = ["CR", "FE", "NI", "VA"]
+    conds = {v.N: 1, v.P: 101325, v.T: (300, 380, 10), v.X("NI"): 0.15, v.X("CR"): (0.5, 0.85, 0.01)}
+    strategy = IsoplethStrategy(dbf, comps, ["BCC_A2"], conds)
+    step = StepStrategy(dbf, comps, ["BCC_A2"], {**conds, v.X("CR"): 0.7}, models=strategy.models, phase_record_factory=strategy.phase_records)
+    step.do_map()
+    strategy.add_starting_points_from_step(step)
+    strategy.do_map()
+    end = max((zpf_line.get_var_list(v.X("CR"))[-1], zpf_line.get_var_list(v.T)[-1]) for zpf_line in strategy.zpf_lines)
+    np.testing.assert_allclose(end, [0.830196, 300], atol=1e-6)
+
+
 @select_database("Al-Cu-Y.tdb")
 def test_component_at_zero_stays_absent(load_database):
     """

@@ -551,6 +551,11 @@ def check_similar_phase_composition(zpf_line: ZPFLine, step_results: tuple[Point
     If two composition sets of the same phase are close in composition, or swapped sides since the previous point
     (the zpf line passed a critical point), then the zpf line ends, so that the two composition sets do not merge
 
+    Past a critical point, the zpf line goes over points of the map again with the two composition sets exchanged, if
+    both composition sets are free, or if the tie-lines are in the plane of the axes, where the map has the fixed
+    composition set too. On other zpf lines, such as the zpf lines of an isopleth, the zpf line continues past the point
+    where a fixed composition set passes a free composition set
+
     If the composition are the same, it can result in ill-defined matrices in the solver
 
     2 possible outcomes
@@ -584,7 +589,8 @@ def check_similar_phase_composition(zpf_line: ZPFLine, step_results: tuple[Point
             diff = np.asarray(comp_sets[i].X) - np.asarray(comp_sets[j].X)
             same_comp = np.allclose(diff, 0, atol=10*COMP_DIFFERENCE_TOL)
             crossed = len(prev_comp_sets) == len(comp_sets) and np.dot(diff, np.asarray(prev_comp_sets[i].X) - np.asarray(prev_comp_sets[j].X)) < 0
-            if same_comp or crossed:
+            retraces = kwargs["tielines_in_plane"] or not (comp_sets[i].fixed or comp_sets[j].fixed)
+            if (same_comp or crossed) and retraces:
                 zpf_line.status = ZPFState.REACHED_LIMIT
                 _log.info(f"Two composition sets have the same composition or passed a critical point. Ending ZPF line. {comp_sets[i]}, {comp_sets[j]}")
                 return None
