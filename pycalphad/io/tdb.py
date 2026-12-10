@@ -144,33 +144,16 @@ class TCCommand(CaselessKeyword): #pylint: disable=R0903
     """
     Parser element for dealing with Thermo-Calc command abbreviations.
     """
+    # Only whitespace ends a keyword, or the '(' after a parameter type
+    _keyword = re.compile(r'[^\s(]+')
+
     def parseImpl(self, instring, loc, doActions=True):
-        # Find the end of the keyword by searching for an end character
-        start = loc
-        endchars = ' ():,'
-        loc = -1
-        for charx in endchars:
-            locx = instring.find(charx, start)
-            if locx != -1:
-                # match the end-character closest to the start character
-                if loc != -1:
-                    loc = min(loc, locx)
-                else:
-                    loc = locx
-        # if no end character found, just match the whole thing
-        if loc == -1:
-            loc = len(instring)
-        try:
-            res = expand_keyword([self.match], instring[start:loc])
-            if len(res) > 1:
-                self.errmsg = '{0!r} is ambiguous: matches {1}' \
-                    .format(instring[start:loc], res)
-                raise ParseException(instring, loc, self.errmsg, self)
-            # res[0] is the unambiguous expanded keyword
-            # in principle, res[0] == self.match
-            return loc, res[0]
-        except ValueError:
-            pass
+        word = self._keyword.match(instring, loc)
+        if word is not None:
+            try:
+                return word.end(), expand_keyword([self.match], word[0])[0]
+            except ValueError:
+                pass
         raise ParseException(instring, loc, self.errmsg, self)
 
 def _tdb_grammar(): #pylint: disable=R0914
@@ -211,8 +194,8 @@ def _tdb_grammar(): #pylint: disable=R0914
     cmd_defsysdef = TCCommand('DEFINE_SYSTEM_DEFAULT') + SkipTo(LineEnd())
     # DEFAULT_COMMAND
     cmd_defcmd = TCCommand('DEFAULT_COMMAND') + SkipTo(LineEnd())
-    # DATABASE_INFO
-    cmd_database_info = TCCommand('DATABASE_INFO') + SkipTo(LineEnd())
+    # DATABASE_INFORMATION
+    cmd_database_info = TCCommand('DATABASE_INFORMATION') + SkipTo(LineEnd())
     # VERSION_DATE
     cmd_version_date = TCCommand('VERSION_DATE') + SkipTo(LineEnd())
     # REFERENCE_FILE
@@ -528,7 +511,7 @@ _TDB_PROCESSOR = {
     'DEFINE_SYSTEM_DEFAULT': _unimplemented,
     'ASSESSED_SYSTEMS': _unimplemented,
     'DEFAULT_COMMAND': _unimplemented,
-    'DATABASE_INFO': _unimplemented,
+    'DATABASE_INFORMATION': _unimplemented,
     'VERSION_DATE': _unimplemented,
     'REFERENCE_FILE': _unimplemented,
     'ADD_REFERENCES': _unimplemented,
@@ -1075,7 +1058,7 @@ def read_tdb(dbf, fd):
     # Remove everything after command delimiter, but keep the delimiter so we can split later
     splitlines = [k.split('!')[0] + ('!' if len(k.split('!')) > 1 else '') for k in splitlines]
     # Combine everything back together
-    lines = ' '.join(splitlines)
+    lines = ' '.join(splitlines).rstrip()
     # Now split by the command delimeter
     commands = lines.split('!')
 

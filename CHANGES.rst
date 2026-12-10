@@ -7,6 +7,7 @@ Development
 Fixes
 ^^^^^
 * Fixes a bug where the IHJ magnetic energy was zero when the temperature was exactly equal to the Curie or Néel temperature (:issue:`809`)
+* Fixes a bug where the full ``DATABASE_INFORMATION`` TDB keyword could not be read. TDB keywords now end only at whitespace (:issue:`228`)
 
 0.12.1 (2026-12-15)
 -------------------

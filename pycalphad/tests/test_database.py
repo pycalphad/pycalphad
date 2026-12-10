@@ -190,6 +190,20 @@ def test_tdb_content_after_line_end_is_neglected():
     test_dbf = Database.from_string(tdb_line_ending_str, fmt='tdb')
     assert len(test_dbf._parameters) == 3
 
+def test_database_information_text_on_several_lines():
+    "DATABASE_INFORMATION text can be on several lines, but whitespace must follow the keyword (gh-228)."
+    tdb = """
+     ELEMENT FE   BCC_A2              5.5847E+01  4.4890E+03  2.7280E+01!
+     ELEMENT TI   HCP_A3              4.7880E+01  4.8240E+03  3.0720E+01!
+     PHASE TIM_B2  % 2 1 1 !
+     CONSTITUENT TIM_B2 :TI:FE: !
+     PARAMETER G(TIM_B2,TI:FE;0) 298.15 -6.0E+04+243*T-44.9929*T*LN(T)-8.43E-03*T**2+1.02E+05*T**(-1); 6000 N !
+    """
+    info = "DATABASE_INFORMATION\n Ti alloys'\n Yan and Olson 2016 !\n"
+    assert Database.from_string(info + tdb, fmt='tdb') == Database.from_string(tdb, fmt='tdb')
+    with pytest.raises(ParseException):
+        Database.from_string("DATABASE_INFO'\n'\n'\n!\n" + tdb, fmt='tdb')
+
 @pytest.fixture
 def _testwritetdb():
     fname = 'testwritedb.tdb'
