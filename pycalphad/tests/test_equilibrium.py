@@ -1652,6 +1652,17 @@ def test_solver_two_orderings_at_one_composition_do_not_share_the_amount(load_da
 
 @pytest.mark.solver
 @select_database("halite_tivo.tdb")
+def test_eq_cations_without_anions_stay_at_the_lower_limit(load_database):
+    "Halite without oxygen has no anion to balance its cations, so it is (Ti,V,Va)(Va)."
+    dbf = load_database()
+    conds = {v.N: 1, v.P: 101325, v.T: 1500, v.X("V"): 0.4}
+    eq = equilibrium(dbf, ["TI", "V", "VA"], ["HALITE_B1"], conds)
+    # The minimum of GM of (Ti,V,Va)(Va) over the vacancy fraction of the first sublattice
+    assert_allclose(eq.GM.values.squeeze(), -81397.30082, atol=1e-4)
+
+
+@pytest.mark.solver
+@select_database("halite_tivo.tdb")
 def test_eq_steps_that_make_up_for_held_constituents_are_not_steps(load_database):
     """
     In halite with Ti+2 and Ti+3 at the lower limit, V+3 and O-2 at 2e-5 do not keep a step that makes up for the charge

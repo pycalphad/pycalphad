@@ -254,17 +254,41 @@ cdef bint hold_constituents(CompsetState csst, double[::1] y) noexcept nogil:
 
 
 @cython.boundscheck(False)
+cdef bint cannot_increase(CompsetState csst, int k) noexcept nogil:
+    """
+    Whether a constraint of the held constituent k has only held constituents, with coefficients of one sign. Then no
+    step that keeps the constraint increases k, because the other constituents of the constraint cannot decrease. An
+    example is the charge balance of the cations of a phase without anions. That constraint has no multiplier in
+    limit_step, because the constraint is empty without the held constituents.
+    """
+    cdef int num_dof = csst.delta_y.shape[0]
+    cdef int j, row
+    cdef double coefficient
+    cdef bint one_sign
+    for row in range(num_dof, csst.free_phase_matrix.shape[0]):
+        coefficient = csst.free_phase_matrix[row, k]
+        one_sign = coefficient != 0
+        for j in range(num_dof):
+            if csst.free_phase_matrix[row, j] != 0:
+                one_sign = one_sign and csst.held[j] == 1 and csst.free_phase_matrix[row, j] * coefficient > 0
+        if one_sign:
+            return True
+    return False
+
+
+@cython.boundscheck(False)
 cdef bint release_constituents(CompsetState csst) noexcept nogil:
     """
-    Release the held constituents whose gradient, with the curvature and the multipliers of limit_step, is negative. A
-    released constituent is not held again in this evaluation. Returns whether one was released.
+    Release the held constituents whose gradient, with the curvature and the multipliers of limit_step, is negative,
+    unless no step can increase them (cannot_increase). A released constituent is not held again in this evaluation.
+    Returns whether one was released.
     """
     cdef int num_dof = csst.delta_y.shape[0]
     cdef int j, k
     cdef double own_gradient
     cdef bint changed = False
     for k in range(num_dof):
-        if csst.held[k] == 1:
+        if csst.held[k] == 1 and not cannot_increase(csst, k):
             own_gradient = csst.gradient[k]
             for j in range(num_dof):
                 if not csst.held[j]:
