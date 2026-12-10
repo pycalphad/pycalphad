@@ -6,6 +6,7 @@ correct abstract syntax tree for the energy.
 import pytest
 from importlib.resources import files
 from symengine import S
+from tinydb import where
 from pycalphad import Database, Model, ReferenceState
 from pycalphad.tests.fixtures import select_database, load_database
 import pycalphad.tests.databases
@@ -1923,6 +1924,72 @@ def test_higher_order_reciprocal_parameter():
         v.T: T
     }
     check_output(mod, subs_dict, 'GM', -12817.416, mode='sympy')
+
+
+ORDER_TEST_TDB = """
+ELEMENT AL BLANK 0 0 0 !
+ELEMENT CO BLANK 0 0 0 !
+ELEMENT CR BLANK 0 0 0 !
+ELEMENT FE BLANK 0 0 0 !
+PHASE ORDER3 % 2 1 1 !
+CONSTITUENT ORDER3 :AL,CO,CR,FE:AL,CO,CR,FE: !
+PARAMETER G(ORDER3,AL,CO,CR:AL,CO;0) 298.15 100000; 6000 N !
+PHASE ORDER4 % 2 1 1 !
+CONSTITUENT ORDER4 :AL,CO,CR,FE:AL,CO,CR,FE: !
+PARAMETER G(ORDER4,AL,CO,CR:AL,CO,CR;0) 298.15 1000000; 6000 N !
+PHASE ORDER3_DEGREE1 % 2 1 1 !
+CONSTITUENT ORDER3_DEGREE1 :AL,CO,CR,FE:AL,CO,CR,FE: !
+PARAMETER G(ORDER3_DEGREE1,AL,CO,CR:AL,CO;1) 298.15 100000; 6000 N !
+PHASE TERNARY_DEGREE0 % 1 1 !
+CONSTITUENT TERNARY_DEGREE0 :AL,CO,CR,FE: !
+PARAMETER G(TERNARY_DEGREE0,AL,CO,CR;0) 298.15 100000; 6000 N !
+PHASE TERNARY_DEGREES012 % 1 1 !
+CONSTITUENT TERNARY_DEGREES012 :AL,CO,CR,FE: !
+PARAMETER G(TERNARY_DEGREES012,AL,CO,CR;0) 298.15 100000; 6000 N !
+PARAMETER L(TERNARY_DEGREES012,AL,CO,CR;1) 298.15 200000; 6000 N !
+PARAMETER L(TERNARY_DEGREES012,AL,CO,CR;2) 298.15 300000; 6000 N !
+PHASE MOBILITY % 1 1 !
+CONSTITUENT MOBILITY :AL,CO,CR,FE: !
+PARAMETER MQ(MOBILITY&AL,AL,CO,CR;0) 298.15 100000; 6000 N !
+PARAMETER MQ(MOBILITY&CO,AL,CO,CR;0) 298.15 200000; 6000 N !
+"""
+
+
+def test_constituent_arrays_beyond_second_order():
+    """A constituent array of order 3 or 4 is composition independent, and a degree above 0 raises (gh-179)."""
+    dbf = Database(ORDER_TEST_TDB)
+    y = {"AL": (0.1, 0.5), "CO": (0.2, 0.2), "CR": (0.4, 0.2), "FE": (0.3, 0.1)}
+    # L0 times the site fractions of the array (Lukas, Fries and Sundman, Eq. 5.37), per formula unit of 2 atoms,
+    # is 100000*(0.1*0.2*0.4)*(0.5*0.2) = 80 for order 3 and 1000000*(0.1*0.2*0.4)*(0.5*0.2*0.2) = 160 for order 4
+    for phase_name, gm in (("ORDER3", 40), ("ORDER4", 80)):
+        mod = Model(dbf, ["AL", "CO", "CR", "FE"], phase_name)
+        mod.models["idmix"] = 0
+        subs_dict = {v.Y(phase_name, subl, el): ys[subl] for el, ys in y.items() for subl in range(2)}
+        subs_dict[v.T] = 1000
+        check_output(mod, subs_dict, "GM", gm)
+    with pytest.raises(ValueError):
+        Model(dbf, ["AL", "CO", "CR", "FE"], "ORDER3_DEGREE1")
+
+
+def test_ternary_parameter_degrees():
+    """Ternary degrees 0, 1 and 2 give v_A*L0 + v_B*L1 + v_C*L2, and degree 0 alone is composition independent (gh-179)."""
+    dbf = Database(ORDER_TEST_TDB)
+    y = {"AL": 0.1, "CO": 0.2, "CR": 0.4, "FE": 0.3}
+    # Only degree 0 gives L0*y_A*y_B*y_C = 100000*(0.1*0.2*0.4) = 800 (Lukas, Fries and Sundman, Section 9.7).
+    # v_i = y_i + (1 - 0.1 - 0.2 - 0.4)/3 gives v = (0.2, 0.3, 0.5) for AL, CO, CR (Eq. 5.69). The G and L parameters
+    # are the degrees of one array, so (0.1*0.2*0.4)*(100000*0.2 + 200000*0.3 + 300000*0.5) = 1840 (Eq. 5.68).
+    for phase_name, gm in (("TERNARY_DEGREE0", 800), ("TERNARY_DEGREES012", 1840)):
+        mod = Model(dbf, ["AL", "CO", "CR", "FE"], phase_name)
+        mod.models["idmix"] = 0
+        subs_dict = {v.Y(phase_name, 0, el): yi for el, yi in y.items()}
+        subs_dict[v.T] = 1000
+        check_output(mod, subs_dict, "GM", gm)
+    # MQ for CO is not a degree of MQ for AL, so MQ for AL has only degree 0 and is composition independent
+    mod = Model(dbf, ["AL", "CO", "CR", "FE"], "MOBILITY")
+    query = (where("phase_name") == "MOBILITY") & (where("parameter_type") == "MQ") & \
+            (where("diffusing_species") == v.Species("AL"))
+    mq = mod.redlich_kister_sum(dbf.phases["MOBILITY"], dbf.search, query)
+    assert float(mq.xreplace({v.Y("MOBILITY", 0, el): yi for el, yi in y.items()})) == pytest.approx(800)
 
 
 
