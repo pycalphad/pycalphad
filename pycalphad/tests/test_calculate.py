@@ -26,6 +26,20 @@ def test_surface(load_database):
                 T=1273., mode='numpy')
 
 
+@select_database("alzn_mey.tdb")
+def test_grid_points_is_the_number_of_points_between_two_endmembers(load_database):
+    "grid_points=n puts n points between two endmembers, as grid_points=True puts pdens of them."
+    dbf = load_database()
+
+    def points(grid_points):
+        y = calculate(dbf, ['AL', 'ZN'], 'LIQUID', T=300, P=101325, pdens=3, grid_points=grid_points).Y.values
+        y = y.reshape(-1, y.shape[-1])
+        return len(y), len(np.unique(y, axis=0))
+    # Two endmembers, pdens points of the sample of one degree of freedom, then the line between the endmembers
+    assert [points(grid_points) for grid_points in (False, True, 7)] == [(2 + 3, 2 + 3), (2 + 3 + 3, 2 + 3 + 1),
+                                                                        (2 + 3 + 7, 2 + 3 + 7)]
+
+
 @select_database("alcrni.tdb")
 def test_unknown_model_attribute(load_database):
     "Sampling an unknown model attribute raises exception."
@@ -62,13 +76,17 @@ def test_issue116(load_database):
     result_three_values = result_three.GM.values
     np.testing.assert_array_equal(np.squeeze(result_one_values), np.squeeze(result_two_values))
     np.testing.assert_array_equal(np.squeeze(result_one_values), np.squeeze(result_three_values))
-    # N is added automatically
-    assert len(result_one_values.shape) == 3  # N, T, points
+    # N is not a coordinate of calculate(). Only P and T are coordinates.
+    # An explicit N kwarg is ignored (filtered out) and does not add a dimension.
+    assert len(result_one_values.shape) == 2  # T, points
     assert result_one_values.shape[0] == 1
-    assert len(result_two_values.shape) == 4  # N, P, T, points
-    assert result_two_values.shape[:3] == (1, 1, 1)
-    assert len(result_three_values.shape) == 4  # N, P, T, points
-    assert result_three_values.shape[:3] == (1, 1, 1)
+    assert len(result_two_values.shape) == 3  # P, T, points
+    assert result_two_values.shape[:2] == (1, 1)
+    assert len(result_three_values.shape) == 3  # P, T, points (N ignored)
+    assert result_three_values.shape[:2] == (1, 1)
+    # N is not a coordinate of the calculate() output
+    assert 'N' not in result_one.coords
+    assert 'N' not in result_three.coords
 
     # NOT passing temperature when temperature is required by the Model raises
     with pytest.raises(ConditionError):

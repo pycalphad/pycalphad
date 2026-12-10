@@ -4,8 +4,19 @@ import numpy as np
 
 from pycalphad import variables as v
 from pycalphad.core.composition_set import CompositionSet
+from pycalphad.core.condition_rows import condition_rows, fixed_composition_is_negative
+from pycalphad.core.constants import COMPOSITION_RESOLUTION
+from pycalphad.core.errors import ConditionError
 
-from pycalphad.mapping.primitives import Point, Node
+from pycalphad.mapping.primitives import Point, Node, MIN_COMPOSITION
+
+def is_composition(conditions: dict, phase_records) -> bool:
+    "Whether a composition of the elements meets the conditions on the fractions and amounts."
+    try:
+        rows = condition_rows(conditions, phase_records)
+    except ConditionError:
+        return False
+    return not fixed_composition_is_negative(*rows.of_mole_fractions())
 
 def degrees_of_freedom(point: Union[Point, Node], components: list[str], num_fixed_potentials: int):
     """
@@ -27,6 +38,14 @@ def degrees_of_freedom(point: Union[Point, Node], components: list[str], num_fix
     """
     non_va_comps = len({str(c) for c in components} - {"VA"})
     return non_va_comps + 2 - len(point.stable_composition_sets) - num_fixed_potentials
+
+def step_limits(axis_var: v.StateVariable, axis_lims: tuple[float]):
+    """
+    Lowest and highest value that a step along the axis goes to. Compositions stay MIN_COMPOSITION inside their axis
+    limits, so that no step goes to a pure component.
+    """
+    offset = 0 if is_state_variable(axis_var) else MIN_COMPOSITION
+    return min(axis_lims) + offset, max(axis_lims) - offset
 
 def is_state_variable(var: v.StateVariable):
     """
@@ -83,11 +102,19 @@ def _sort_axis_by_state_vars(axis_vars: list[v.StateVariable]):
 def _update_global_conditions(point: Point):
     """
     Recomputes the global conditions of point from its composition sets
+
+    A fraction of the system within COMPOSITION_RESOLUTION of zero or one is zero or one, as in Conditions. The lower
+    limit of the site fractions gives a component with no amount a mole fraction smaller than COMPOSITION_RESOLUTION, so
+    the component stays absent.
     """
     for key in point.global_conditions:
         if not isinstance(key, v.ChemicalPotential):
             # copying chemical potentials that were conditions from the solver can cause error accumulation.
-            point.global_conditions[key] = point.get_property(key)
+            value = point.get_property(key)
+            if isinstance(key, (v.MoleFraction, v.MassFraction)) and key.phase_name is None:
+                value = np.where(np.abs(value) < COMPOSITION_RESOLUTION, 0.0, value)
+                value = np.where(np.abs(1 - value) < COMPOSITION_RESOLUTION, 1.0, value)
+            point.global_conditions[key] = value
 
 def _generate_point_with_fixed_cs(point: Point, cs_to_fix: CompositionSet, cs_to_free: CompositionSet):
     """

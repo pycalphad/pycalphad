@@ -13,7 +13,7 @@ from pycalphad.core.composition_set import CompositionSet
 from pycalphad.property_framework import as_property
 from pycalphad.property_framework.units import Q_, unit_conversion_context, to_display_units
 
-from pycalphad.mapping import StepStrategy, IsoplethStrategy, TielineStrategy, BinaryStrategy, TernaryStrategy, plot_step, plot_isopleth, plot_ternary
+from pycalphad.mapping import StepStrategy, IsoplethStrategy, TielineStrategy, BinaryStrategy, TernaryStrategy, LiquidusStrategy, plot_step, plot_isopleth, plot_ternary
 from pycalphad.mapping.starting_points import point_from_equilibrium
 from pycalphad.mapping.zpf_equilibrium import find_global_min_point
 from pycalphad.mapping.primitives import Point, Node, Direction, ZPFLine, ZPFState, _get_phase_specific_variable
@@ -33,11 +33,31 @@ NOTES:
     The current tests will not check if mapping created more phase regions than expected
 """
 
+# Toy A-B-C with a liquid miscibility gap (A-B) and fcc miscibility gaps (A-B, A-C, B-C)
+MISCIBILITY_GAPS_TDB = """
+    ELEMENT A BLANK 0 0 0 !
+    ELEMENT B BLANK 0 0 0 !
+    ELEMENT C BLANK 0 0 0 !
+    PHASE LIQUID % 1 1 !
+    CONSTITUENT LIQUID :A,B,C: !
+    PARAMETER L(LIQUID,A,B;0) 1 26000; 6000 N !
+    PARAMETER L(LIQUID,A,C;0) 1 -6000; 6000 N !
+    PARAMETER L(LIQUID,B,C;0) 1 -4000; 6000 N !
+    PHASE FCC_A1 % 1 1 !
+    CONSTITUENT FCC_A1 :A,B,C: !
+    PARAMETER G(FCC_A1,A;0) 1 -10000+10*T; 6000 N !
+    PARAMETER G(FCC_A1,B;0) 1 -9000+10*T; 6000 N !
+    PARAMETER G(FCC_A1,C;0) 1 -12000+10*T; 6000 N !
+    PARAMETER L(FCC_A1,A,B;0) 1 30000; 6000 N !
+    PARAMETER L(FCC_A1,A,C;0) 1 24000; 6000 N !
+    PARAMETER L(FCC_A1,B,C;0) 1 22000; 6000 N !
+    """
+
 @select_database("alcocrni.tdb")
 def test_binary_strategy(load_database):
     dbf = load_database()
 
-    ax, strategy = binplot(dbf, ["CR", "NI", "VA"], ['BCC_A2', 'FCC_A1', 'LIQUID'], conditions={v.T: (1500, 2200, 50), v.X("CR"): (0, 1, 0.05), v.P: 101325}, return_strategy=True)
+    ax, strategy = binplot(dbf, ["CR", "NI", "VA"], ['BCC_A2', 'FCC_A1', 'LIQUID'], conditions={v.T: (1500, 2200, 50), v.X("CR"): (0, 1, 0.05), v.P: 101325, v.N: 1}, return_strategy=True)
     #plt.show()
 
     # Two-phase regions intended to show up in the Cr-Ni system
@@ -59,12 +79,12 @@ def test_binary_strategy(load_database):
 
     num_nodes = len(strategy.node_queue.nodes)
     # Attempting to add node in single phase region will not add a new node
-    strategy.add_nodes_from_conditions({v.T: 1600, v.P: 101325, v.X('CR'): 0.3})
+    strategy.add_nodes_from_conditions({v.T: 1600, v.P: 101325, v.N: 1, v.X('CR'): 0.3})
     new_num_nodes = len(strategy.node_queue.nodes)
     assert new_num_nodes == num_nodes
 
     # Attempt to add node in two phase region. 2 will be created for positive and negative direction
-    strategy.add_nodes_from_conditions({v.T: 1600, v.P: 101325, v.X('CR'): 0.6})
+    strategy.add_nodes_from_conditions({v.T: 1600, v.P: 101325, v.N: 1, v.X('CR'): 0.6})
     new_num_nodes = len(strategy.node_queue.nodes)
     assert new_num_nodes == num_nodes + 2
 
@@ -72,7 +92,7 @@ def test_binary_strategy(load_database):
 def test_ternary_strategy(load_database):
     dbf = load_database()
 
-    ax, strategy = ternplot(dbf, ["CR", "TI", "V", "VA"], ['BCC_A2', 'HCP_A3', 'LAVES_C15'], conds={v.X("V"): (0, 0.2, 0.05), v.X("TI"): (0, 1, 0.05), v.T: 923, v.P: 101325}, return_strategy=True, label_nodes=True)
+    ax, strategy = ternplot(dbf, ["CR", "TI", "V", "VA"], ['BCC_A2', 'HCP_A3', 'LAVES_C15'], conds={v.X("V"): (0, 0.2, 0.05), v.X("TI"): (0, 1, 0.05), v.T: 923, v.P: 101325, v.N: 1}, return_strategy=True, label_nodes=True)
     #plt.show()
     desired_zpf_sets = [{"BCC_A2", "LAVES_C15"}, {"BCC_A2", "HCP_A3"}, {"HCP_A3", "LAVES_C15"}]
     desired_node_sets = [{"BCC_A2", "HCP_A3", "LAVES_C15"}]
@@ -92,18 +112,18 @@ def test_ternary_strategy(load_database):
 
     # Attempt to add node in single-phase region - no nodes added
     num_nodes = len(strategy.node_queue.nodes)
-    strategy.add_nodes_from_conditions({v.T: 923, v.P: 101325, v.X('CR'): 0.2, v.X('TI'): 0.2})
+    strategy.add_nodes_from_conditions({v.T: 923, v.P: 101325, v.N: 1, v.X('CR'): 0.2, v.X('TI'): 0.2})
     new_num_nodes = len(strategy.node_queue.nodes)
     assert new_num_nodes == num_nodes
 
     # Attempt to add node in two-phase region - two nodes added for pos/neg direction
-    strategy.add_nodes_from_conditions({v.T: 923, v.P: 101325, v.X('CR'): 0.4, v.X('TI'): 0.4})
+    strategy.add_nodes_from_conditions({v.T: 923, v.P: 101325, v.N: 1, v.X('CR'): 0.4, v.X('TI'): 0.4})
     new_num_nodes = len(strategy.node_queue.nodes)
     assert new_num_nodes == num_nodes + 2
 
     # Attempt to add node in three-phase region (force adding) - one node is added where directions are determined from the node
     num_nodes = len(strategy.node_queue.nodes)
-    strategy.add_nodes_from_conditions({v.T: 923, v.P: 101325, v.X('CR'): 0.129, v.X('TI'): 0.861}, force_add=True)
+    strategy.add_nodes_from_conditions({v.T: 923, v.P: 101325, v.N: 1, v.X('CR'): 0.129, v.X('TI'): 0.861}, force_add=True)
     new_num_nodes = len(strategy.node_queue.nodes)
     assert new_num_nodes == num_nodes + 1
 
@@ -118,6 +138,7 @@ def test_plot_ternary_without_tielines(load_database):
         v.X("TI"): (0, 1, 0.2),
         v.T: 2000,
         v.P: 101325,
+        v.N: 1,
     }
     strategy = TielineStrategy(dbf, comps, phases, conds)
 
@@ -132,7 +153,7 @@ def test_step_strategy_through_single_phase(load_database):
     dbf = load_database()
 
     # Step strategy through single phase regions
-    strategy = StepStrategy(dbf, ["CR", "NI", "VA"], ["BCC_A2", "FCC_A1", "LIQUID"], conditions={v.T: (1300, 2000, 10), v.X("CR"): 0.8, v.P: 101325})
+    strategy = StepStrategy(dbf, ["CR", "NI", "VA"], ["BCC_A2", "FCC_A1", "LIQUID"], conditions={v.T: (1300, 2000, 10), v.X("CR"): 0.8, v.P: 101325, v.N: 1})
     strategy.do_map()
 
     # Just check that plot_step runs without failing
@@ -182,7 +203,7 @@ def test_step_strategy_through_node(load_database):
     dbf = load_database()
 
     # Step strategy through single phase regions
-    strategy = StepStrategy(dbf, ["PB", "SN", "VA"], None, conditions={v.T: (425, 550, 5), v.X("SN"): 0.5, v.P: 101325})
+    strategy = StepStrategy(dbf, ["PB", "SN", "VA"], None, conditions={v.T: (425, 550, 5), v.X("SN"): 0.5, v.P: 101325, v.N: 1})
     strategy.do_map()
 
     # Just check that plot_step runs without failing
@@ -215,7 +236,7 @@ def test_unary_strategy(load_database):
     in pycalphad.mapping.zpf_equilibrium
     """
     dbf = load_database()
-    strategy = StepStrategy(dbf, ["CR", "VA"], ["BCC_A2", "LIQUID"], conditions={v.T: (2150, 2250, 10), v.P: 101325})
+    strategy = StepStrategy(dbf, ["CR", "VA"], ["BCC_A2", "LIQUID"], conditions={v.T: (2150, 2250, 10), v.P: 101325, v.N: 1})
     strategy.do_map()
     plot_step(strategy, v.T, 'CPM')
 
@@ -224,7 +245,7 @@ def test_isopleth_strategy(load_database):
     dbf = load_database()
     X_V = 0.2
 
-    strategy = IsoplethStrategy(dbf, ["CR", "TI", "V", "VA"], ["BCC_A2", "LIQUID"], conditions={v.T: (1500, 2100, 40), v.X("TI"): (0, 0.2, 0.05), v.X("V"): X_V, v.P: 101325})
+    strategy = IsoplethStrategy(dbf, ["CR", "TI", "V", "VA"], ["BCC_A2", "LIQUID"], conditions={v.T: (1500, 2100, 40), v.X("TI"): (0, 0.2, 0.05), v.X("V"): X_V, v.P: 101325, v.N: 1})
     strategy.do_map()
 
     # Check that plot_isopleth runs without fail
@@ -297,7 +318,7 @@ def test_isopleth_strategy_node_exit():
     comp_sets = []
     for p in phases:
         cs = CompositionSet(strategy.phase_records[p])
-        cs.update(np.array(phase_comps[p], dtype=np.float64), 0.25, np.array([1, 101325, 700], dtype=np.float64))
+        cs.update(np.array(phase_comps[p], dtype=np.float64), 0.25, np.array([101325, 700], dtype=np.float64))
         comp_sets.append(cs)
     comp_sets[0].fixed = True
     comp_sets[1].fixed = True
@@ -361,7 +382,7 @@ def test_global_min_check_writable_array(load_database):
     phases = list(dbf.phases.keys())
     conds = {v.T: 1000, v.P: 101325, v.X('FE'): 0.3, v.X('S'): 0.2, v.N: 1}
     models = instantiate_models(dbf, comps, phases)
-    phase_records = PhaseRecordFactory(dbf, comps, {v.N, v.P, v.T}, models)
+    phase_records = PhaseRecordFactory(dbf, comps, {v.P, v.T}, models)
 
     point = point_from_equilibrium(dbf, comps, phases, conds)
 
@@ -446,7 +467,7 @@ def test_ternary_strategy_process_metastable_node(load_database):
     This is done by purposely creating a known metastable node, which
     the TielineStrategy should be able to detect whether a node is metastable
     and perform the following:
-        a) if node is metastable, do not add to node queue and end the zpf line
+        a) if node is metastable, do not add to node queue and step again with a smaller step
         b) if node is stable, add to node queue
     """
     # Create system
@@ -476,12 +497,14 @@ def test_ternary_strategy_process_metastable_node(load_database):
     metastable_point = point_from_equilibrium(dbf, comps, metastable_phases, eq_conds, models=models, phase_record_factory=phase_record_factory)
     metastable_node = Node(metastable_point.global_conditions, metastable_point.chemical_potentials, [], metastable_point.stable_composition_sets, None)
 
-    # In _process_new_node, this will fail the global min check and end the zpf line
+    # In _process_new_node, the metastable node fails the global min check, so the zpf line steps again with a smaller
+    # step
     num_nodes = len(strategy.node_queue.nodes)
+    delta = strategy.zpf_lines[0].current_delta
     strategy._process_new_node(strategy.zpf_lines[0], metastable_node)
-    # Test that zpf line was kept, but ended
     assert len(strategy.zpf_lines) == 1
-    assert strategy.zpf_lines[0].status == ZPFState.FAILED
+    assert strategy.zpf_lines[0].status == ZPFState.NOT_FINISHED
+    assert strategy.zpf_lines[0].current_delta < delta
     assert len(strategy.node_queue.nodes) == num_nodes
 
     # _process_new_node with correct/stable node
@@ -513,6 +536,10 @@ def test_plot_labels():
     assert get_label(v.W('BCC_A2', 'CR')) == 'W(BCC_A2, Cr)'
 
     assert get_label(v.MU('CR')) == 'MU(Cr) (J / mol)'
+    # The name of a component that is not a pure element is used as it is
+    KCl, Cl2 = v.Component('KCl', {'K': 1, 'CL': 1}), v.Component('Cl2', {'CL': 2})
+    assert get_label(v.X('LIQUID', KCl)) == 'X(LIQUID, KCl)'
+    assert get_label(v.MU(Cl2)) == 'MU(Cl2) (J / mol)'
     # The abbreviated notation in pint converts J/mol/K to J/K/mol. This
     # seems to be some internal canonical ordering
     # While this is still correct, I do not like it
@@ -531,7 +558,7 @@ def test_primitive_representation(load_database):
     Tests that str and repr of Point and Node show the necessary information to describe each object
     """
     dbf = load_database()
-    strategy = StepStrategy(dbf, ["CR", "VA"], ["BCC_A2", "LIQUID"], conditions={v.T: (2150, 2250, 10), v.P: 101325})
+    strategy = StepStrategy(dbf, ["CR", "VA"], ["BCC_A2", "LIQUID"], conditions={v.T: (2150, 2250, 10), v.P: 101325, v.N: 1})
     strategy.do_map()
 
     node_str_keywords = ['Fixed CS', 'Free CS', 'Conditions', 'Chem_pot', 'Axis']
@@ -603,12 +630,12 @@ def test_issue_638_degenerate_cs_ternary(load_database):
     dbf = load_database()
     comps = ['AL', 'CU', 'Y', 'VA']
     phases = list(dbf.phases.keys())
-    conds = {v.T: temperature, v.P:101325, v.X('AL'): (0,1,0.02), v.X('Y'): (0,1,0.02)}
+    conds = {v.T: temperature, v.P: 101325, v.N: 1, v.X('AL'): (0,1,0.02), v.X('Y'): (0,1,0.02)}
     strat = TielineStrategy(dbf, comps, phases, conds)
 
     # this starting point should be in ['LIQUID', 'ALCU5Y']
     # first two nodes should be ['LIQUID', 'ALCU5Y', 'AL7CU2Y3'] and ['LIQUID', 'ALCU5Y', 'ALCUY']
-    strat.add_nodes_from_conditions({v.T: temperature, v.P: 101325, v.X('AL'): 0.4, v.X('Y'): 0.1})
+    strat.add_nodes_from_conditions({v.T: temperature, v.P: 101325, v.N: 1, v.X('AL'): 0.4, v.X('Y'): 0.1})
 
     initial_nodes = len(strat.node_queue.nodes)
     # stop until there's 4 nodes or if mapping finished
@@ -631,10 +658,10 @@ def test_issue_638_degenerate_cs_binary(load_database):
     dbf = load_database()
     comps = ['AU', 'SN', 'VA']
     phases = list(dbf.phases.keys())
-    conds = {v.T: (400, 1300, 20), v.P:101325, v.X('SN'): (0,1,0.02)}
+    conds = {v.T: (400, 1300, 20), v.P: 101325, v.N: 1, v.X('SN'): (0,1,0.02)}
     strat = TielineStrategy(dbf, comps, phases, conds)
 
-    strat.add_nodes_from_conditions({v.T: 650, v.P: 101325, v.X('SN'): 0.2})
+    strat.add_nodes_from_conditions({v.T: 650, v.P: 101325, v.N: 1, v.X('SN'): 0.2})
     initial_nodes = len(strat.node_queue.nodes)
     # stop until there's 4 nodes or if mapping finished
     while strat.node_queue._current_node_index < (initial_nodes+1):
@@ -662,7 +689,7 @@ def test_mapping_runs_just_in_time_on_data_retrieval():
     conds = {v.P: 101325, v.N: 1, v.T: (895, 905, 10), v.X("B"): (0, 1, 0.05)}
     strategy = TielineStrategy(dbf, ["A", "B"], ["LIQUID"], conds)
     # LIQUID+LIQUID#2. Having a starting point skips the automatic starting point search
-    assert strategy.add_nodes_from_conditions({v.T: 900, v.P: 101325, v.X("B"): 0.3}, Direction.POSITIVE)
+    assert strategy.add_nodes_from_conditions({v.T: 900, v.P: 101325, v.N: 1, v.X("B"): 0.3}, Direction.POSITIVE)
 
     # No do_map() before the first retrieval
     tieline_data = strategy.get_tieline_data(v.X("B"), v.T)
@@ -672,7 +699,7 @@ def test_mapping_runs_just_in_time_on_data_retrieval():
     strategy.get_tieline_data(v.X("B"), v.T)
     assert len(strategy.zpf_lines) == 1
 
-    added = strategy.add_nodes_from_conditions({v.T: 900, v.P: 101325, v.X("B"): 0.3}, Direction.NEGATIVE)
+    added = strategy.add_nodes_from_conditions({v.T: 900, v.P: 101325, v.N: 1, v.X("B"): 0.3}, Direction.NEGATIVE)
     assert added
     assert not strategy._mapping_complete
     tieline_data = strategy.get_tieline_data(v.X("B"), v.T)
@@ -697,7 +724,7 @@ def test_mapping_stopped_by_max_iter_finishes_on_data_retrieval():
     conds = {v.P: 101325, v.N: 1, v.T: (895, 905, 10), v.X("B"): (0, 1, 0.05)}
     strategy = TielineStrategy(dbf, ["A", "B"], ["LIQUID"], conds)
     # LIQUID+LIQUID#2
-    assert strategy.add_nodes_from_conditions({v.T: 900, v.P: 101325, v.X("B"): 0.3}, Direction.POSITIVE)
+    assert strategy.add_nodes_from_conditions({v.T: 900, v.P: 101325, v.N: 1, v.X("B"): 0.3}, Direction.POSITIVE)
 
     # The first iteration only finds the exit of the starting point
     strategy.do_map(max_iter=1)
@@ -725,12 +752,12 @@ def test_data_retrieval_leaves_shared_axis_variable_unchanged():
     PARAMETER G(AB,A:B;0) 1 -10000+5*T; 6000 N !
     """)
     comps, phases = ["A", "B"], ["ALPHA", "AB"]
-    tieline = TielineStrategy(dbf, comps, phases, {v.P: 101325, v.T: (445, 455, 10), v.X("B"): (0, 1, 0.05)})
+    tieline = TielineStrategy(dbf, comps, phases, {v.P: 101325, v.N: 1, v.T: (445, 455, 10), v.X("B"): (0, 1, 0.05)})
     # A strategy only picks up a stray X(*,B) if it was created before the axis variable was changed
-    steps = [StepStrategy(dbf, comps, phases, {v.P: 101325, v.T: 450, v.X("B"): (0, 0.1, 0.05)}) for _ in range(2)]
+    steps = [StepStrategy(dbf, comps, phases, {v.P: 101325, v.N: 1, v.T: 450, v.X("B"): (0, 0.1, 0.05)}) for _ in range(2)]
     assert tieline.axis_vars[1] is steps[0].axis_vars[0] is steps[1].axis_vars[0]
     # Start from a single ALPHA + AB tie-line instead of searching the axis limits for starting points
-    tieline.add_nodes_from_conditions({v.P: 101325, v.T: 450, v.X("B"): 0.3})
+    tieline.add_nodes_from_conditions({v.P: 101325, v.N: 1, v.T: 450, v.X("B"): 0.3})
 
     tieline.get_tieline_data(v.X("B"), v.T)
     tieline.get_tieline_data(v.T, v.X("B"))
@@ -768,15 +795,15 @@ def test_degenerate_tieline_rejected_above_congruent_melting(load_database):
 
     conds = copy.deepcopy(zpf_point.global_conditions)
     conds[v.T] = 1135
-    below_results = update_equilibrium_with_new_conditions(zpf_point, conds, v.X("TE"))
+    below_results = update_equilibrium_with_new_conditions(zpf_point, conds, [v.X("TE")])
     assert below_results is not None
     assert not _degenerate_zero_width_tieline(below_results[0].stable_composition_sets)
 
     conds = copy.deepcopy(below_results[0].global_conditions)
     conds[v.T] = 1140
-    above_results = update_equilibrium_with_new_conditions(below_results[0], conds, v.X("TE"))
-    assert above_results is not None
-    assert _degenerate_zero_width_tieline(above_results[0].stable_composition_sets)
+    above_results = update_equilibrium_with_new_conditions(below_results[0], conds, [v.X("TE")])
+    # No liquid is in equilibrium with AL2TE3_BETA above its melting point, so the solve fails or ends at zero width
+    assert above_results is None or _degenerate_zero_width_tieline(above_results[0].stable_composition_sets)
 
 def test_unary_pt_mapping_not_flagged_as_degenerate():
     """
@@ -849,9 +876,9 @@ def test_circular_loop_check_normalizes_axes():
     CONSTITUENT BCC :A,B: !
     PARAMETER L(BCC,A,B;0) 1 8000; 6000 N !
     """)
-    strategy = TielineStrategy(dbf, ["A", "B"], ["BCC", "LIQUID"], {v.P: 101325, v.T: (850, 1250, 20), v.X("B"): (0, 1, 0.05)})
+    strategy = TielineStrategy(dbf, ["A", "B"], ["BCC", "LIQUID"], {v.P: 101325, v.N: 1, v.T: (850, 1250, 20), v.X("B"): (0, 1, 0.05)})
     # Start just below the A melting point, so the liquidus comes back to the starting temperature on the B-rich side
-    strategy.add_nodes_from_conditions({v.P: 101325, v.T: 990, v.X("B"): 0.02})
+    strategy.add_nodes_from_conditions({v.P: 101325, v.N: 1, v.T: 990, v.X("B"): 0.02})
     strategy.do_map()
 
     T = np.concatenate([zpf_line.get_var_list(v.T) for zpf_line in strategy.zpf_lines])
@@ -861,9 +888,9 @@ def test_circular_loop_check_normalizes_axes():
     assert np.max(x_liq) > 0.95
 
 @select_database("GaLa-11Idb.tdb")
-def test_automatic_starting_points_keep_forced_starting_points(load_database):
+def test_narrow_field_from_coarse_edge_step_map(load_database):
     """
-    Parentless recovery nodes from the edge step maps are kept, e.g. for the narrow La BCC window (1134-1194 K)
+    The narrow La BCC window (1134-1194 K) is mapped from an edge step map whose coarse step goes past the window
     """
     from pycalphad.mapping.primitives import MIN_COMPOSITION
     dbf = load_database()
@@ -872,13 +899,13 @@ def test_automatic_starting_points_keep_forced_starting_points(load_database):
     conds = {v.P: 101325, v.N: 1, v.T: (1100, 1250, 20), v.X("LA"): (0.9, 1, 0.05)}
     strategy = TielineStrategy(dbf, ["GA", "LA", "VA"], phases, conds)
     # Step map of the automatic starting point search along the x(LA)=1 edge of the full Ga-La map (300-4000 K).
-    # Its coarse step (dT = 185 K) jumps over the BCC window to a metastable FCC_A1+LIQUID node, and the step map
-    # only records the LIQUID+BCC_A2 field by the recovery point that it force-adds (without a parent) below the node
+    # The coarse step of the step map (dT = 185 K) crosses the BCC window to a metastable FCC_A1+LIQUID node, so the
+    # step map steps again with smaller steps and finds the BCC_A2+LIQUID node
     step_conds = {v.P: 101325, v.N: 1, v.T: (300, 4000, 185), v.X("LA"): 1 - MIN_COMPOSITION}
     step = StepStrategy(dbf, ["GA", "LA", "VA"], phases, step_conds, models=strategy.models, phase_record_factory=strategy.phase_records)
     step.do_map()
     bcc_liquid_nodes = [node for node in step.node_queue.nodes if sorted(node.stable_phases) == ["BCC_A2", "LIQUID"]]
-    assert len(bcc_liquid_nodes) == 1 and bcc_liquid_nodes[0].parent is None
+    assert len(bcc_liquid_nodes) == 1 and bcc_liquid_nodes[0].parent is not None
 
     strategy.add_starting_points_from_step(step)
     strategy.do_map()
@@ -1141,7 +1168,6 @@ def test_ordered_configuration_of_stable_composition_set_ends_zpf_line(load_data
     invariant_T = [float(np.ravel(inv.data[0].y)[0]) for inv in strategy.get_invariant_data(v.X("CU"), v.T)]
     assert any(abs(T - 524.7) < 0.5 for T in invariant_T), f"No invariant at 524.7 K, got {invariant_T}"
 
-@pytest.mark.xfail(strict=True, reason="The solver leaves L12 of the starting point on a saddle point (gh-746)")
 @select_database("alnipt.tdb")
 def test_zpf_line_from_saddle_point_configuration_reaches_invariant(load_database):
     """
@@ -1162,9 +1188,9 @@ def test_issue_662_phase_boundary_loop(load_database):
     dbf = load_database()
     comps = ['AL', 'CU', 'Y', 'VA']
     phases = list(dbf.phases.keys())
-    conds = {v.T: T, v.P:101325, v.X('AL'): (0,1,0.015), v.X('Y'): (0,1,0.015)}
+    conds = {v.T: T, v.P: 101325, v.N: 1, v.X('AL'): (0,1,0.015), v.X('Y'): (0,1,0.015)}
     strat = TielineStrategy(dbf, comps, phases, conds)
-    strat.add_nodes_from_conditions({v.T: T, v.P: 101325, v.X('AL'): 0.33, v.X('Y'): 0.33})
+    strat.add_nodes_from_conditions({v.T: T, v.P: 101325, v.N: 1, v.X('AL'): 0.33, v.X('Y'): 0.33})
 
     # this is pretty much the loop in strat.do_map()
     # the conditions we set here should be 90 iterations
@@ -1187,6 +1213,17 @@ def test_issue_662_phase_boundary_loop(load_database):
     # this will trigger plotting the zpf line as a point, so just make sure this plots
     # without fail
     plot_ternary(strat, label_nodes=True)
+
+@select_database("Al-Cu-Y.tdb")
+def test_exit_on_an_edge_steps_only_into_the_composition_space(load_database):
+    "The exit along the ALY + AL2Y3 tie-line on the Al-Y edge at 830 K has no starting point at X(CU) < 0."
+    dbf = load_database()
+    conds = {v.T: 830, v.P: 101325, v.N: 1, v.X("CU"): (0, 1, 0.02), v.X("Y"): (0, 1, 0.02)}
+    strategy = TielineStrategy(dbf, ["AL", "CU", "Y", "VA"], sorted(dbf.phases), conds)
+    strategy.add_nodes_from_conditions({v.T: 830, v.P: 101325, v.N: 1, v.X("CU"): 0.05, v.X("Y"): 0.53})
+    for _ in range(4):
+        strategy.iterate()
+    assert ["AL2Y3", "ALCUY", "ALY2"] in [sorted(node.stable_phases) for node in strategy.node_queue.nodes]
 
 def test_starting_points_across_stoichiometric_tielines():
     """
@@ -1245,7 +1282,7 @@ def test_starting_points_across_stoichiometric_tielines():
 @select_database("alzn_mey.tdb")
 def test_step_strategy_get_data_respects_display_units_for_state_and_model_properties(load_database):
     dbf = load_database()
-    strategy = StepStrategy(dbf, ["AL", "VA"], ["FCC_A1", "LIQUID"], conditions={v.T: (920, 940, 5), v.P: 101325})
+    strategy = StepStrategy(dbf, ["AL", "VA"], ["FCC_A1", "LIQUID"], conditions={v.T: (920, 940, 5), v.P: 101325, v.N: 1})
     strategy.do_map()
 
     gm_mass = as_property("GM")["J/g"]
@@ -1268,7 +1305,7 @@ def test_step_strategy_get_data_respects_display_units_for_state_and_model_prope
 @select_database("pbsn.tdb")
 def test_step_strategy_get_data_computes_mass_fraction(load_database):
     dbf = load_database()
-    strategy = StepStrategy(dbf, ["PB", "SN", "VA"], ["FCC_A1", "LIQUID"], conditions={v.T: (500, 520, 10), v.X("SN"): 0.5, v.P: 101325})
+    strategy = StepStrategy(dbf, ["PB", "SN", "VA"], ["FCC_A1", "LIQUID"], conditions={v.T: (500, 520, 10), v.X("SN"): 0.5, v.P: 101325, v.N: 1})
     strategy.do_map()
 
     data = strategy.get_data(v.X("SN"), v.W("SN"), global_x=True, global_y=True, set_nan_to_zero=False)
@@ -1288,7 +1325,7 @@ def test_strategy_plotting_respects_units(load_database):
     """Test that giving state variables with units to ZPFLine.get_var_list converts units appropriately"""
 
     dbf = load_database()
-    strategy = StepStrategy(dbf, ["AL", "VA"], ["FCC_A1", "LIQUID"], conditions={v.T: (920, 940, 1), v.P: 101325})
+    strategy = StepStrategy(dbf, ["AL", "VA"], ["FCC_A1", "LIQUID"], conditions={v.T: (920, 940, 1), v.P: 101325, v.N: 1})
     strategy.do_map()
 
     # we should have found a line ending at a node, extract that here
@@ -1351,3 +1388,438 @@ def test_mapping_custom_models():
         # error is mostly O(1e-11), though some O(1e-10) occur -> set tolerance above this
         np.testing.assert_allclose([tl["S"].x, tl["M"].x], [exact_sm(T), exact_ms(T)], atol=1e-9, rtol=1e-9)
         # diff from machine precision probably via search/solver tolerances
+
+
+def _invariant_temperatures(strategy):
+    "Temperature and sorted phases of every node with three composition sets."
+    return [(float(np.squeeze(node.get_property(v.T))), sorted(node.stable_phases))
+            for node in strategy.node_queue.nodes if len(node.stable_composition_sets) == 3]
+
+
+@select_database("AlCo-13Ste.tdb")
+def test_node_where_fixed_composition_set_crosses_its_miscibility_gap(load_database):
+    """
+    Al-Co B2+fcc down to the monotectoid at 1137.93 K, where fcc splits. Below the monotectoid the fcc of the boundary
+    is the other fcc. The step that crosses the monotectoid ends on that fcc, 0.02 in x(CO) from the line.
+    """
+    dbf = load_database()
+    conds = {v.P: 1e5, v.N: 1, v.T: (1100, 1200, 5), v.X("CO"): (0.5, 1, 0.01)}
+    strategy = TielineStrategy(dbf, ["AL", "CO", "VA"], ["B2_BCC", "FCC_A1"], conds)
+    strategy.add_nodes_from_conditions({v.P: 1e5, v.N: 1, v.T: 1160, v.X("CO"): 0.8}, Direction.NEGATIVE)
+    strategy.do_map()
+    invariants = _invariant_temperatures(strategy)
+    assert len(invariants) == 1 and invariants[0][1] == ["B2_BCC", "FCC_A1", "FCC_A1"]
+    np.testing.assert_allclose(invariants[0][0], 1137.932, atol=1e-2)
+
+
+@select_database("AmPu-93Oga.tdb")
+def test_node_just_before_the_end_of_a_region(load_database):
+    """
+    Am-Pu bcc+fcc ends at pure Pu at 754.9 K, 0.2 K below the invariant with tetragonal Pu (755.10 K). Steps beyond
+    the end have no equilibrium, so the steps are halved until one step lands between the two temperatures.
+    """
+    dbf = load_database()
+    conds = {v.P: 1e5, v.N: 1, v.T: (740, 770, 5), v.X("PU"): (0.98, 1, 0.01)}
+    strategy = TielineStrategy(dbf, ["AM", "PU", "VA"], ["BCC_A2", "FCC_A1", "TETRAGONAL_A6"], conds)
+    # From 759.3 K no step of the usual sizes (0.5 K and up) ends between the two temperatures
+    strategy.add_nodes_from_conditions({v.P: 1e5, v.N: 1, v.T: 759.3, v.X("PU"): 0.9935}, Direction.NEGATIVE)
+    strategy.do_map()
+    invariants = _invariant_temperatures(strategy)
+    assert len(invariants) == 1 and invariants[0][1] == ["BCC_A2", "FCC_A1", "TETRAGONAL_A6"]
+    np.testing.assert_allclose(invariants[0][0], 755.102, atol=1e-2)
+
+
+@select_database("ao2_b2o3_fictitious.tdb")
+def test_pseudobinary_of_an_oxide_join(load_database):
+    """
+    The AO2-B2O3 join as a binary of its oxides at a prescribed MU(O2) has the eutectic of the two solid solutions at
+    1415.2 K and no line with the gas (gh-438). With X(O2) = 0 in place of MU(O2), the tie-lines of the gas leave the
+    plane of the axes, and TielineStrategy raises.
+    """
+    dbf = load_database()
+    AO2, B2O3, O2 = v.Component("AO2", {"A": 1, "O": 2}), v.Component("B2O3", {"B": 2, "O": 3}), v.Component("O2", {"O": 2})
+    components, phases = [AO2, B2O3, O2, "VA"], ["GAS", "LIQUID", "ALPHA", "BETA"]
+    conds = {v.P: 1e5, v.N: 1, v.T: (1300, 1500, 10), v.X(B2O3): (0, 1, 0.02)}
+    with pytest.raises(ValueError):
+        TielineStrategy(dbf, components, phases, {**conds, v.X(O2): 0})
+    strategy = TielineStrategy(dbf, components, phases, {**conds, v.MU(O2): -600000})
+    strategy.add_nodes_from_conditions({v.P: 1e5, v.N: 1, v.T: 1350, v.X(B2O3): 0.5, v.MU(O2): -600000}, Direction.POSITIVE)
+    strategy.do_map()
+    invariants = [node for node in strategy.node_queue.nodes if len(node.stable_composition_sets) == 3]
+    assert len(invariants) == 1 and sorted(invariants[0].stable_phases) == ["ALPHA", "BETA", "LIQUID"]
+    np.testing.assert_allclose(invariants[0].get_property(v.T), 1415.2, atol=0.1)
+    np.testing.assert_allclose(invariants[0].get_property(v.X("LIQUID", B2O3)), 0.6736, atol=1e-3)
+    assert {phase for line in strategy.zpf_lines for phase in line.fixed_phases + line.free_phases} == {"ALPHA", "BETA", "LIQUID"}
+
+
+@select_database("ao2_b2o3_fictitious.tdb")
+def test_isopleth_at_a_prescribed_chemical_potential(load_database):
+    dbf = load_database()
+    AO2, B2O3, O2 = v.Component("AO2", {"A": 1, "O": 2}), v.Component("B2O3", {"B": 2, "O": 3}), v.Component("O2", {"O": 2})
+    conds = {v.P: 1e5, v.N: 1, v.T: (1300, 1500, 10), v.X(B2O3): (0, 1, 0.02), v.MU(O2): -600000}
+    strategy = IsoplethStrategy(dbf, [AO2, B2O3, O2, "VA"], ["GAS", "LIQUID", "ALPHA", "BETA"], conds)
+    invariants = strategy.get_invariant_data(v.X(B2O3), v.T)
+    assert len(invariants) == 1
+    np.testing.assert_allclose(sorted(invariants[0].x), [0.0148, 0.6736, 0.9852], atol=1e-3)
+    np.testing.assert_allclose(invariants[0].y, 1415.2, atol=0.1)
+
+
+@select_database("KLiNdCl.tdb")
+def test_pseudoternary_of_a_salt(load_database):
+    """
+    In a section of three chlorides at a prescribed MU(CL2), the dependent component is KCl, which has no condition, not
+    the first component by name.
+    """
+    dbf = load_database()
+    KCL, LICL, NDCL3, CL2 = (v.Component(name, constituents) for name, constituents in (
+        ("KCL", {"K": 1, "CL": 1}), ("LICL", {"LI": 1, "CL": 1}), ("NDCL3", {"ND": 1, "CL": 3}), ("CL2", {"CL": 2})))
+    conds = {v.T: 800, v.P: 1e5, v.N: 1, v.X(LICL): (0, 1, 0.1), v.X(NDCL3): (0, 1, 0.1), v.MU(CL2): -400000}
+    strategy = TielineStrategy(dbf, [KCL, LICL, NDCL3, CL2, "VA"], ["IONIC_LIQUID", "K2NDCL5", "K3NDCL6"], conds)
+    strategy.do_map()
+    invariants = [node for node in strategy.node_queue.nodes if len(node.stable_composition_sets) == 3]
+    assert len(invariants) > 0 and all(sorted(node.stable_phases) == ["IONIC_LIQUID", "K2NDCL5", "K3NDCL6"] for node in invariants)
+    liquid = [v.X("IONIC_LIQUID", component) for component in (LICL, NDCL3)]
+    np.testing.assert_allclose([invariants[0].get_property(x) for x in liquid], [0.2964, 0.1628], atol=1e-3)
+
+
+@select_database("alzn_mey.tdb")
+def test_zpf_line_ends_on_the_axis_limit(load_database):
+    """
+    A step that would cross an axis limit goes to the limit, and the zpf line ends at the limit. The zpf line failed
+    above the limit.
+    """
+    dbf = load_database()
+    conds = {v.P: 101325, v.N: 1, v.T: (500, 600, 10), v.X("ZN"): (0, 1, 0.01)}
+    strategy = TielineStrategy(dbf, ["AL", "ZN", "VA"], ["FCC_A1", "HCP_A3"], conds)
+    strategy.add_nodes_from_conditions({v.P: 101325, v.N: 1, v.T: 541.3, v.X("ZN"): 0.5}, Direction.NEGATIVE)
+    strategy.do_map()
+    assert [zpf_line.status for zpf_line in strategy.zpf_lines] == [ZPFState.REACHED_LIMIT]
+    assert strategy.zpf_lines[0].points[-1].global_conditions[v.T] == 500
+
+
+@select_database("CrNi-24Per.tdb")
+def test_composition_set_of_a_zpf_line_is_the_near_one_at_its_node(load_database):
+    """
+    The step map of Cr-Ni at 300 K steps from fcc at x(NI) = 0.90 into the fcc miscibility gap (0.9054 to 0.9958), past
+    its spinodal. The node that is solved from that point had the fcc of the line at the far end of the gap and the
+    added fcc at the near end, so the line of one fcc continued to 0.9958 and the map had no two-phase field.
+    """
+    dbf = load_database()
+    conds = {v.P: 1e5, v.N: 1, v.T: 300, v.X("NI"): (0, 1, 0.05)}
+    step = StepStrategy(dbf, ["CR", "NI", "VA"], ["BCC_A2", "FCC_A1"], conds)
+    step.do_map()
+    fcc_ends = [zpf_line.points[-1].get_property(v.X("NI")) for zpf_line in step.zpf_lines if zpf_line.stable_phases == ["FCC_A1"]]
+    np.testing.assert_allclose(min(fcc_ends), 0.9054, atol=1e-3)
+
+
+@select_database("CrNi-24Per.tdb")
+def test_node_where_a_composition_set_leaves_is_solved_from_the_last_point(load_database):
+    """
+    The step map of Cr-Ni at 300 K has two fcc from x(NI) = 0.9054 to 0.9958. The step past 0.9958 leaves the fcc
+    without amount at the composition of the other fcc, and two equal composition sets give no node.
+    """
+    dbf = load_database()
+    conds = {v.P: 1e5, v.N: 1, v.T: 300, v.X("NI"): (0, 1, 0.05)}
+    step = StepStrategy(dbf, ["CR", "NI", "VA"], ["BCC_A2", "FCC_A1"], conds)
+    step.do_map()
+    gap = [zpf_line for zpf_line in step.zpf_lines if zpf_line.stable_phases == ["FCC_A1", "FCC_A1"]]
+    assert [zpf_line.status for zpf_line in gap] == [ZPFState.NEW_NODE_FOUND]
+    np.testing.assert_allclose([gap[0].points[i].get_property(v.X("NI")) for i in (0, -1)], [0.9054, 0.9958], atol=1e-3)
+
+
+@select_database("AgY-09Wan.tdb")
+def test_exit_goes_where_the_other_composition_set_of_its_node_is_not_stable(load_database):
+    """
+    Three liquids of Ag-Y are in equilibrium at 4904.8 K (x(Y) = 0.325, 0.756, 0.971). The two fields with the liquid in
+    the middle are below that temperature. The starting grid has no point near the minimum of the third liquid, so the
+    search did not find the third liquid above the node, and one of the two fields was followed upwards for two points.
+    """
+    dbf = load_database()
+    conds = {v.P: 1e5, v.N: 1, v.T: (4850, 4950, 5), v.X("Y"): (0, 1, 0.01)}
+    strategy = TielineStrategy(dbf, ["AG", "Y", "VA"], ["LIQUID"], conds)
+    strategy.add_nodes_from_conditions({v.P: 1e5, v.N: 1, v.T: 4930, v.X("Y"): 0.6}, Direction.NEGATIVE)
+    strategy.do_map()
+    invariants = _invariant_temperatures(strategy)
+    assert len(invariants) == 1
+    np.testing.assert_allclose(invariants[0][0], 4904.82, atol=1e-2)
+    assert sum(zpf_line.points[-1].global_conditions[v.T] == 4850 for zpf_line in strategy.zpf_lines) == 2
+
+
+@select_database("AlTe-19Shi.tdb")
+def test_composition_of_a_point_does_not_make_a_component_absent(load_database):
+    """
+    Te with Al2Te5 melts at 699.65 K. On the zpf line with Al2Te5 at zero amount, the composition is x(TE) = 1. That
+    composition is a point of the line, not a condition that leaves no Al. The global minimum check treated Al as absent
+    and did not find the liquid until 12 K above the eutectic, which is too far from the line for a node.
+    """
+    dbf = load_database()
+    conds = {v.P: 1e5, v.N: 1, v.T: (670, 730, 2), v.X("TE"): (0.6, 1, 0.01)}
+    strategy = TielineStrategy(dbf, ["AL", "TE", "VA"], ["HEXAGONAL_A8", "AL2TE5", "AL2TE3_ALPHA", "LIQUID"], conds)
+    strategy.add_nodes_from_conditions({v.P: 1e5, v.N: 1, v.T: 675, v.X("TE"): 0.85}, Direction.POSITIVE)
+    strategy.do_map()
+    np.testing.assert_allclose(sorted(T for T, _ in _invariant_temperatures(strategy)), [682.231, 699.648], atol=1e-2)
+
+
+@select_database("AlNa-06Zha.tdb")
+def test_composition_sets_of_one_phase_are_compared_at_a_composition_between_them(load_database):
+    """
+    Liquid Na with fcc Al meets the Al-rich liquid at 932.27 K. The check whether the Al-rich liquid is a new
+    composition set, or the liquid of the line again, solved the two liquids at the composition of the liquid of the
+    line, x(NA) = 1, where Al is absent. Both liquids ended as liquid Na, so the Al-rich liquid was not counted and the
+    line continued.
+    """
+    dbf = load_database()
+    conds = {v.P: 1e5, v.N: 1, v.T: (900, 960, 5), v.X("NA"): (0, 1, 0.01)}
+    strategy = TielineStrategy(dbf, ["AL", "NA", "VA"], ["LIQUID", "FCC_A1"], conds)
+    strategy.add_nodes_from_conditions({v.P: 1e5, v.N: 1, v.T: 915, v.X("NA"): 0.5}, Direction.POSITIVE)
+    strategy.do_map()
+    invariants = _invariant_temperatures(strategy)
+    assert len(invariants) == 1 and invariants[0][1] == ["FCC_A1", "LIQUID", "LIQUID"]
+    np.testing.assert_allclose(invariants[0][0], 932.274, atol=1e-2)
+
+
+@select_database("TiO-17Yan.tdb")
+def test_node_is_not_made_from_a_point_that_left_the_zpf_line(load_database):
+    """
+    The liquid with Ti-rich TiO ends at 1975.32 K, where the other TiO of the miscibility gap forms. The step past that
+    temperature has no equilibrium near the line and ends on the liquid with the other TiO, where Ti2O3 is stable. That
+    point gave the node of the liquid, TiO and Ti2O3 at 1983.86 K as the end of the line, 0.1 in x(TI) from the last
+    point of the line.
+    """
+    dbf = load_database()
+    conds = {v.P: 1e5, v.N: 1, v.T: (1970, 2000, 5), v.X("O"): (0.4, 0.6, 0.01)}
+    strategy = TielineStrategy(dbf, ["TI", "O", "VA"], ["ION", "B1_OXIDE", "CORUNDUM_D51"], conds)
+    strategy.add_nodes_from_conditions({v.P: 1e5, v.N: 1, v.T: 1997.317, v.X("O"): 0.47}, Direction.NEGATIVE)
+    strategy.do_map()
+    invariants = sorted(_invariant_temperatures(strategy))
+    assert [phases for _, phases in invariants] == [["B1_OXIDE", "B1_OXIDE", "ION"], ["B1_OXIDE", "CORUNDUM_D51", "ION"]]
+    np.testing.assert_allclose([T for T, _ in invariants], [1975.322, 1983.864], atol=1e-2)
+
+
+@select_database("InPd-02Jia-LB.tdb")
+def test_node_where_a_composition_set_jumped_is_near_the_zpf_line(load_database):
+    """
+    The liquid with B2 of In-Pd ends where B2 melts at x(PD) = 1, at 5173.2 K. The step past that point has no
+    equilibrium near the line. The node of B2 with the two liquids of the miscibility gap is at 4503.7 K, 670 K away,
+    and the map took that node as the end of the line, because the node is near the point where the step ended.
+    """
+    dbf = load_database()
+    conds = {v.P: 1e5, v.N: 1, v.T: (4450, 5250, 5), v.X("PD"): (0, 1, 0.01)}
+    strategy = TielineStrategy(dbf, ["IN", "PD", "VA"], ["LIQUID", "INPD_B2"], conds)
+    strategy.add_nodes_from_conditions({v.P: 1e5, v.N: 1, v.T: 5170, v.X("PD"): 0.9999}, Direction.POSITIVE)
+    strategy.do_map()
+    assert len(_invariant_temperatures(strategy)) == 0
+    assert [zpf_line.points[-1].global_conditions[v.T] > 5170 for zpf_line in strategy.zpf_lines] == [True]
+
+
+@select_database("LaO-23Nak.tdb")
+def test_transition_at_one_temperature_has_one_node_with_the_liquid(load_database):
+    """
+    H and X of La2O3 have one model, and their energies differ by a function of T. They transform at 2382.84 K at all
+    compositions, so their zpf line is a step along x(O) at that temperature, from the node with the gas to the node
+    with the liquid. The steps of T on that line are rounding error. The solver took them for steps across a jump of
+    the energies and stopped with the liquid off the hyperplane, so the line ended on a second node with the liquid.
+    """
+    dbf = load_database()
+    conds = {v.P: 1e5, v.N: 1, v.T: (2340, 2420, 5), v.X("O"): (0.45, 1, 0.01)}
+    strategy = TielineStrategy(dbf, ["LA", "O", "VA"], ["GAS", "ION", "H_LA2O3", "X_LA2O3"], conds)
+    strategy.add_nodes_from_conditions({v.P: 1e5, v.N: 1, v.T: 2360, v.X("O"): 0.8}, Direction.POSITIVE)
+    strategy.do_map()
+    nodes = [node for node in strategy.node_queue.nodes if "ION" in node.stable_phases]
+    assert len(nodes) == 1 and sorted(nodes[0].stable_phases) == ["H_LA2O3", "ION", "X_LA2O3"]
+    x_oxygen = sorted(cs.X[1] for cs in nodes[0].stable_composition_sets)
+    np.testing.assert_allclose(x_oxygen, [0.526234, 0.588023, 0.588023], atol=1e-5)
+
+
+@select_database("alzn_mey.tdb")
+def test_miscibility_gap_zpf_line_ends_at_critical_point(load_database):
+    """
+    The fcc miscibility gap of Al-Zn is mapped to its critical point (625.7 K), and the zpf line does not continue down
+    the other side of the gap
+    """
+    dbf = load_database()
+    strategy = TielineStrategy(dbf, ["AL", "ZN", "VA"], ["FCC_A1"], {v.N: 1, v.P: 101325, v.T: (500, 700, 10), v.X("ZN"): (0, 1, 0.02)})
+    strategy.add_nodes_from_conditions({v.N: 1, v.P: 101325, v.T: 550, v.X("ZN"): 0.4})
+    strategy.do_map()
+    Ts = [zpf_line.get_var_list(v.T) for zpf_line in strategy.zpf_lines]
+    assert max(np.max(T) for T in Ts) > 625
+    # The two composition sets change sides past the critical point, so T has a maximum inside the line if the line
+    # continues
+    assert all(np.argmax(T) in (0, len(T) - 1) for T in Ts)
+
+
+@select_database("Al-Cu-Y.tdb")
+def test_component_at_zero_stays_absent(load_database):
+    """
+    Al-Cu in Al-Cu-Y at X(Y) = 0 has the fcc + fcc + liquid node of the Al-Cu binary (785.5418 K). The conditions of the
+    points had X(Y) = 1e-14 from the site fractions at their lower limit, so the solver met a dilute Y in place of an
+    absent Y, and the map had two more nodes, one of them 0.0056 K lower.
+    """
+    dbf = load_database()
+    conds = {v.N: 1, v.P: 101325, v.T: (700, 1000, 20), v.X("CU"): (0, 0.4, 0.02), v.X("Y"): 0}
+    strategy = TielineStrategy(dbf, ["AL", "CU", "Y", "VA"], ["LIQUID", "FCC_A1"], conds)
+    strategy.do_map()
+    invariants = _invariant_temperatures(strategy)
+    assert len(invariants) == 1
+    np.testing.assert_allclose(invariants[0][0], 785.5418, atol=1e-4)
+
+
+@select_database("alzn_mey.tdb")
+def test_size_of_the_system_by_mass_or_by_moles_of_a_component(load_database):
+    dbf = load_database()
+    phases = ["LIQUID", "FCC_A1", "HCP_A3"]
+    tieline = TielineStrategy(dbf, ["AL", "ZN", "VA"], phases, {v.P: 101325, v.B: 30, v.T: (500, 700, 20), v.X("ZN"): (0, 1, 0.02)})
+    tieline.do_map()
+    np.testing.assert_allclose(sorted(T for T, _ in _invariant_temperatures(tieline)), [550.388, 654.009], atol=1e-3)
+    step = StepStrategy(dbf, ["AL", "ZN", "VA"], phases, {v.P: 101325, v.Moles("AL"): 1, v.T: (500, 700, 10), v.X("ZN"): 0.6})
+    step.do_map()
+    nodes = [node for node in step.node_queue.nodes if node.parent is not None]
+    np.testing.assert_allclose(sorted(float(np.squeeze(node.get_property(v.T))) for node in nodes), [550.388, 557.047, 677.133], atol=1e-3)
+
+
+@select_database("CrFeNb_Jacob2016.tdb")
+def test_liquidus_projection_and_isotherm(load_database):
+    """
+    Liquidus projection around the L + BCC + C14 + C15 invariant of Cr-Fe-Nb (1866.7 K) and the liquidus isotherm above
+    it. Each map is mapped when its data is read, without do_map.
+    """
+    dbf = load_database()
+    comps = ["CR", "FE", "NB", "VA"]
+    phases = ["LIQUID", "BCC_A2", "LAVES_C14", "LAVES_C15"]
+    conds = {v.N: 1, v.P: 101325, v.T: (1860, 1905, 15), v.X("FE"): (0, 0.1, 0.02), v.X("NB"): (0.14, 0.2, 0.02)}
+    projection = LiquidusStrategy(dbf, comps, phases, conds)
+    # The projection starts from the L + BCC + C15 eutectic of Cr-Nb on the x(FE)=0 face
+    invariants = projection.get_invariant_data(v.X("FE"), v.T, include_faces=True)
+    assert [sorted(invariant.phases) for invariant in invariants] == [["BCC_A2", "LAVES_C14", "LAVES_C15", "LIQUID"], ["BCC_A2", "LAVES_C15", "LIQUID"]]
+    assert np.isclose(invariants[0].y[0], 1866.7, atol=0.5)
+
+    isotherm = LiquidusStrategy(dbf, comps, phases, {**conds, v.T: 1875}, models=projection.models, phase_record_factory=projection.phase_records)
+    isotherm.add_starting_points_from_map(projection)
+    assert sorted(sorted(data.phases) for data in isotherm.get_tieline_data(v.X("FE"), v.X("NB"))) == [["BCC_A2", "LIQUID"], ["LAVES_C14", "LIQUID"], ["LAVES_C15", "LIQUID"]]
+    # The C15 liquidus at 1875 K only runs between the L + BCC + C15 and L + C14 + C15 monovariant lines
+    c15_liquidus = [zpf_line for zpf_line in isotherm.zpf_lines if "LAVES_C15" in zpf_line.stable_phases][0]
+    assert c15_liquidus.status == ZPFState.NEW_NODE_FOUND
+
+def test_liquidus_strategy_monotectic():
+    """
+    The liquidus of the A-B edge with a liquid miscibility gap has the L1 + L2 + fcc(A) monotectic (981.1 K) and the
+    L2 + fcc(A) + fcc(B) eutectic (892.6 K)
+    """
+    dbf = Database(MISCIBILITY_GAPS_TDB)
+    # The A-B face of a liquidus projection of A-B-C
+    strategy = LiquidusStrategy(dbf, ["A", "B", "C"], ["LIQUID", "FCC_A1"], {v.N: 1, v.P: 101325, v.T: (850, 1100, 10), v.X("B"): (0, 1, 0.01), v.X("C"): 0})
+    strategy.do_map()
+    # fcc(A) liquidus on both sides of the miscibility gap, fcc(B) liquidus and the boundary of the miscibility gap
+    assert sorted(zpf_line.stable_phases_with_multiplicity for zpf_line in strategy.zpf_lines) == [["FCC_A1", "LIQUID"]] * 3 + [["LIQUID", "LIQUID#2"]]
+    # The eutectic is found once, though it is reached by the liquidus on both sides
+    invariants = sorted((invariant.phases, invariant.y[0]) for invariant in strategy.get_invariant_data(v.X("B"), v.T))
+    assert [phases for phases, _ in invariants] == [["FCC_A1", "FCC_A1#2", "LIQUID"], ["FCC_A1", "LIQUID", "LIQUID#2"]]
+    assert np.allclose([T for _, T in invariants], [892.6, 981.1], atol=0.5)
+
+@select_database("cuo.tdb")
+def test_liquidus_strategy_line_from_melting_point(load_database):
+    """
+    The Cu liquidus starts at the melting point of Cu, without a line to the oxide-rich liquid above it (Cu-O)
+    """
+    dbf = load_database()
+    conds = {v.N: 1, v.P: 101325, v.T: (1340, 1370, 10), v.X("O"): (0, 0.02, 0.01)}
+    strategy = LiquidusStrategy(dbf, ["CU", "O", "VA"], ["IONIC_LIQ", "FCC_A1", "CU2O"], conds, liquid_phase_name="IONIC_LIQ")
+    strategy.do_map()
+    # Above the melting point, the liquid with fcc at zero amount can only be the oxide-rich liquid (x(O) ~ 0.28)
+    assert len(strategy.zpf_lines) == 1
+    assert np.max(strategy.zpf_lines[0].get_var_list(v.T)) < 1358
+
+def test_liquidus_projection_with_miscibility_gaps():
+    """
+    Liquidus projection lines from the L1 + L2 + fcc(A) + fcc(C) invariant, with miscibility gaps in the liquid (A-B) and in fcc (A-C, B-C)
+    """
+    dbf = Database(MISCIBILITY_GAPS_TDB)
+    strategy = LiquidusStrategy(dbf, ["A", "B", "C"], ["LIQUID", "FCC_A1"], {v.N: 1, v.P: 101325, v.T: (590, 700, 10), v.X("B"): (0, 1, 0.01), v.X("C"): (0, 1, 0.01)})
+    # On the monotectic line L1 + L2 + fcc(A), above the invariant at 592.3 K
+    strategy.add_nodes_from_conditions({v.N: 1, v.P: 101325, v.T: 600, v.X("B"): 0.2, v.X("C"): 0.29})
+    strategy.do_map()
+    invariants = strategy.get_invariant_data(v.X("B"), v.T)
+    assert [sorted(invariant.phases) for invariant in invariants] == [["FCC_A1", "FCC_A1#2", "LIQUID", "LIQUID#2"]]
+    assert np.isclose(invariants[0].y[0], 592.3, atol=0.5)
+    T_ranges = [(sorted(zpf_line.stable_phases), np.min(zpf_line.get_var_list(v.T)), np.max(zpf_line.get_var_list(v.T))) for zpf_line in strategy.zpf_lines]
+    # L1 + fcc(A) + fcc(C) goes up to the A-C eutectic (601.4 K), and L1 + L2 + fcc(C) up to the critical point of the liquids (678 K)
+    assert any(phases == ["FCC_A1", "FCC_A1", "LIQUID"] and T_min < 593 and T_max > 601 for phases, T_min, T_max in T_ranges)
+    assert any(phases == ["FCC_A1", "LIQUID", "LIQUID"] and T_min < 593 and np.isclose(T_max, 678, atol=1) for phases, T_min, T_max in T_ranges)
+
+@select_database("COST507.tdb")
+def test_liquidus_projection_line_ends_at_composition_edge(load_database):
+    """
+    The L + hcp + Mg7Zn3 line of Al-Mg-Zn ends at the Mg-Zn eutectic (614.2 K) instead of following the Mg-Zn edge
+    """
+    dbf = load_database()
+    conds = {v.N: 1, v.P: 101325, v.T: (610, 640, 2), v.X("MG"): (0.6, 0.8, 0.005), v.X("ZN"): (0.2, 0.4, 0.005)}
+    strategy = LiquidusStrategy(dbf, ["AL", "MG", "ZN", "VA"], ["LIQUID", "HCP_A3", "MG7ZN3", "MGZN"], conds)
+    # Between the Mg-Zn eutectic and the L + hcp + Mg7Zn3 + MgZn invariant (613.6 K)
+    strategy.add_nodes_from_conditions({v.N: 1, v.P: 101325, v.T: 613.9, v.X("MG"): 0.7145, v.X("ZN"): 0.285})
+    strategy.do_map()
+    mg7zn3_lines = [zpf_line for zpf_line in strategy.zpf_lines if sorted(zpf_line.stable_phases) == ["HCP_A3", "LIQUID", "MG7ZN3"]]
+    assert len(mg7zn3_lines) > 0
+    # At the edge, the solver can converge with x(AL) at its lower bound, which would continue the line along the edge
+    assert all(np.max(zpf_line.get_var_list(v.T)) < 614.3 for zpf_line in mg7zn3_lines)
+
+def test_liquidus_projection_quaternary_eutectic():
+    """
+    Monovariant lines (liquid + three fcc) of a quaternary meet at the quaternary eutectic (416.6 K), found once from both lines
+    """
+    # Terminal fcc solutions of A, B, C, D (miscibility gaps between all pairs) and a liquid with negative interactions
+    dbf = Database("""
+    ELEMENT A BLANK 0 0 0 !
+    ELEMENT B BLANK 0 0 0 !
+    ELEMENT C BLANK 0 0 0 !
+    ELEMENT D BLANK 0 0 0 !
+    PHASE LIQUID % 1 1 !
+    CONSTITUENT LIQUID :A,B,C,D: !
+    PARAMETER L(LIQUID,A,B;0) 1 -3000; 6000 N !
+    PARAMETER L(LIQUID,A,C;0) 1 -6000; 6000 N !
+    PARAMETER L(LIQUID,A,D;0) 1 -5000; 6000 N !
+    PARAMETER L(LIQUID,B,C;0) 1 -4000; 6000 N !
+    PARAMETER L(LIQUID,B,D;0) 1 -2000; 6000 N !
+    PARAMETER L(LIQUID,C,D;0) 1 -3000; 6000 N !
+    PHASE FCC_A1 % 1 1 !
+    CONSTITUENT FCC_A1 :A,B,C,D: !
+    PARAMETER G(FCC_A1,A;0) 1 -10000+10*T; 6000 N !
+    PARAMETER G(FCC_A1,B;0) 1 -9000+10*T; 6000 N !
+    PARAMETER G(FCC_A1,C;0) 1 -12000+10*T; 6000 N !
+    PARAMETER G(FCC_A1,D;0) 1 -11000+10*T; 6000 N !
+    PARAMETER L(FCC_A1,A,B;0) 1 30000; 6000 N !
+    PARAMETER L(FCC_A1,A,C;0) 1 24000; 6000 N !
+    PARAMETER L(FCC_A1,A,D;0) 1 26000; 6000 N !
+    PARAMETER L(FCC_A1,B,C;0) 1 22000; 6000 N !
+    PARAMETER L(FCC_A1,B,D;0) 1 28000; 6000 N !
+    PARAMETER L(FCC_A1,C,D;0) 1 25000; 6000 N !
+    """)
+    conds = {v.N: 1, v.P: 101325, v.T: (410, 440, 5), v.X("B"): (0, 1, 0.02), v.X("C"): (0, 1, 0.02), v.X("D"): (0, 1, 0.02)}
+    strategy = LiquidusStrategy(dbf, ["A", "B", "C", "D"], ["LIQUID", "FCC_A1"], conds)
+    # Liquid + fcc(A) + fcc(C) + fcc(D) and liquid + fcc(A) + fcc(B) + fcc(C)
+    strategy.add_nodes_from_conditions({v.N: 1, v.P: 101325, v.T: 425, v.X("B"): 0.067, v.X("C"): 0.301, v.X("D"): 0.303})
+    strategy.add_nodes_from_conditions({v.N: 1, v.P: 101325, v.T: 425, v.X("B"): 0.329, v.X("C"): 0.302, v.X("D"): 0.042})
+    strategy.do_map()
+    invariants = strategy.get_invariant_data(v.X("B"), v.T)
+    assert [invariant.phases for invariant in invariants] == [["FCC_A1", "FCC_A1#2", "FCC_A1#3", "FCC_A1#4", "LIQUID"]]
+    assert np.isclose(invariants[0].y[0], 416.6, atol=0.5)
+    # All four monovariant lines (towards the four ternary eutectics) are mapped, each fcc identified by its main component
+    solids = {frozenset(int(np.argmax(cs.X)) for cs in zpf_line.points[0].fixed_composition_sets) for zpf_line in strategy.zpf_lines}
+    assert solids == {frozenset({0, 1, 2}), frozenset({0, 1, 3}), frozenset({0, 2, 3}), frozenset({1, 2, 3})}
+
+
+@select_database("KLiNdCl.tdb")
+def test_liquidus_of_defined_components(load_database):
+    """
+    The KCl-LiCl liquidus of KCl-LiCl-NdCl3 at a prescribed MU(CL2), with NdCl3 absent, starts at the melting points of
+    KCl and LiCl and has the eutectic of the two halites. KCl is the dependent component, and its face is LiCl.
+    """
+    dbf = load_database()
+    KCL, LICL, NDCL3, CL2 = (v.Component(name, constituents) for name, constituents in (
+        ("KCL", {"K": 1, "CL": 1}), ("LICL", {"LI": 1, "CL": 1}), ("NDCL3", {"ND": 1, "CL": 3}), ("CL2", {"CL": 2})))
+    conds = {v.P: 101325, v.N: 1, v.T: (600, 1050, 25), v.X(LICL): (0, 1, 0.05), v.X(NDCL3): 0, v.MU(CL2): -400000}
+    strategy = LiquidusStrategy(dbf, [KCL, LICL, NDCL3, CL2, "VA"], ["IONIC_LIQUID", "HALITE"], conds, liquid_phase_name="IONIC_LIQUID")
+    strategy.do_map()
+    assert [zpf_line.status for zpf_line in strategy.zpf_lines] == [ZPFState.NEW_NODE_FOUND] * 2
+    invariants = strategy.get_invariant_data(v.X(LICL), v.T)
+    assert [invariant.phases for invariant in invariants] == [["HALITE", "HALITE#2", "IONIC_LIQUID"]]
+    np.testing.assert_allclose([invariants[0]["IONIC_LIQUID"].x, invariants[0]["IONIC_LIQUID"].y], [0.5912, 629.61], atol=1e-2)

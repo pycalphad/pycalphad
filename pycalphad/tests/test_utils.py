@@ -523,3 +523,8 @@ def test_filter_ordered_disordered_phases_with_unmatched_constituents():
     with pytest.raises(ValueError):
         phases = filter_phases(dbf_i_o_superset, unpack_species(dbf_i_o_superset, comps), ['BCC_B2'])
         model = Model(dbf_i_o_superset, comps, phases[0])
+
+    # an ordered phase that cannot form (no A, B or C) does not replace its disordered phase
+    comps = ['D', 'VA']
+    for disordered, ordered in (('BCC_A2', 'BCC_B2'), ('FCC_A1', 'FCC_L12')):
+        assert filter_phases(dbf_d_superset, unpack_species(dbf_d_superset, comps), [disordered, ordered]) == [disordered]

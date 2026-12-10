@@ -8,10 +8,25 @@ from symengine import Float, Symbol
 from pycalphad.core.cache import lru_cache
 from pycalphad.io.grammar import parse_chemical_formula
 from pycalphad.property_framework.types import JanssonDerivativeDeltas
-from pycalphad.core.minimizer import site_fraction_differential, state_variable_differential, \
-    fixed_component_differential, chemical_potential_differential
+from pycalphad.core.errors import ConditionError
 import numpy as np
 from copy import copy
+
+
+def _component_rows(component: "Component", phase_record) -> tuple[np.ndarray, np.ndarray, float]:
+    """
+    The coefficients over the nonvacant elements of the moles of `component` and of the moles that `component` is a
+    fraction of, and the molar mass of `component` (PhaseRecordFactory.component_rows). `phase_record` is a PhaseRecord
+    or a PhaseRecordFactory.
+    """
+    factory = getattr(phase_record, 'phase_record_factory', phase_record)
+    try:
+        return factory.component_rows[str(component)]
+    except KeyError:
+        raise ConditionError(
+            f"Component {str(component)!r} is not part of the calculation's component basis "
+            f"{[str(c) for c in factory.basis_components]}; only basis components and pure "
+            f"elements can be requested as N/X/W outputs.") from None
 
 
 class Component(object):
@@ -318,13 +333,14 @@ class StateVariable(Symbol):
     def filtered(self, input_compsets):
         "Return a generator of CompositionSets applicable to the current property"
         multiplicity_seen = 0
+        of_phase = not self.is_global_property
 
         for cs_idx, compset in enumerate(input_compsets):
-            if (self.phase_name is not None) and compset.phase_record.phase_name != self.phase_name_without_suffix:
+            if of_phase and compset.phase_record.phase_name != self.phase_name_without_suffix:
                 continue
             if (compset.NP == 0) and (not compset.fixed):
                 continue
-            if self.phase_name is not None:
+            if of_phase:
                 multiplicity_seen += 1
                 if self.multiplicity != multiplicity_seen:
                     continue
@@ -342,22 +358,6 @@ class StateVariable(Symbol):
         state_variables = compsets[0].phase_record.state_variables
         statevar_idx = state_variables.index(self)
         return deltas.delta_statevars[statevar_idx]
-
-    def jansson_deltas(self, spec, state) -> JanssonDerivativeDeltas:
-        state_variables = state.compsets[0].phase_record.state_variables
-        statevar_idx = sorted(state_variables, key=str).index(self)
-        delta_chemical_potentials, delta_statevars, delta_phase_amounts = \
-        state_variable_differential(spec, state, statevar_idx)
-
-        # Sundman et al, 2015, Eq. 73
-        compsets_delta_sitefracs = []
-        for idx, compset in enumerate(state.compsets):
-            delta_sitefracs = site_fraction_differential(state.cs_states[idx], delta_chemical_potentials,
-                                                         delta_statevars)
-            compsets_delta_sitefracs.append(delta_sitefracs)
-        return JanssonDerivativeDeltas(delta_chemical_potentials=delta_chemical_potentials, delta_statevars=delta_statevars,
-                                   delta_phase_amounts=delta_phase_amounts, delta_sitefracs=compsets_delta_sitefracs,
-                                   delta_parameters=None)
 
     def __reduce__(self):
         return self.__class__, (self.name,)
@@ -549,126 +549,106 @@ class PhaseFraction(StateVariable):
         #pylint: disable=E1101
         return 'f^{'+self.phase_name.replace('_', '-')
 
-class MoleFraction(StateVariable):
+class MolesRatio(StateVariable):
+    """
+    A linear combination of the moles of the elements, or the ratio of two such combinations, of the system or of one
+    phase, for example the moles, the mass or a fraction of a component. The value, the Jansson derivative and the row
+    of the condition (condition_rows) follow from the `coefficients` of a subclass.
+    """
+    _prefix = ''
+
+    def __init__(self, *args):
+        if len(args) not in (1, 2):
+            raise ValueError(f'{type(self).__name__} is not defined for arguments: {args!r}')
+        phase_name = args[0].upper() if len(args) == 2 else None
+        species = Component(args[-1])
+        super().__init__('_'.join(filter(None, (self._prefix, phase_name, species.escaped_name.upper()))))
+        self.phase_name = phase_name
+        self.species = species
+
+    def expand_wildcard(self, phase_names=None, components=None):
+        if phase_names is not None and self.phase_name is not None:
+            return [self.__class__(phase_name, self.species) for phase_name in phase_names]
+        elif components is not None:
+            if self.phase_name is None:
+                return [self.__class__(comp) for comp in components]
+            return [self.__class__(self.phase_name, comp) for comp in components]
+        raise ValueError('Both phase_names and components are None')
+
+    def __reduce__(self):
+        if self.phase_name is None:
+            return self.__class__, (self.species,)
+        return self.__class__, (self.phase_name, self.species)
+
+    def coefficients(self, phase_record):
+        "Coefficients of the numerator and of the denominator (None for an amount) over the nonvacant elements."
+        raise NotImplementedError
+
+    def _moles(self, compsets, deltas=None):
+        """
+        The coefficients, the moles of the elements of the property and, with the deltas of a Jansson derivative, the
+        change of those moles. None if no composition set is part of the property.
+        """
+        selected = list(self.filtered(compsets))
+        if len(selected) == 0:
+            return None
+        phase_record = selected[0][1].phase_record
+        numerator, denominator = self.coefficients(phase_record)
+        num_statevars = len(phase_record.state_variables)
+        moles = np.zeros(len(numerator))
+        change = np.zeros(len(numerator))
+        # A fraction of one phase does not depend on its amount, which can be zero (a fixed phase)
+        of_phase = denominator is not None and not self.is_global_property
+        for idx, compset in selected:
+            amount = 1.0 if of_phase else compset.NP
+            moles += amount * np.asarray(compset.X)
+            if deltas is not None:
+                # The moles of the elements in the composition set are NP x, which change by dNP x + NP dx
+                formula_moles = np.zeros(len(numerator))
+                jacobian = np.zeros((len(numerator), compset.dof.shape[0]))
+                compset.phase_record.formulamoles(formula_moles, compset.dof)
+                compset.phase_record.formulamoles_jac(jacobian, compset.dof)
+                delta_formula = jacobian[:, :num_statevars] @ deltas.delta_statevars \
+                    + jacobian[:, num_statevars:] @ deltas.delta_sitefracs[idx]
+                delta_x = (delta_formula - np.asarray(compset.X) * delta_formula.sum()) / formula_moles.sum()
+                change += (0.0 if of_phase else deltas.delta_phase_amounts[idx]) * np.asarray(compset.X) + amount * delta_x
+        if denominator is not None and denominator @ moles == 0:
+            raise ValueError(f"{self} is a fraction of nothing. Got composition sets: {compsets}")
+        return numerator, denominator, moles, change
+
+    def compute_property(self, compsets, cur_conds, chemical_potentials):
+        result = np.atleast_1d(np.full(self.shape, np.nan))
+        of = self._moles(compsets)
+        if of is not None:
+            numerator, denominator, moles, _ = of
+            result[0] = numerator @ moles / (1.0 if denominator is None else denominator @ moles)
+        return result
+
+    def jansson_derivative(self, compsets, cur_conds, chemical_potentials, deltas: JanssonDerivativeDeltas):
+        "Compute Jansson derivative with self as numerator, with the given deltas"
+        of = self._moles(compsets, deltas)
+        if of is None:
+            return np.nan
+        numerator, denominator, moles, change = of
+        if denominator is None:
+            return numerator @ change
+        # By the quotient rule. The denominator changes too, unless the moles of the system are prescribed.
+        value = numerator @ moles / (denominator @ moles)
+        return (numerator @ change - value * (denominator @ change)) / (denominator @ moles)
+
+
+class MoleFraction(MolesRatio):
     """
     MoleFractions are symbols with built-in assumptions of being real
     and nonnegative.
     """
     implementation_units = 'fraction'
     display_units = 'fraction'
-    def __init__(self, *args): #pylint: disable=W0221
-        varname = None
-        phase_name = None
-        species = None
-        if len(args) == 1:
-            # this is an overall composition variable
-            species = Component(args[0])
-            varname = 'X_' + species.escaped_name.upper()
-        elif len(args) == 2:
-            # this is a phase-specific composition variable
-            phase_name = args[0].upper()
-            species = Component(args[1])
-            varname = 'X_' + phase_name + '_' + species.escaped_name.upper()
-        else:
-            # not defined
-            raise ValueError('MoleFraction not defined for args: '+args)
+    _prefix = 'X'
 
-        #pylint: disable=E1121
-        super().__init__(varname)
-        self.phase_name = phase_name
-        self.species = species
-
-    def expand_wildcard(self, phase_names=None, components=None):
-        if phase_names is not None:
-            return [self.__class__(phase_name, self.species) for phase_name in phase_names]
-        elif components is not None:
-            if self.phase_name is None:
-                return [self.__class__(comp) for comp in components]
-            else:
-                return [self.__class__(self.phase_name, comp) for comp in components]
-        else:
-            raise ValueError('Both phase_names and components are None')
-
-    def compute_property(self, compsets, cur_conds, chemical_potentials):
-        result = np.atleast_1d(np.zeros(self.shape))
-        result[:] = np.nan
-        for _, compset in self.filtered(compsets):
-            el_idx = compset.phase_record.nonvacant_elements.index(str(self.species))
-            if np.isnan(result[0]):
-                result[0] = 0
-            if self.phase_name is None:
-                result[0] += compset.NP * compset.X[el_idx]
-            else:
-                result[0] += compset.X[el_idx]
-        return result
-
-    def compute_per_phase_property(self, compset, cur_conds):
-        if self.phase_name is not None:
-            tokens = self.phase_name.split('#')
-            phase_name = tokens[0]
-            if (compset.phase_record.phase_name != phase_name):
-                return np.nan
-        el_idx = compset.phase_record.nonvacant_elements.index(str(self.species))
-        return compset.X[el_idx]
-
-    def compute_property_gradient(self, compsets, cur_conds, chemical_potentials):
-        "Compute partial derivatives of property with respect to degrees of freedom of given CompositionSets"
-        result = [np.zeros(compset.dof.shape[0]) for compset in compsets]
-        num_components = len(compsets[0].phase_record.nonvacant_elements)
-        for cs_idx, compset in self.filtered(compsets):
-            masses = np.zeros((num_components, 1))
-            mass_jac = np.zeros((num_components, compset.dof.shape[0]))
-            for comp_idx in range(num_components):
-                compset.phase_record.formulamole_obj(masses[comp_idx, :], compset.dof, comp_idx)
-                compset.phase_record.formulamole_grad(mass_jac[comp_idx, :], compset.dof, comp_idx)
-            el_idx = compset.phase_record.nonvacant_elements.index(str(self.species))
-            result[cs_idx][:] = (mass_jac[el_idx] * masses.sum() - masses[el_idx,0] * mass_jac.sum(axis=0)) \
-                / (masses.sum(axis=0)**2)
-        return result
-
-    def jansson_derivative(self, compsets, cur_conds, chemical_potentials, deltas: JanssonDerivativeDeltas):
-        "Compute Jansson derivative with self as numerator, with the given deltas"
-        state_variables = compsets[0].phase_record.state_variables
-        grad_values = self.compute_property_gradient(compsets, cur_conds, chemical_potentials)
-
-        # Sundman et al, 2015, Eq. 73
-        jansson_derivative = np.nan
-        for idx, compset in self.filtered(compsets):
-            func_value = self.compute_per_phase_property(compset, cur_conds)
-            if np.isnan(jansson_derivative):
-                jansson_derivative = 0.0
-            grad_value = grad_values[idx]
-            delta_sitefracs = deltas.delta_sitefracs[idx]
-
-            if self.phase_name is None:
-                jansson_derivative += deltas.delta_phase_amounts[idx] * func_value
-                jansson_derivative += compset.NP * np.dot(deltas.delta_statevars, grad_value[:len(state_variables)])
-                jansson_derivative += compset.NP * np.dot(delta_sitefracs, grad_value[len(state_variables):])
-            else:
-                jansson_derivative += np.dot(deltas.delta_statevars, grad_value[:len(state_variables)])
-                jansson_derivative += np.dot(delta_sitefracs, grad_value[len(state_variables):])
-        return jansson_derivative
-
-    def jansson_deltas(self, spec, state) -> JanssonDerivativeDeltas:
-        component_idx = state.compsets[0].phase_record.nonvacant_elements.index(str(self.species))
-        delta_chemical_potentials, delta_statevars, delta_phase_amounts = \
-        fixed_component_differential(spec, state, component_idx)
-
-        # Sundman et al, 2015, Eq. 73
-        compsets_delta_sitefracs = []
-        for idx, compset in enumerate(state.compsets):
-            delta_sitefracs = site_fraction_differential(state.cs_states[idx], delta_chemical_potentials,
-                                                         delta_statevars)
-            compsets_delta_sitefracs.append(delta_sitefracs)
-        return JanssonDerivativeDeltas(delta_chemical_potentials=delta_chemical_potentials, delta_statevars=delta_statevars,
-                                   delta_phase_amounts=delta_phase_amounts, delta_sitefracs=compsets_delta_sitefracs,
-                                   delta_parameters=None)
-
-    def __reduce__(self):
-        if self.phase_name is None:
-            return self.__class__, (self.species,)
-        else:
-            return self.__class__, (self.phase_name, self.species,)
+    def coefficients(self, phase_record):
+        moles, moles_of_all, _ = _component_rows(self.species, phase_record)
+        return moles, moles_of_all
 
     def _latex(self, printer=None):
         "LaTeX representation."
@@ -680,68 +660,17 @@ class MoleFraction(StateVariable):
             return 'x_{'+self.species.escaped_name+'}'
 
 
-class MassFraction(StateVariable):
+class MassFraction(MolesRatio):
     """
     Weight fractions are symbols with built-in assumptions of being real and nonnegative.
     """
     implementation_units = 'fraction'
     display_units = 'fraction'
-    def __init__(self, *args):  # pylint: disable=W0221
-        varname = None
-        phase_name = None
-        species = None
-        if len(args) == 1:
-            # this is an overall composition variable
-            species = Component(args[0])
-            varname = 'W_' + species.escaped_name.upper()
-        elif len(args) == 2:
-            # this is a phase-specific composition variable
-            phase_name = args[0].upper()
-            species = Component(args[1])
-            varname = 'W_' + phase_name + '_' + species.escaped_name.upper()
-        else:
-            # not defined
-            raise ValueError('Weight fraction not defined for args: '+args)
+    _prefix = 'W'
 
-        # pylint: disable=E1121
-        super().__init__(varname)
-        self.phase_name = phase_name
-        self.species = species
-
-    def expand_wildcard(self, phase_names=None, components=None):
-        if phase_names is not None:
-            return [self.__class__(phase_name, self.species) for phase_name in phase_names]
-        elif components is not None:
-            if self.phase_name is None:
-                return [self.__class__(comp) for comp in components]
-            else:
-                return [self.__class__(self.phase_name, comp) for comp in components]
-        else:
-            raise ValueError('Both phase_names and components are None')
-
-    def compute_property(self, compsets, cur_conds, chemical_potentials):
-        result = np.atleast_1d(np.zeros(self.shape))
-        result[:] = np.nan
-        normalizer = 0.
-        for _, compset in self.filtered(compsets):
-            el_idx = compset.phase_record.nonvacant_elements.index(str(self.species))
-            if np.isnan(result[0]):
-                result[0] = 0
-            if self.phase_name is None:
-                result[0] += compset.NP * compset.phase_record.molar_masses[el_idx] * compset.X[el_idx]
-                for n_idx in range(len(compset.phase_record.nonvacant_elements)):
-                    normalizer += compset.NP * compset.phase_record.molar_masses[n_idx] * compset.X[n_idx]
-            else:
-                result[0] += compset.phase_record.molar_masses[el_idx] * compset.X[el_idx]
-                for n_idx in range(len(compset.phase_record.nonvacant_elements)):
-                    normalizer += compset.phase_record.molar_masses[n_idx] * compset.X[n_idx]
-        return result / normalizer
-
-    def __reduce__(self):
-        if self.phase_name is None:
-            return self.__class__, (self.species,)
-        else:
-            return self.__class__, (self.phase_name, self.species,)
+    def coefficients(self, phase_record):
+        moles, _, molar_mass = _component_rows(self.species, phase_record)
+        return molar_mass * moles, np.asarray(phase_record.molar_masses, dtype=np.float64)
 
     def _latex(self, printer=None):
         "LaTeX representation."
@@ -887,21 +816,6 @@ class ChemicalPotential(StateVariable):
             result += multiplicity * deltas.delta_chemical_potentials[el_idx]
         return result
 
-    def jansson_deltas(self, spec, state) -> JanssonDerivativeDeltas:
-        component_idx = state.compsets[0].phase_record.nonvacant_elements.index(str(self.species))
-        delta_chemical_potentials, delta_statevars, delta_phase_amounts = \
-        chemical_potential_differential(spec, state, component_idx)
-
-        # Sundman et al, 2015, Eq. 73
-        compsets_delta_sitefracs = []
-        for idx, compset in enumerate(state.compsets):
-            delta_sitefracs = site_fraction_differential(state.cs_states[idx], delta_chemical_potentials,
-                                                         delta_statevars)
-            compsets_delta_sitefracs.append(delta_sitefracs)
-        return JanssonDerivativeDeltas(delta_chemical_potentials=delta_chemical_potentials, delta_statevars=delta_statevars,
-                                   delta_phase_amounts=delta_phase_amounts, delta_sitefracs=compsets_delta_sitefracs,
-                                   delta_parameters=None)
-
     def __reduce__(self):
         return self.__class__, (self.species,)
 
@@ -939,18 +853,92 @@ class PressureType(IndependentPotential):
     def __reduce__(self):
         return self.__class__, ()
 
-class SystemMolesType(StateVariable):
+class Moles(MolesRatio):
+    """
+    Number of moles of atoms in the system.
+
+    Construct via:
+
+    * ``Moles()``                -> total system moles (returns a ``SystemMolesType``)
+    * ``Moles('AL')``            -> moles of a component (symbol ``N_AL``)
+    * ``Moles('FCC_A1', 'AL')``  -> phase-local moles of a component; valid to construct (like ``X('FCC_A1', 'AL')``) but not yet a solver condition
+    """
     implementation_units = 'mol'
     display_units = 'mol'
+    _prefix = 'N'
+
+    def __new__(cls, *args):
+        # Moles() is v.N and Mass() is v.B, of their own types so that isinstance can identify them
+        if len(args) == 0 and cls in (Moles, Mass):
+            return (SystemMolesType if cls is Moles else SystemMassType)()
+        return StateVariable.__new__(cls, *args)
+    # StateVariable.__copy__ calls cls.__new__.__wrapped__, the constructor without the lru_cache
+    __new__.__wrapped__ = StateVariable.__new__.__wrapped__
+
+    @property
+    def display_name(self):
+        if self.phase_name is None:
+            return f'Moles {self.species}'
+        return f'Moles {self.phase_name} {self.species}'
+
+    def coefficients(self, phase_record):
+        return _component_rows(self.species, phase_record)[0], None
+
+
+class SystemMolesType(Moles):
+    """
+    Moles of atoms in the system (the ``N`` condition). It has no ``species`` and no ``phase_name``. Code uses
+    ``hasattr(v.N, 'species')`` to identify a composition variable.
+    """
     display_name = 'No. Moles'
+
     def __init__(self):
-        super().__init__('N')
+        StateVariable.__init__(self, self._prefix)
+
+    def coefficients(self, phase_record):
+        return np.ones(len(phase_record.nonvacant_elements)), None
+
+    def compute_property(self, compsets, cur_conds, chemical_potentials):
+        # A scalar like the state variables T and P, for callers that use N as a state variable (mapping)
+        return float(MolesRatio.compute_property(self, compsets, cur_conds, chemical_potentials)[0])
+
     def __reduce__(self):
         return self.__class__, ()
+
+
+class Mass(Moles):
+    """
+    Mass of a component in the system, in grams, which is its moles times its molar mass (``Mass('AL')``, symbol
+    ``B_AL``). ``Mass()`` is the mass of the system (a ``SystemMassType``, ``v.B``).
+    """
+    implementation_units = 'g'
+    display_units = 'g'
+    _prefix = 'B'
+
+    @property
+    def display_name(self):
+        return f'Mass {self.species}'
+
+    def coefficients(self, phase_record):
+        moles, _, molar_mass = _component_rows(self.species, phase_record)
+        return molar_mass * moles, None
+
+
+class SystemMassType(Mass):
+    "Mass of the system in grams (the ``B`` condition). Like SystemMolesType, it has no species."
+    display_name = 'Mass'
+    __init__ = SystemMolesType.__init__
+    compute_property = SystemMolesType.compute_property
+    __reduce__ = SystemMolesType.__reduce__
+
+    def coefficients(self, phase_record):
+        return np.asarray(phase_record.molar_masses, dtype=np.float64), None
+
 
 temperature = T = TemperatureType()
 pressure = P = PressureType()
 moles = N = SystemMolesType()
+mass = B = SystemMassType()
 site_fraction = Y = SiteFraction
 X = MoleFraction
 W = MassFraction

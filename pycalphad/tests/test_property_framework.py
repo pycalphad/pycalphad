@@ -1,6 +1,8 @@
 from pycalphad import Database
 from pycalphad.core.workspace import Workspace
 from pycalphad.core.solver import Solver
+from pycalphad.core.equilibrium_system import state_at_solution, differentials
+from pycalphad.property_framework.types import JanssonDerivativeDeltas
 from pycalphad.core.composition_set import CompositionSet
 from pycalphad.property_framework import as_property, JanssonDerivative, \
     ModelComputedProperty, T0, IsolatedPhase, DormantPhase, ReferenceState
@@ -49,6 +51,14 @@ def test_as_property_creation():
     assert as_property('T') == v.T
     assert as_property('X(ZN)') == v.X('ZN')
     assert as_property('X(FCC_A1#1,ZN)') == v.X('FCC_A1#1', 'ZN')
+
+def test_as_property_creation_of_amounts():
+    "N and B are of the system, and of a component with arguments (gh-696)."
+    assert as_property('N') is v.N and as_property('Moles') is v.N
+    assert as_property('B') is v.B and as_property('Mass') is v.B
+    assert as_property('N(AL)') == v.Moles('AL') and as_property('N(LIQUID,AL)') == v.Moles('LIQUID', 'AL')
+    assert as_property('B(AL)') == v.Mass('AL') and as_property('Mass(LIQUID,AL)') == v.Mass('LIQUID', 'AL')
+    assert as_property('B(AL).X(ZN)') == JanssonDerivative(v.Mass('AL'), v.X('ZN'))
 
 def test_as_property_jansson_derivative_creation():
     assert as_property('HM.T') == JanssonDerivative(ModelComputedProperty('HM'), v.T)
@@ -124,19 +134,18 @@ def test_cpf_driving_force(load_database):
     np.testing.assert_almost_equal(np.nanmax(result), -610.932599, decimal=5)
     np.testing.assert_almost_equal(np.nanmin(result), -3903.295718, decimal=5)
 
-@select_database("alzn_mey.tdb")
-def test_dormant_phase_stops_iterating_when_converged(load_database, monkeypatch):
-    "DormantPhase stops iterating at convergence instead of always running max_iterations."
-    wks = Workspace(load_database(), ['AL', 'ZN'], ['FCC_A1', 'HCP_A3', 'LIQUID'],
-                    {v.X('ZN'): 0.3, v.T: 600, v.P: 101325, v.N: 1})
-    metastable_liq_wks = wks.copy()
-    metastable_liq_wks.phases = ['LIQUID']
-    liq_driving_force = DormantPhase('LIQUID', metastable_liq_wks).driving_force
-    steps = []
-    advance_state = metaproperties.advance_state
-    monkeypatch.setattr(metaproperties, 'advance_state', lambda *args: steps.append(args) or advance_state(*args))
-    wks.get(liq_driving_force)
-    assert 0 < len(steps) < DormantPhase.max_iterations
+@select_database("NiTi-22Sun.tdb")
+def test_dormant_phase_driving_force_from_partially_ordered_configuration(load_database):
+    "DormantPhase of BCC_B2 from slight order, at the chemical potentials of disordered BCC_A2, goes to full order."
+    dbf = load_database()
+    conds = {v.N: 1, v.P: 101325, v.T: 600, v.X('NI'): 0.5}
+    compset = CompositionSet(Workspace(dbf, ['NI', 'TI', 'VA'], ['BCC_B2'], conds).phase_record_factory['BCC_B2'])
+    # (NI, TI) on each of the two equivalent sublattices, then VA, with 0.05 more Ni on the first sublattice than in
+    # disorder
+    compset.update(np.array([0.55, 0.45, 0.45, 0.55, 1.0]), 1.0, np.array([101325.0, 600.0]))
+    wks = Workspace(dbf, ['NI', 'TI', 'VA'], ['BCC_A2'], conds)
+    # Not 0 J/mol, the driving force of the disordered configuration (BCC_A2 itself)
+    np.testing.assert_allclose(wks.get(DormantPhase(compset, None).driving_force), 12919.997, atol=0.01)
 
 @select_database("alzn_mey.tdb")
 def test_cpf_tzero(load_database):
@@ -155,7 +164,7 @@ def test_cpf_reference_state(load_database):
     # small deviations in the endpoint will push the reference state around, for large step sizes
     x_re = np.linspace(0, 1, num=10, endpoint=True)
     wks = Workspace(load_database(), ["NB", "RE", "VA"], ["LIQUID_RENB"],
-                    {v.P: 101325, v.T: 2800, v.X("RE"): x_re})
+                    {v.P: 101325, v.N: 1, v.T: 2800, v.X("RE"): x_re})
 
     ref = ReferenceState([("LIQUID_RENB", {v.X("RE"): 0}),
                         ("LIQUID_RENB", {v.X("RE"): 1})
@@ -212,12 +221,11 @@ def test_jansson_derivative_zero_and_undefined(load_database):
         del conds[condition_to_drop]
 
         # Get deltas (denominator of derivative)
-        solver = Solver()
-        spec = solver.get_system_spec(comp_sets, conds)
-        state = spec.get_new_state(comp_sets)
-        state.chemical_potentials[:] = chem_pots
-        state.recompute(spec)
-        deltas = var.jansson_deltas(spec, state)
+        spec, state = state_at_solution(comp_sets, conds, chem_pots)
+        delta_chemical_potentials, delta_statevars, delta_phase_amounts, delta_sitefracs = differentials(spec, state, var)
+        deltas = JanssonDerivativeDeltas(delta_chemical_potentials=delta_chemical_potentials, delta_statevars=delta_statevars,
+                                         delta_phase_amounts=delta_phase_amounts, delta_sitefracs=delta_sitefracs,
+                                         delta_parameters=None)
 
         #Restore condition
         conds[condition_to_drop] = drop_val
@@ -231,11 +239,11 @@ def test_jansson_derivative_zero_and_undefined(load_database):
     wks = Workspace(dbf, comps, conditions=conds)
 
     cs_liq = CompositionSet(wks.phase_record_factory['LIQUID'])
-    cs_liq.update(np.array([8.97729829e-01, 1.02270171e-01]), 0.0, np.array([1, 1e5, temp]))
+    cs_liq.update(np.array([8.97729829e-01, 1.02270171e-01]), 0.0, np.array([1e5, temp]))
     cs_liq.fixed = True
 
     cs_stoich = CompositionSet(wks.phase_record_factory['PT8AL21'])
-    cs_stoich.update(np.array([1., 1.]), 1.0, np.array([1, 1e5, temp]))
+    cs_stoich.update(np.array([1., 1.]), 1.0, np.array([1e5, temp]))
     cs_stoich.fixed = False
 
     comp_sets = [cs_liq, cs_stoich]
@@ -245,7 +253,8 @@ def test_jansson_derivative_zero_and_undefined(load_database):
     #   Since PT8AL21 is stoichiometric, everything should be undefined here since
     #   it would be impossible move the global composition while still having the NP(PT8AL21) = 1
     x_deltas = compute_deltas(comp_sets, conds, chem_pots, v.X('AL'), v.T)
-    assert np.isnan(x_deltas.delta_statevars[2])
+    # delta_statevars is ordered [P, T] (T is index 1)
+    assert np.isnan(x_deltas.delta_statevars[1])
     dtdx = v.T.jansson_derivative(comp_sets, conds, chem_pots, x_deltas)
     assert np.isnan(dtdx)
 
@@ -254,7 +263,7 @@ def test_jansson_derivative_zero_and_undefined(load_database):
     #     The delta composition for PT8AL21 should be 0, but it can change for the liquid phase
     #     But because the liquid phase is fixed at 0, the overall change in v.X('AL') should also be 0
     T_deltas = compute_deltas(comp_sets, conds, chem_pots, v.T, v.X('AL'))
-    np.testing.assert_allclose(T_deltas.delta_statevars[2], 1., atol=1e-8)
+    np.testing.assert_allclose(T_deltas.delta_statevars[1], 1., atol=1e-8)
     # Since we trace along PT8AL21, then X('PT8AL21', 'AL').T = X('AL').T = 0
     dxdt_phase = v.X('PT8AL21', 'AL').jansson_derivative(comp_sets, conds, chem_pots, T_deltas)
     dxdt = v.X('AL').jansson_derivative(comp_sets, conds, chem_pots, T_deltas)
@@ -278,7 +287,7 @@ def test_chemical_potentials_for_isolated_phases(load_database):
     """IsolatedPhase chemical potentials should correspond to the constrained, metastable composition set"""
     dbf = load_database()
     temperature = 100 # K
-    wks = Workspace(dbf, phases=["BCT_A5"], components=["PB", "SN", "VA"], conditions={v.T: temperature, v.P:101325, v.X("SN"): 0.6})
+    wks = Workspace(dbf, phases=["BCT_A5"], components=["PB", "SN", "VA"], conditions={v.T: temperature, v.P:101325, v.N: 1, v.X("SN"): 0.6})
 
     isolated_GM = wks.get(IsolatedPhase("BCT_A5",wks=wks)("GM"))
     # TODO: use X(*) and MU(*) when supported
@@ -339,5 +348,17 @@ def test_isolated_phase_of_line_compound_away_from_its_composition(load_database
     "IsolatedPhase of a line compound that cannot satisfy composition conditions is NaN"
     wks = Workspace(load_database(), ["CU", "MG", "VA"], ["CUMG2"], {v.N: 1, v.P: 101325, v.T: 600, v.X("MG"): 0.25})
     compset = CompositionSet(wks.phase_record_factory["CUMG2"])
-    compset.update(np.array([1.0, 1.0]), 1.0, np.array([1.0, 101325.0, 600.0]))
+    compset.update(np.array([1.0, 1.0]), 1.0, np.array([101325.0, 600.0]))
     assert np.all(np.isnan(wks.get(*[IsolatedPhase(compset, wks)(p) for p in ["GM(CUMG2)", "MU(MG)", "X(CUMG2,MG)"]])))
+
+
+@select_database("NiTi-22Sun.tdb")
+def test_isolated_phase_heat_capacity_inside_composition_spinodal(load_database):
+    "IsolatedPhase HM.T of ordered BCC_B2 inside its composition spinodal equals the finite difference of HM."
+    wks = Workspace(load_database(), ['NI', 'TI', 'VA'], ['BCC_B2'],
+                    {v.N: 1, v.P: 101325, v.T: [1099.9, 1100, 1100.1], v.X('NI'): 0.3})
+    isolated_b2 = IsolatedPhase('BCC_B2', wks)
+    hm, cpm = np.ravel(wks.get(isolated_b2('HM'))), np.ravel(wks.get(isolated_b2('HM.T')))
+    # BCC_B2 has negative curvature at fixed chemical potentials here. Newton steps need the curvature correction, and
+    # derivatives need the exact phase matrix.
+    np.testing.assert_allclose(cpm[1], (hm[2] - hm[0]) / 0.2, rtol=1e-4)

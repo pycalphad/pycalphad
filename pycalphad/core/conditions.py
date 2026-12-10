@@ -1,4 +1,5 @@
 import numpy as np
+from pycalphad.core.constants import COMPOSITION_RESOLUTION, MIN_SITE_FRACTION
 from pycalphad.core.errors import ConditionError
 from pycalphad.property_framework import as_property, as_quantity
 from pycalphad.property_framework.computed_property import LinearCombination
@@ -58,8 +59,6 @@ class Conditions:
     def __init__(self, wks: Optional["Workspace"]):
         self._wks = wks
         self._conds = []
-        # Default to N=1
-        self.__setitem__(v.N, Q_(np.atleast_1d(1.0), 'mol'))
 
     @classmethod
     def from_dict(cls, d):
@@ -68,7 +67,7 @@ class Conditions:
         obj = cls(wks=None)
         obj.update(d)
         return obj
-    
+
     def _find_matching_index(self, prop: "ComputableProperty"):
         for idx, (key, _) in enumerate(self._conds):
             # TODO: Use more sophisticated matching
@@ -79,7 +78,7 @@ class Conditions:
     @classmethod
     def cast_from(cls, key) -> "Conditions":
         return cls.from_dict(key)
-    
+
     def __getitem__(self, item):
         key = as_property(item)
         idx = self._find_matching_index(key)
@@ -106,43 +105,59 @@ class Conditions:
             raise IndexError(f"{item} is not a condition")
         del self._conds[idx]
     
+    def _fractions_within_limits(self, prop, fractions):
+        """
+        Fractions clipped to their limits. A fraction of the system within COMPOSITION_RESOLUTION of zero or one is
+        exactly zero or one, because a component with no amount is absent (without_absent_components). A fraction of
+        the system outside zero to one stays, because a fraction of a component of several elements can be negative
+        (an oxygen deficit is a negative X(O2) of the components AO2, B2O3, O2).
+        """
+        minimum = MIN_SITE_FRACTION if isinstance(prop, v.SiteFraction) else self.minimum_composition
+        of_system = not isinstance(prop, v.SiteFraction) and prop.phase_name is None
+        exact = COMPOSITION_RESOLUTION if of_system else -np.inf
+        within = [0.0 if abs(fraction) < exact else 1.0 if abs(1 - fraction) < exact
+                  else fraction if of_system and not 0 < fraction < 1 else min(max(fraction, minimum), 1 - minimum)
+                  for fraction in fractions]
+        # "Zero" composition is a common pattern. Do not warn for that case.
+        if any(0 < fraction < minimum <= clipped for fraction, clipped in zip(fractions, within)):
+            warnings.warn(f"Some specified compositions are below the minimum allowed composition of {minimum}.")
+        return within
+
+    def _check(self, prop, value):
+        "Raise a ConditionError for a condition on what the system does not have, or with a value that it cannot have."
+        components = self._wks.components
+        symbols = [symbol for symbol in prop.symbols if symbol != 1] if isinstance(prop, LinearCombination) else [prop]
+        for symbol in symbols:
+            species = getattr(symbol, 'species', None)
+            phase_name = getattr(symbol, 'phase_name', None)
+            if isinstance(symbol, v.SiteFraction):
+                if symbol not in self._wks.models[phase_name].variables:
+                    raise ConditionError(f'{symbol} refers to non-existent constituent')
+            elif phase_name is not None and (symbol is not prop or isinstance(symbol, v.Moles)):
+                raise ConditionError(f'{symbol} is of one phase: moles, masses and the terms of a linear combination can only be of the system')
+            elif species is not None and species.number_of_atoms == 0:
+                raise ConditionError(f'{symbol}: pure vacancy components cannot be conditions')
+            elif species is not None and species not in components:
+                raise ConditionError(f'{symbol} is not of one of the components {[str(c) for c in components]}')
+        if isinstance(prop, v.Moles) and np.any(np.asarray(value.magnitude) <= 0):
+            raise ConditionError(f'{prop} must be positive, got {value}')
+
     def __setitem__(self, item, value):
         prop = as_property(item)
         if isinstance(prop, (v.MoleFraction, v.MassFraction, v.SiteFraction)):
             vals = unpack_condition(value)
             if isinstance(vals, Q_):
                 vals = vals.to(prop.implementation_units).magnitude
-            # "Zero" composition is a common pattern. Do not warn for that case.
-            if np.any(np.logical_and(np.asarray(vals) < self.minimum_composition, np.asarray(vals) > 0)):
-                warnings.warn(
-                    f"Some specified compositions are below the minimum allowed composition of {self.minimum_composition}.")
-            value = [min(max(val, self.minimum_composition), 1-self.minimum_composition) for val in vals]
+            value = self._fractions_within_limits(prop, vals)
         else:
             value = unpack_condition(value)
 
         if len(value) == 0:
             raise ConditionError('Condition cannot be zero-length array')
-        
+
         value = as_quantity(prop, value).to(prop.implementation_units)
 
-        if isinstance(prop, (v.MoleFraction, v.MassFraction, v.ChemicalPotential)) and prop.species not in self._wks.components:
-            raise ConditionError('{} refers to non-existent component'.format(prop))
-
-        if isinstance(prop, LinearCombination):
-            for symbol in prop.symbols:
-                if symbol == 1:
-                    continue
-                if symbol.phase_name is not None:
-                    raise ConditionError(f'{symbol} in {item} is phase-local; linear combination conditions only support overall mole fractions')
-                if symbol.species not in self._wks.components:
-                    raise ConditionError(f'{symbol} in {item} refers to non-existent component')
-
-        if isinstance(prop, v.SiteFraction) and prop not in self._wks.models[prop.phase_name].variables:
-            raise ConditionError('{} refers to non-existent constituent'.format(prop))
-
-        if (prop == v.N) and np.any(value != Q_(1.0, 'mol')):
-            raise ConditionError('N!=1 is not yet supported, got N={}'.format(value))
-        
+        self._check(prop, value)
         entry = ConditionsEntry(prop=prop, value=value)
 
         idx = self._find_matching_index(prop)
@@ -152,7 +167,7 @@ class Conditions:
             self._conds.append(entry)
         else:
             self._conds[idx] = entry
-        
+
         self._conds = sorted(self._conds, key=lambda k: str(k[0]))
 
     def keys(self):

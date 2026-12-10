@@ -28,6 +28,22 @@ pycalphad.core.composition\_set module
    :show-inheritance:
    :undoc-members:
 
+pycalphad.core.compset\_refinement module
+-----------------------------------------
+
+.. automodule:: pycalphad.core.compset_refinement
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+pycalphad.core.condition\_rows module
+-------------------------------------
+
+.. automodule:: pycalphad.core.condition_rows
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 pycalphad.core.conditions module
 --------------------------------
 
@@ -52,14 +68,6 @@ pycalphad.core.constraints module
    :show-inheritance:
    :undoc-members:
 
-pycalphad.core.eqsolver module
-------------------------------
-
-.. automodule:: pycalphad.core.eqsolver
-   :members:
-   :show-inheritance:
-   :undoc-members:
-
 pycalphad.core.equilibrium module
 ---------------------------------
 
@@ -68,10 +76,26 @@ pycalphad.core.equilibrium module
    :show-inheritance:
    :undoc-members:
 
+pycalphad.core.equilibrium\_system module
+-----------------------------------------
+
+.. automodule:: pycalphad.core.equilibrium_system
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 pycalphad.core.errors module
 ----------------------------
 
 .. automodule:: pycalphad.core.errors
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+pycalphad.core.global\_minimization module
+------------------------------------------
+
+.. automodule:: pycalphad.core.global_minimization
    :members:
    :show-inheritance:
    :undoc-members:
@@ -96,6 +120,14 @@ pycalphad.core.light\_dataset module
 ------------------------------------
 
 .. automodule:: pycalphad.core.light_dataset
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+pycalphad.core.linalg module
+----------------------------
+
+.. automodule:: pycalphad.core.linalg
    :members:
    :show-inheritance:
    :undoc-members:
@@ -144,6 +176,14 @@ pycalphad.core.starting\_point module
 -------------------------------------
 
 .. automodule:: pycalphad.core.starting_point
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+pycalphad.core.tolerances module
+--------------------------------
+
+.. automodule:: pycalphad.core.tolerances
    :members:
    :show-inheritance:
    :undoc-members:
