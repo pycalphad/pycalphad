@@ -1651,6 +1651,16 @@ def test_solver_two_orderings_at_one_composition_do_not_share_the_amount(load_da
 
 
 @pytest.mark.solver
+@select_database("femns.tdb")
+def test_eq_ionic_liquid_of_a_neutral_species_without_its_cations(load_database):
+    "Without iron, the ionic liquid is sulfur alone, where Fe+2 fills the cation sublattice and P = 0."
+    dbf = load_database()
+    conds = {v.N: 1, v.P: 101325, v.T: 1500, v.X("S"): 1}
+    eq = equilibrium(dbf, ["FE", "S", "VA"], ["IONIC_LIQ"], conds)
+    assert_allclose(eq.GM.values.squeeze(), float(dbf.symbols["GSSLIQ"].subs({v.T: 1500.0})), atol=1e-6)
+
+
+@pytest.mark.solver
 @select_database("halite_tivo.tdb")
 def test_eq_cations_without_anions_stay_at_the_lower_limit(load_database):
     "Halite without oxygen has no anion to balance its cations, so it is (Ti,V,Va)(Va)."

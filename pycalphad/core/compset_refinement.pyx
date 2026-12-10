@@ -194,37 +194,65 @@ cdef void keep_at_lower_limit(CompsetState csst, double[::1] y, double[::1] chem
 
 
 @cython.boundscheck(False)
+cdef bint holds_absent_element(PhaseRecord phase_record, int i, const int[::1] absent_elements) noexcept nogil:
+    cdef int k
+    for k in range(absent_elements.shape[0]):
+        if phase_record.constituent_holds_element[i, absent_elements[k]]:
+            return True
+    return False
+
+
+@cython.boundscheck(False)
+cdef bint is_absent_constituent(PhaseRecord phase_record, int i, const int[::1] absent_elements) noexcept nogil:
+    """
+    Whether constituent i holds an absent element and another constituent of its sublattice holds no absent element, so
+    that constituent i goes to the lower limit. If every constituent of a sublattice holds an absent element, either a
+    site ratio of zero removes the absent elements from the phase (the cations of an ionic liquid of neutral species),
+    or every configuration of the phase holds an absent element.
+    """
+    cdef int j
+    if not holds_absent_element(phase_record, i, absent_elements):
+        return False
+    for j in range(phase_record.phase_dof):
+        if phase_record.constituent_sublattice[j] == phase_record.constituent_sublattice[i] and \
+                not holds_absent_element(phase_record, j, absent_elements):
+            return True
+    return False
+
+
+@cython.boundscheck(False)
 cdef int without_absent_constituents(CompsetState csst, PhaseRecord phase_record,
                                      const int[::1] absent_elements) noexcept nogil:
     """
-    The phase matrix without the constituents of the absent elements, which then do not change the steps of the other
-    constituents. Returns the number of the other constituents.
+    The phase matrix without the absent constituents (is_absent_constituent, csst.absent), which then do not change the
+    steps of the other constituents. Returns the number of the other constituents.
     """
-    cdef int i, k
+    cdef int i
     cdef int num_constituents = phase_record.phase_dof
     for i in range(phase_record.phase_dof):
-        for k in range(absent_elements.shape[0]):
-            if phase_record.constituent_holds_element[i, absent_elements[k]]:
-                csst.phase_matrix[i, :] = 0
-                csst.phase_matrix[:, i] = 0
-                csst.phase_matrix[i, i] = 1
-                csst.c_G[i] = 0
-                num_constituents -= 1
-                break
+        csst.absent[i] = is_absent_constituent(phase_record, i, absent_elements)
+        if csst.absent[i]:
+            csst.phase_matrix[i, :] = 0
+            csst.phase_matrix[:, i] = 0
+            csst.phase_matrix[i, i] = 1
+            csst.c_G[i] = 0
+            num_constituents -= 1
     return num_constituents
 
 
 @cython.boundscheck(False)
-cdef void absent_constituents_to_limit(CompsetState csst, PhaseRecord phase_record, double[::1] y,
-                                       const int[::1] absent_elements) noexcept nogil:
-    "The steps that take the constituents of the absent elements to the lower limit, at any chemical potentials"
-    cdef int i, k
-    for k in range(absent_elements.shape[0]):
-        for i in range(phase_record.phase_dof):
-            if phase_record.constituent_holds_element[i, absent_elements[k]]:
-                csst.c_G[i] = y[i] * log(MIN_SITE_FRACTION / y[i])
-                csst.c_statevars[i, :] = 0
-                csst.c_component[:, i] = 0
+cdef void absent_constituents_to_limit(CompsetState csst, double[::1] y) noexcept nogil:
+    """
+    The steps that take the absent constituents (csst.absent) to the lower limit, at any chemical potentials. A
+    decrease of a site fraction is y * exp(delta_y / y) (step_site_fractions), so the full step
+    y * ln(MIN_SITE_FRACTION / y) ends at the lower limit.
+    """
+    cdef int i
+    for i in range(y.shape[0]):
+        if csst.absent[i]:
+            csst.c_G[i] = y[i] * log(MIN_SITE_FRACTION / y[i])
+            csst.c_statevars[i, :] = 0
+            csst.c_component[:, i] = 0
 
 
 @cython.boundscheck(False)
@@ -347,6 +375,7 @@ cdef class CompsetState:
         self.ipiv = np.empty(num_dof + num_cons, dtype=np.int32)
         self.delta_y = np.zeros(num_dof)
         self.held = np.zeros(num_dof, dtype=np.int32)
+        self.absent = np.zeros(num_dof, dtype=np.int32)
         self.gradient = np.zeros(num_dof)
         self.gradient_scale = np.zeros(num_dof)
         self.limit_step = np.zeros(num_dof + num_cons)
@@ -467,7 +496,7 @@ cdef class CompsetState:
         num_constituents = without_absent_constituents(self, phase_record, absent_elements)
         self.invert_with_lower_limits(x[num_statevars:], num_constituents, curvature_correction)
         compute_responses(self, num_statevars)
-        absent_constituents_to_limit(self, phase_record, x[num_statevars:], absent_elements)
+        absent_constituents_to_limit(self, x[num_statevars:])
         keep_at_lower_limit(self, x[num_statevars:], chemical_potentials)
 
     @cython.boundscheck(False)

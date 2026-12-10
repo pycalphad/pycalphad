@@ -24,6 +24,7 @@ cdef class CompsetState:
     cdef double[:, ::1] c_component
     cdef double[::1] delta_y
     cdef int[::1] held
+    cdef int[::1] absent
     cdef double[::1] gradient
     cdef double[::1] gradient_scale
     cdef double[::1] limit_step
