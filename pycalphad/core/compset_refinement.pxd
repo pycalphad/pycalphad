@@ -1,4 +1,5 @@
 from pycalphad.core.composition_set cimport CompositionSet
+from pycalphad.core.phase_rec cimport PhaseRecord
 from pycalphad.core.tolerances cimport MIN_SITE_FRACTION
 
 cdef inline bint at_lower_limit(double site_fraction) noexcept nogil:
@@ -55,6 +56,8 @@ cdef bint step_site_fractions(CompositionSet compset, CompsetState csst, double[
                               bint exponential_growth)
 cdef double free_energy(CompsetState csst, double[::1] chemical_potentials, double* resolution)
 cdef double slope_of_step(CompsetState csst, double[::1] chemical_potentials) noexcept nogil
+cdef bint is_vacant_lattice(PhaseRecord phase_record, double[::1] site_fractions) noexcept
+cdef bint unbounded_vacant_lattice(PhaseRecord phase_record, double[::1] x)
 cdef double refine_site_fractions(CompsetState csst, CompositionSet compset, double[::1] x,
                                   double[::1] chemical_potentials, const int[::1] absent_elements)
 cpdef double refine(CompositionSet compset, double[::1] chemical_potentials, const int[::1] absent_elements,

@@ -648,7 +648,7 @@ cdef double slope_of_step(CompsetState csst, double[::1] chemical_potentials) no
 cdef bint is_vacant_lattice(PhaseRecord phase_record, double[::1] site_fractions) noexcept:
     """
     Whether each sublattice holds more vacancies than atoms. That configuration is a dilute solution of atoms in the pure
-    vacancy endmember, which is not a phase. With G(VA:VA) = 0, the Gibbs energy there has no lower bound.
+    vacancy endmember.
     """
     cdef int sublattice_idx, k
     cdef double vacancies
@@ -659,6 +659,20 @@ cdef bint is_vacant_lattice(PhaseRecord phase_record, double[::1] site_fractions
         if vacancies <= 0.5:
             return False
     return True
+
+
+cdef bint unbounded_vacant_lattice(PhaseRecord phase_record, double[::1] x):
+    """
+    Returns True if G(VA:...:VA) <= 0 at the state variables of x. In that case, GM per mole of atoms has no lower bound
+    in the vacant lattice (is_vacant_lattice), and a composition set in the vacant lattice is not a valid stable
+    CompositionSet.
+    """
+    cdef double[::1] energy
+    if phase_record.vacancy_endmember.shape[0] == 0:
+        return False
+    energy = np.zeros(1)
+    phase_record.formulaobj(energy, np.concatenate([x[:phase_record.num_statevars], phase_record.vacancy_endmember]))
+    return energy[0] <= 0
 
 
 @cython.boundscheck(False)
@@ -676,7 +690,7 @@ cdef bint newton_line_search(CompsetState csst, CompositionSet compset, double[:
     cdef double SMALLEST_STEP = 1e-10
     while step_size > SMALLEST_STEP:
         feasible = step_site_fractions(compset, csst, x, step_size, True)
-        if is_vacant_lattice(compset.phase_record, y):
+        if is_vacant_lattice(compset.phase_record, y) and unbounded_vacant_lattice(compset.phase_record, x):
             return False
         csst.evaluate(compset, x, chemical_potentials, absent_elements, True)
         trial_energy = free_energy(csst, chemical_potentials, &resolution)
@@ -709,7 +723,7 @@ cdef bint negative_curvature_search(CompsetState csst, CompositionSet compset, d
         step_size = NEGATIVE_CURVATURE_STEP / largest_step
         while step_size * largest_step > NEWTON_RTOL:
             feasible = step_site_fractions(compset, csst, x, step_size, False)
-            if is_vacant_lattice(compset.phase_record, y):
+            if is_vacant_lattice(compset.phase_record, y) and unbounded_vacant_lattice(compset.phase_record, x):
                 break
             csst.evaluate(compset, x, chemical_potentials, absent_elements, True)
             trial_energy = free_energy(csst, chemical_potentials, &resolution)
@@ -729,8 +743,9 @@ cdef double refine_site_fractions(CompsetState csst, CompositionSet compset, dou
     """
     Minimize G - mu.N of a composition set over its site fractions at fixed chemical potentials and state variables.
     x has the state variables, then the site fractions. The constituents of the absent_elements stay at the lower
-    limit. Returns the driving force per mole of atoms at the minimum. A step into the vacant lattice
-    (is_vacant_lattice) ends the minimization, because from there the phase has no minimum that holds atoms.
+    limit. Returns the driving force per mole of atoms at the minimum. Where GM has no lower bound in the vacant lattice
+    (unbounded_vacant_lattice), a step into the vacant lattice ends the minimization, because the phase has no minimum
+    that holds atoms in the vacant lattice.
     """
     cdef int num_statevars = compset.phase_record.num_statevars
     cdef int iteration

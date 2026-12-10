@@ -168,6 +168,8 @@ cdef public class PhaseRecord(object)[type PhaseRecordType, object PhaseRecordOb
             [[variable.sublattice_index == sublattice and variable.species.number_of_atoms == 0 for sublattice in sublattices]
              for variable in self.variables], dtype=np.int32).reshape(self.phase_dof, len(sublattices))
         self.constituent_sublattice = np.array([variable.sublattice_index for variable in self.variables], dtype=np.int32)
+        vacancies = np.asarray(self.constituent_is_vacancy)
+        self.vacancy_endmember = vacancies.sum(axis=1, dtype=float) if np.all(vacancies.any(axis=0)) else np.zeros(0)
 
         self.function_factory = FastFunctionFactory(phase_record_factory, phase_name)
 

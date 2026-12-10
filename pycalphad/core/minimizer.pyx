@@ -10,7 +10,7 @@ from libc.math cimport fabs, fmax, fmin, INFINITY
 from libc.float cimport DBL_EPSILON
 from pycalphad.core.linalg cimport lstsq
 from pycalphad.core.compset_refinement cimport CompsetState, at_lower_limit, step_site_fractions, free_energy, \
-    slope_of_step, refine_site_fractions, largest_relative_step
+    slope_of_step, refine_site_fractions, largest_relative_step, is_vacant_lattice, unbounded_vacant_lattice
 from pycalphad.core.equilibrium_system cimport SystemSpecification, SystemState, fill_equilibrium_system, \
     equilibrium_system_size, construct_equilibrium_system
 from pycalphad.core.tolerances cimport MIN_DRIVING_FORCE, COMPOSITION_RESOLUTION, COMP_DIFFERENCE_TOL, \
@@ -318,7 +318,8 @@ cdef void step_down(SystemSpecification spec, SystemState state, int idx, double
     """
     The site fraction step of a stable composition set, a Newton step down its G - mu.N at the new chemical
     potentials. Where the curvature is nearly zero, for example where an ordering starts, the step can go too far, so
-    it is halved until G - mu.N decreases.
+    it is halved until G - mu.N decreases. If the step ends in the vacant lattice where GM has no lower bound
+    (unbounded_vacant_lattice), the composition set keeps its site fractions.
     """
     cdef CompositionSet compset = state.compsets[idx]
     cdef CompsetState csst = state.cs_states[idx]
@@ -341,6 +342,9 @@ cdef void step_down(SystemSpecification spec, SystemState state, int idx, double
         if not descended:
             step_size *= BACKTRACKING_FACTOR
             step_site_fractions(compset, csst, x, step_size, False)
+    if is_vacant_lattice(compset.phase_record, x[spec.num_statevars:]) \
+            and unbounded_vacant_lattice(compset.phase_record, x):
+        x[spec.num_statevars:] = csst.previous_y
 
 
 @cython.boundscheck(False)

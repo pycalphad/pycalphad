@@ -1550,6 +1550,27 @@ def test_eq_lattice_of_vacancies_is_not_a_phase(load_database):
 
 
 @pytest.mark.solver
+@select_database("alni_dupin_2001.tdb")
+def test_eq_solver_does_not_step_into_the_lattice_of_vacancies(load_database):
+    "Pure Ni at 3000 K has no equilibrium, because GM of BCC_B2 has no lower bound where G(VA:VA) = 0."
+    dbf = load_database()
+    eq = equilibrium(dbf, ["NI", "VA"], ["BCC_B2", "LIQUID"], {v.T: 3000, v.P: 101325, v.N: 1})
+    assert np.isnan(eq.GM.values.squeeze())
+
+
+@pytest.mark.solver
+@select_database("alcrni.tdb")
+def test_eq_lattice_of_vacancies_with_a_positive_energy_is_a_phase(load_database):
+    "With G(VA:VA) = 300 J/mol, B2 of pure Cr at 3000 K has a minimum of 1.26 % atoms per site, below the liquid."
+    dbf = load_database()
+    eq = equilibrium(dbf, ["CR", "VA"], ["B2", "LIQUID"], {v.T: 3000, v.P: 101325, v.N: 1})
+    assert eq.Phase.values.squeeze()[0] == "B2"
+    # The minimum of GM of B2 over its two site fractions of Cr
+    assert_allclose(eq.GM.values.squeeze(), -214939.65623, atol=1e-4)
+    assert_allclose(eq.Y.values.squeeze()[0, [0, 2]], 0.0125820, atol=1e-6)
+
+
+@pytest.mark.solver
 @pytest.mark.filterwarnings("ignore:The order-disorder model for:UserWarning")
 @select_database("Al-Fe_sundman2009.tdb")
 def test_eq_two_models_of_one_phase_at_one_composition(load_database):

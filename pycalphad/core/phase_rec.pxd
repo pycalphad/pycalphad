@@ -54,6 +54,7 @@ cdef public class PhaseRecord(object)[type PhaseRecordType, object PhaseRecordOb
     cdef readonly int[:, ::1] constituent_holds_element  # shape (constituents, nonvacant elements)
     cdef readonly int[:, ::1] constituent_is_vacancy  # shape (constituents, sublattices)
     cdef readonly int[::1] constituent_sublattice  # shape (constituents,)
+    cdef readonly double[::1] vacancy_endmember  # site fractions of a vacancy endmember, size zero array if none exists
     cdef public int num_statevars
     cdef public unicode phase_name 
     cpdef void prop(self, double[::1] out, double[::1] dof, string property_name) except * nogil
