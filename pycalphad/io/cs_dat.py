@@ -232,7 +232,7 @@ class Endmember():
 
     def expr(self, indices):
         """Return a Piecewise (in temperature) energy expression for this endmember."""
-        pressure_energy = v.R*v.T*log(v.P/1e5) if self.gas else S.Zero
+        pressure_energy = v.R*v.T*log(v.P/v.P0) if self.gas else S.Zero
         T_min = DEFAULT_T_MIN
         expr_cond_pairs = []
         for interval in self.intervals:
@@ -660,7 +660,7 @@ class SUBQExcessQuadruplet:
         # AdditionalCoefficientPair term.
         a, b, c = self.metadata[0:6:2]
         if any((a, b, c)):
-            energy += (v.P/1e5 - 1)*(a + b*v.T + c*v.T*log(v.T))
+            energy += (v.P/v.P0 - 1)*(a + b*v.T + c*v.T*log(v.T))
         for coefficient, exponent in zip(self.metadata[6::2], self.metadata[7::2]):
             if coefficient != 0:
                 energy += AdditionalCoefficientPair(coefficient, exponent).expr()

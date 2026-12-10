@@ -1459,7 +1459,7 @@ class Model(object):
                           if sum(sp.number_of_atoms for sp in em) > 0]
             if len(endmembers) > 1:
                 fixed_statevars = {str(sv): val for sv, val in ref_state.fixed_statevars.items()}
-                selection_statevars = {v.T: fixed_statevars.get('T', 298.15), v.P: fixed_statevars.get('P', 101325)}
+                selection_statevars = {v.T: fixed_statevars.get('T', 298.15), v.P: fixed_statevars.get('P', v.P0)}
                 database_symbols = {Symbol(s): val for s, val in dbe.symbols.items()}
                 def endmember_subs(em):
                     return {sf: float(sf.species == em[sf.sublattice_index]) for sf in mod_pure.site_fractions}
@@ -1556,7 +1556,7 @@ class Model(object):
         volume_energy = S.Zero
 
         if VK == 0:
-            volume_energy = V_p0*(v.P-101325)
+            volume_energy = V_p0*(v.P - v.P0)
         else:
             warnings.warn(
                     f"The database for \"{self.phase_name}\" contains a term for the isothermal compressibility"
