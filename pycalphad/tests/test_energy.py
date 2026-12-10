@@ -1008,6 +1008,18 @@ def test_DAT_heat_capacity_description():
         check_energy(mod, {v.T: T, mod.site_fractions[0]: 1}, GM, rtol=1e-12)
 
 
+@select_database("Kaye_Pd-Ru-Tc-Mo.dat")
+def test_DAT_gas_species_have_a_standard_state_at_1_bar(load_database):
+    """The species of the gas phase of a DAT file have the energy G(T) + RT ln(P / 1 bar)."""
+    mod = Model(load_database(), ["MO", "PD", "RU"], "GAS_IDEAL")
+    y = {sf.species.name: sf for sf in mod.site_fractions}
+    T, GM_1bar, atoms_per_formula_unit = 2500, 42140.275, 0.4 + 2*0.2 + 0.3 + 0.1
+    for P in (1e5, 101325, 1e6):
+        GM = GM_1bar + float(v.R)*T*np.log(P/1e5)/atoms_per_formula_unit
+        check_energy(mod, {v.T: T, v.P: P, y["MO"]: 0.4, y["MO2"]: 0.2, y["PD"]: 0.3, y["RU"]: 0.1}, GM,
+                     rtol=0, atol=1e-2)
+
+
 @select_database("Equilipy_AlFeSi_99Liu_v84.dat")
 def test_DAT_functions_format(load_database):
     """A DAT file of the functions format (L and F in the title), with species that are sums of functions."""

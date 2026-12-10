@@ -228,13 +228,16 @@ class Endmember():
     stoichiometry_pure_elements: List[float]
     intervals: List[IntervalBase]
     dummy: bool = field(default=False, kw_only=True)
+    gas: bool = field(default=False, kw_only=True)
 
     def expr(self, indices):
-        """Return a Piecewise (in temperature) energy expression for this endmember (i.e. only the data from the energy intervals)"""
+        """Return a Piecewise (in temperature) energy expression for this endmember."""
+        pressure_energy = v.R*v.T*log(v.P/v.P0) if self.gas else S.Zero
         T_min = DEFAULT_T_MIN
         expr_cond_pairs = []
         for interval in self.intervals:
-            expr_cond_pairs.append(interval.expr_cond_pair(indices, T_min=T_min))
+            energy, cond = interval.expr_cond_pair(indices, T_min=T_min)
+            expr_cond_pairs.append((energy + pressure_energy, cond))
             T_min = interval.T_max
         # a (expr, True) condition must be at the end
         expr_cond_pairs.append((S.Zero, S.true))
@@ -657,7 +660,7 @@ class SUBQExcessQuadruplet:
         # AdditionalCoefficientPair term.
         a, b, c = self.metadata[0:6:2]
         if any((a, b, c)):
-            energy += (v.P/1e5 - 1)*(a + b*v.T + c*v.T*log(v.T))
+            energy += (v.P/v.P0 - 1)*(a + b*v.T + c*v.T*log(v.T))
         for coefficient, exponent in zip(self.metadata[6::2], self.metadata[7::2]):
             if coefficient != 0:
                 energy += AdditionalCoefficientPair(coefficient, exponent).expr()
@@ -1390,6 +1393,10 @@ def parse_cs_dat(instring):
     num_excess_coeffs = len(header.excess_coefficient_idxs)
     # num_const = 0 is gas phase that isn't present, so skip it
     solution_phases = [parse_phase(toks, num_pure_elements, num_gibbs_coeffs, num_excess_coeffs, num_const) for num_const in header.list_soln_species_count if num_const != 0]
+    # The first phase of the header is the gas phase, whatever its model
+    if header.list_soln_species_count[0] != 0:
+        for endmember in solution_phases[0].endmembers:
+            endmember.gas = True
     stoichiometric_phases = [parse_stoich_phase(toks, num_pure_elements, num_gibbs_coeffs) for _ in range(header.num_stoich_phases)]
     # By convention there are sometimes comments at the end that we ignore.
     # Any remaining lines after the number of prescribed phases and

@@ -957,5 +957,6 @@ W = MassFraction
 MU = ChemicalPotential
 NP = PhaseFraction
 si_gas_constant = R = Float(8.3145) # ideal gas constant
+reference_pressure = P0 = 1e5 # Pa, the standard pressure of 1 bar
 
 CONDITIONS_REQUIRING_HESSIANS = {ChemicalPotential, PhaseFraction}

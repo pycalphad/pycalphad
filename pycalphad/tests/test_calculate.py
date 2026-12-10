@@ -372,6 +372,7 @@ def test_molar_volume_isothermal():
     assert np.allclose(mv_1200K['molar_volume'], 7.39e-6)
 
 def test_volume_energy():
+    """The volume contribution to the Gibbs energy is V (P - 1 bar)."""
     TDB = """
     ELEMENT FE   BCC_A2                     55.847     4489.0     27.2797 !
     TYPE_DEFINITION % SEQ * !
@@ -384,13 +385,9 @@ def test_volume_energy():
     """
 
     db = Database(TDB)
-    energy_hp = 1e-6*np.exp(1e-6*300)*(10e9-101325)
-
-    result_atm = calculate(db, ['FE'], 'BCC_A2', T=300, P=101325, N=1)
-    result_hp = calculate(db, ['FE'], 'BCC_A2', T=300, P=10E9, N=1)
-    vol_energy_contrib = np.squeeze(result_hp['GM']).values - np.squeeze(result_atm['GM']).values
-
-    assert np.allclose(vol_energy_contrib, energy_hp)
+    for P in (1e5, 101325, 10e9):
+        result = calculate(db, ['FE'], 'BCC_A2', T=300, P=P, N=1)
+        np.testing.assert_allclose(np.squeeze(result.GM).values, 300 + 1e-6*np.exp(1e-6*300)*(P - 1e5), rtol=1e-12)
 
 def test_magnetic_volume_contribution():
     """
