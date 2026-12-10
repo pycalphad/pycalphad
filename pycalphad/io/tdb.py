@@ -6,11 +6,11 @@ Thermo-Calc TDB format.
 from pyparsing import CaselessKeyword, CharsNotIn, Group
 from pyparsing import LineEnd, MatchFirst, OneOrMore, Optional, SkipTo
 from pyparsing import ZeroOrMore, Suppress, White, Word, alphanums, alphas, nums
-from pyparsing import DelimitedList, ParseException
+from pyparsing import DelimitedList, ParseException, WordEnd
 import re
 from symengine.lib.symengine_wrapper import UniversalSet, Union, Complement
-from symengine import sympify, And, Or, Not, EmptySet, Interval, Piecewise, Add, Mul, Pow
-from symengine import Float, Symbol, LessThan, StrictLessThan, S, E, log
+from symengine import And, Or, Not, Interval, Piecewise, Add, Mul, Pow, log, exp
+from symengine import Dummy, Float, Symbol, LessThan, StrictLessThan, S, E
 from tinydb import where
 from pycalphad import Database
 from pycalphad.io.database import DatabaseExportError, DiffusionModel
@@ -19,8 +19,9 @@ from pycalphad.variables import Species
 import pycalphad.variables as v
 from pycalphad.io.tdb_keywords import expand_keyword, TDB_PARAM_TYPES, TDB_PHASE_DESCRIPTIONS
 from pycalphad.core.utils import generate_symmetric_group
-from collections import defaultdict, namedtuple
+from collections import defaultdict
 import ast
+import operator
 import sys
 import inspect
 import functools
@@ -32,33 +33,36 @@ import hashlib
 from copy import deepcopy
 
 
-_AST_WHITELIST = [ast.Add, ast.BinOp, ast.Call, ast.Constant, ast.Div,
-                  ast.Expression, ast.Load, ast.Mult, ast.Name,
-                  ast.Pow, ast.Sub, ast.UAdd, ast.UnaryOp, ast.USub]
+_AST_OPERATORS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv,
+                  ast.Pow: operator.pow, ast.UAdd: operator.pos, ast.USub: operator.neg}
+_TDB_FUNCTIONS = {'LN': log, 'LOG': log, 'EXP': exp}
+
+
+def _ast_to_symengine(node):
+    "Build a SymEngine object from the Python syntax tree of a TDB expression."
+    if isinstance(node, ast.BinOp) and type(node.op) in _AST_OPERATORS:
+        return _AST_OPERATORS[type(node.op)](_ast_to_symengine(node.left), _ast_to_symengine(node.right))
+    elif isinstance(node, ast.UnaryOp) and type(node.op) in _AST_OPERATORS:
+        return _AST_OPERATORS[type(node.op)](_ast_to_symengine(node.operand))
+    elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id.upper() in _TDB_FUNCTIONS \
+            and len(node.args) == 1 and not node.keywords:
+        return _TDB_FUNCTIONS[node.func.id.upper()](_ast_to_symengine(node.args[0]))
+    elif isinstance(node, ast.Name):
+        return Symbol(node.id)
+    elif isinstance(node, ast.Constant) and type(node.value) in (int, float):
+        return S(node.value)
+    raise ValueError(f'Expression from TDB file not in whitelist: {ast.unparse(node)}')
+
 
 def _sympify_string(math_string):
     "Convert math string into SymEngine object."
     # drop pound symbols ('#') since they denote function names
     # we detect those automatically
-    expr_string = math_string.replace('#', '')
-    # sympify doesn't recognize LN as ln()
-    expr_string = \
-        re.sub(r'(?<!\w)LN(?!\w)', 'ln', expr_string, flags=re.IGNORECASE)
-    expr_string = \
-        re.sub(r'(?<!\w)LOG(?!\w)', 'log', expr_string, flags=re.IGNORECASE)
-    expr_string = \
-        re.sub(r'(?<!\w)EXP(?!\w)', 'exp', expr_string,
-               flags=re.IGNORECASE)
-
-    # sympify uses eval, so we need to sanitize the input
-    nodes = ast.parse(expr_string)
-    nodes = ast.Expression(nodes.body[0].value)
-
-    for node in ast.walk(nodes):
-        if type(node) not in _AST_WHITELIST: #pylint: disable=W1504
-            raise ValueError('Expression from TDB file not in whitelist: '
-                             '{}'.format(expr_string))
-    return sympify(expr_string).xreplace(get_supported_variables()).n()
+    tree = ast.parse(math_string.replace('#', ''), mode='eval')
+    expr = _ast_to_symengine(tree.body).xreplace(get_supported_variables())
+    # Keep EXP symbolic (gh-420)
+    e = Dummy()
+    return expr.xreplace({E: e}).n().xreplace({e: E})
 
 def _parse_action(func):
     """
@@ -175,7 +179,7 @@ def _tdb_grammar(): #pylint: disable=R0914
     # a convenience function will handle the piecewise details
     func_expr = (float_number | ZeroOrMore(',').set_parse_action(lambda t: 0.01)) + OneOrMore(SkipTo(';') \
         + Suppress(';') + ZeroOrMore(Suppress(',')) + Optional(float_number) + \
-        Suppress(Optional(Word('Yy', exact=1))), stop_on=Word('Nn', exact=1)) + Suppress(Optional(Word('Nn', exact=1)))
+        Suppress(Optional(Word('Yy', exact=1))), stop_on=CaselessKeyword('N')) + Suppress(Optional(Word('Nn', exact=1)))
     # ELEMENT
     cmd_element = TCCommand('ELEMENT') + Word(alphas+'/-', min=1, max=2) + ref_phase_name + \
         float_number + float_number + float_number + LineEnd()
@@ -209,7 +213,7 @@ def _tdb_grammar(): #pylint: disable=R0914
     # PHASE
     cmd_phase = TCCommand('PHASE') + symbol_name + \
         Suppress(White()) + CharsNotIn(' !', min=1) + Suppress(White()) + \
-        Suppress(int_number) + Group(OneOrMore(float_number)) + \
+        Optional(int_number + WordEnd(), default=None) + Group(OneOrMore(float_number)) + \
         Suppress(SkipTo(LineEnd()))
     # CONSTITUENT
     cmd_constituent = TCCommand('CONSTITUENT') + symbol_name + \
@@ -370,7 +374,7 @@ phase_options = {'ionic_liquid_2SL': 'Y',
 inv_phase_options = dict([reversed(i) for i in phase_options.items()])
 
 
-def _process_phase(targetdb, name, typedefs, subls):
+def _process_phase(targetdb, name, typedefs, num_subls, subls):
     """
     Process the PHASE command.
     """
@@ -389,7 +393,7 @@ def _process_phase(targetdb, name, typedefs, subls):
         targetdb._typechar_map[typedef_char].append(phase_name)
 
     # Model hints are updated later based on the type definitions
-    targetdb.add_phase(phase_name, model_hints, subls)
+    targetdb.add_phase(phase_name, model_hints, subls[:num_subls])
 
 def _process_parameter(targetdb, param_type, phase_name, diffusing_species,
                        constituent_array, param_order, param, ref=None):
@@ -560,6 +564,42 @@ def to_interval(relational):
         raise ValueError('Unsupported Relational: {}'.format(relational.__class__.__name__))
 
 
+def _factor_rank(expr):
+    "Rank of a factor in a TDB product: number, name, power, then sums and the LN and EXP functions."
+    if expr.is_Number:
+        return 0
+    elif isinstance(expr, Symbol):
+        return 1
+    elif isinstance(expr, Pow) and expr.args[0] != E:
+        return 2
+    return 3
+
+
+def _is_term(expr):
+    "True for a product of a number, names and at most one power."
+    ranks = [_factor_rank(factor) for factor in (expr.args if isinstance(expr, Mul) else (expr,))]
+    return max(ranks) < 3 and ranks.count(2) <= 1
+
+
+def _temperature_limits(cond):
+    "Lower and upper temperature limits of a Piecewise condition, with None for a missing limit."
+    limits = [None, None]
+    for relational in (cond.args if isinstance(cond, And) else () if cond == S.true else (cond,)):
+        if not isinstance(relational, (LessThan, StrictLessThan)) or v.T not in relational.args:
+            raise ValueError(f'Only temperature-dependent piecewise conditions are supported. Got: {cond}')
+        lhs, rhs = relational.args
+        if rhs == v.T:
+            limits[0] = lhs
+        else:
+            limits[1] = rhs
+    return limits
+
+
+def _limit_string(limit):
+    "TDB temperature limit, where ',,' is the default limit."
+    return ',,' if limit is None else repr(float(limit))
+
+
 class TCPrinter(object):
     """
     Prints Thermo-Calc style function expressions.
@@ -571,101 +611,72 @@ class TCPrinter(object):
         self.if_incompatible = if_incompatible
 
     def doprint(self, expr):
+        if not isinstance(expr, Piecewise):
+            # Every TDB expression has temperature limits
+            expr = Piecewise((expr, And(v.T >= 1, v.T < 10000)))
         return self._print_Piecewise(expr)
+
+    def _incompatible(self, message):
+        "Apply the if_incompatible strategy to an expression that a TDB cannot hold."
+        if self.if_incompatible in ('fix', 'raise'):
+            raise DatabaseExportError(message)
+        elif self.if_incompatible == 'warn':
+            warnings.warn(f'Ignoring that {message[0].lower()}{message[1:]}')
 
     def _stringify_expr(self, expr):
         if isinstance(expr, Add):
-            terms = self._stringify_expr(expr.args[0])
-            for arg in expr.args[1:]:
-                adding_term = self._stringify_expr(arg)
-                if adding_term[0] == '-':
-                    terms += adding_term
-                else:
-                    terms += '+' + adding_term
-            return terms
+            # A space before each term lets reflow_text break the line there
+            terms = [self._stringify_expr(arg) for arg in expr.args]
+            return terms[0] + ''.join(' ' + (term if term[0] == '-' else '+' + term) for term in terms[1:])
         elif isinstance(expr, Mul):
-            #For cases like: A*(B+C) where an Add object is one of the arguments in Mul
-            #We want to explicitly add the parenthesis around Add(B,C)
-            #and save it to A*(B+C) rather than A*B+C
-            #For other types of expr, this shouldn't be an issue since:
-            #    Mul should not need extra parenthesis, e.g. A*(B*C) -> A*B*C
-            #    Pow will explicitly add parenthesis (in the next elif block)
-            #    Other functions such as Log, Sin, etc should
-            #        include the parenthesis when converting to string
-
-            #All the arguments in Mul should be tested and they're all combined to a single expression by '*'
-            #    So we could stringify each argument as a list and join them together is '*'
-            term_list = ['(' + self._stringify_expr(arg) + ')' if isinstance(arg,Add) else self._stringify_expr(arg) for arg in expr.args]
-            terms = '*'.join(term_list)
-            return terms
+            factors = sorted(expr.args, key=_factor_rank)
+            if [_factor_rank(arg) for arg in factors].count(3) > 1 or any(isinstance(arg, Add) for arg in factors):
+                self._incompatible(f'Products of sums or of two functions cannot be represented in TDB compatibility mode. Got: {expr}')
+            return '*'.join('(' + self._stringify_expr(arg) + ')' if isinstance(arg, Add) else self._stringify_expr(arg)
+                            for arg in factors)
         elif isinstance(expr, Pow):
-            if expr.args[0] == E:
-                # This is the exponential function
-                terms = 'exp(' + self._stringify_expr(expr.args[1]) + ')'
-            else:
-                argument = self._stringify_expr(expr.args[0])
-                if isinstance(expr.args[0], (Add, Mul, Pow)):
-                    argument = '( ' + argument + ' )'
-                # Try coercing the exponent to an int (TC-compatible) or float
-                try:
-                    exponent = float(expr.args[1])
-                    if exponent == int(exponent):
-                        exponent = int(exponent)
-                    else:
-                        if self.if_incompatible in ('fix', 'raise'):
-                            raise DatabaseExportError(f'Non-integer exponents cannot be represented in TDB compatibility mode. Got: {expr}')
-                        elif self.if_incompatible == 'warn':
-                            warnings.warn(f'Ignoring that non-integer exponents cannot be represented in TDB compatibility mode. Got: {expr}')
-                except (TypeError, RuntimeError):
-                    if self.if_incompatible in ('fix', 'raise'):
-                        raise DatabaseExportError(f'Non-integer exponents cannot be represented in TDB compatibility mode. Got: {expr}')
-                    elif self.if_incompatible == 'warn':
-                        warnings.warn(f'Ignoring that non-integer exponents cannot be represented in TDB compatibility mode. Got: {expr}')
-                    exponent = expr.args[1]
-                terms = argument + '**' + '(' + self._stringify_expr(exponent) + ')'
-            return terms
+            base, exponent = expr.args
+            if base == E:
+                return self._print_function('exp', exponent)
+            argument = self._stringify_expr(base)
+            if not isinstance(base, Symbol):
+                self._incompatible(f'Powers of an expression other than a name cannot be represented in TDB compatibility mode. Got: {expr}')
+            if isinstance(base, (Add, Mul, Pow)):
+                argument = '( ' + argument + ' )'
+            if exponent.is_Number and float(exponent).is_integer():
+                return f'{argument}**({int(float(exponent))})'
+            self._incompatible(f'Non-integer exponents cannot be represented in TDB compatibility mode. Got: {expr}')
+            return f'{argument}**({self._stringify_expr(exponent)})'
+        elif isinstance(expr, log):
+            return self._print_function('log', expr.args[0])
+        elif expr.is_Number and not expr.is_integer:
+            return repr(float(expr))
         else:
             return str(expr)
 
+    def _print_function(self, name, argument):
+        if not _is_term(argument):
+            self._incompatible(f'Functions LN and EXP of an expression other than the product of a number, names and one '
+                               f'power cannot be represented in TDB compatibility mode. Got: {name}({argument})')
+        return f'{name}({self._stringify_expr(argument)})'
+
     def _print_Piecewise(self, expr):
         # Filter out default zeros since they are implicit in a TDB
-        filtered_args = [(x, cond) for x, cond in zip(*[iter(expr.args)]*2) if not ((cond == S.true) and (x == S.Zero))]
-        exprs = [self._stringify_expr(x) for x, cond in filtered_args]
-        # Only a small subset of piecewise functions can be represented
-        # Need to verify that each cond's highlim equals the next cond's lowlim
-        # to_interval() is used because symengine does not implement as_set()
-        intervals = [to_interval(cond) for x, cond in filtered_args]
-        intersected_intervals = UniversalSet()
-        for i in intervals:
-            intersected_intervals = intersected_intervals.intersection(i)
-        if (len(intervals) > 1) and (intersected_intervals != EmptySet):
-            raise ValueError('Overlapping intervals cannot be represented: {}'.format(intervals))
-        continuous_interval = Interval(intervals[0].args[0], intervals[-1].args[1], False, True)
-        # XXX: Wait, should this be the intersection or the union of continuous_interval?
-        if Union(*intervals).union(continuous_interval) != continuous_interval:
-            raise ValueError('Piecewise intervals must be continuous')
-        if not all([cond.free_symbols == {v.T} for x, cond in filtered_args]):
-            raise ValueError('Only temperature-dependent piecewise conditions are supported')
-        # Sort expressions based on intervals
-        sortindices = [i[0] for i in sorted(enumerate(intervals), key=lambda x:x[1].args[0])]
-        exprs = [exprs[idx] for idx in sortindices]
-        # Infinity is implicit in TDB, so we shouldn't print it; ',' means use default value
-        as_str = lambda x: ',' if (x == S.Infinity) or (x == S.NegativeInfinity) else str(x)
-        if len(exprs) > 1:
-            result = '{1} {0}; {2} Y'.format(exprs[0], as_str(intervals[0].args[0]),
-                                             as_str(intervals[0].args[1]))
-            result += 'Y'.join([' {0}; {1} '.format(expr,
-                                                   as_str(i.args[1])) for i, expr in zip(intervals[1:], exprs[1:])])
-            result += 'N'
-        else:
-            result = '{0} {1}; {2} N'.format(as_str(intervals[0].args[0]), exprs[0],
-                                             as_str(intervals[0].args[1]))
+        pieces = [(x, _temperature_limits(cond)) for x, cond in zip(*[iter(expr.args)]*2)
+                  if not ((cond == S.true) and (x == S.Zero))]
+        # A TDB gives one lower limit, then the upper limit of each expression
+        for (_, (_, high)), (_, (low, _)) in itertools.pairwise(pieces):
+            if high is None or low is None or float(high) != float(low):
+                raise ValueError('Piecewise intervals must be continuous')
+        result = _limit_string(pieces[0][1][0])
+        for x, (_, high) in pieces:
+            result += f' {self._stringify_expr(x)}; {_limit_string(high)} Y'
+        return result[:-1] + 'N'
 
-        return result
 
 def reflow_text(text, linewidth=80):
     """
-    Add line breaks to ensure text doesn't exceed a certain line width.
+    Add line breaks at spaces to ensure text doesn't exceed a certain line width.
 
     Parameters
     ----------
@@ -676,31 +687,17 @@ def reflow_text(text, linewidth=80):
     -------
     reflowed_text : str
     """
-    lines = text.split("\n")
-    linebreak_chars = [" ", "$"]
-    # Binary addition/subtraction follows an operand, unlike exponent and unary signs: '6.14599E-07', 'T**(-3)', 'LOG(-3)'
-    binary_add_sub = re.compile(r'(?<=[\w.)])(?<![0-9.][Ee])[+-]')
     output_lines = []
-    for line in lines:
-        if len(line) <= linewidth:
-            output_lines.append(line)
-        else:
-            while len(line) > linewidth:
-                linebreak_idx = linewidth - 1
-                while linebreak_idx > 0 and not binary_add_sub.match(line, linebreak_idx) and line[linebreak_idx] not in linebreak_chars:
-                    linebreak_idx -= 1
-                # Need to check 2 (rather than zero) because we prepend newlines with 2 characters
-                if linebreak_idx <= 2:
-                    raise ValueError(f"Unable to reflow the following line of length {len(line)} below the maximum length of {linewidth}: \n{line}")
-                output_lines.append(line[:linebreak_idx])
-                if "$" in line:
-                    # previous line was a comment
-                    line = "$ " + line[linebreak_idx:]
-                else:
-                    # Always put some leading spaces at the start of a new line
-                    # Otherwise TC may misunderstand the expression
-                    line = "  " + line[linebreak_idx:]
-            output_lines.append(line)
+    for line in text.split("\n"):
+        while len(line) > linewidth:
+            linebreak_idx = line.rfind(" ", 0, linewidth)
+            # Need to check 2 (rather than zero) because we prepend newlines with 2 characters
+            if linebreak_idx <= 2:
+                raise ValueError(f"Unable to reflow the following line of length {len(line)} below the maximum length of {linewidth}: \n{line}")
+            output_lines.append(line[:linebreak_idx])
+            # Comment lines continue as comments, and other continuation lines start with spaces
+            line = ("$ " if line.startswith("$") else "  ") + line[linebreak_idx + 1:]
+        output_lines.append(line)
     return "\n".join(output_lines)
 
 
@@ -874,13 +871,7 @@ def write_tdb(dbf, fd, groupby='subsystem', if_incompatible='warn', maxlen=78):
         output += "\n"
     # Write FUNCTION block
     for name, expr in sorted(dbf.symbols.items()):
-        if not isinstance(expr, Piecewise):
-            # Non-piecewise exprs need to be wrapped to print
-            # Otherwise TC's TDB parser will complain
-            expr = Piecewise((expr, And(v.T >= 1, v.T < 10000)))
-        expr = TCPrinter().doprint(expr).upper()
-        if ';' not in expr:
-            expr += '; N'
+        expr = TCPrinter(if_incompatible=if_incompatible).doprint(expr).upper()
         output += "FUNCTION {0} {1} !\n".format(name.upper(), expr)
     output += "\n"
     # Boilerplate code
@@ -903,8 +894,9 @@ def write_tdb(dbf, fd, groupby='subsystem', if_incompatible='warn', maxlen=78):
             new_char = typedef_chars.pop()
             typedefs[name].append(new_char)
             typedefs[model_hints['disordered_phase']].append(new_char)
-            output += 'TYPE_DEFINITION {} GES AMEND_PHASE_DESCRIPTION {} DISORDERED_PART {} !\n'\
-                .format(new_char, model_hints['ordered_phase'].upper(),
+            keyword = 'NEVER_DISORDER' if model_hints.pop('never_disorder', False) else 'DISORDERED_PART'
+            output += 'TYPE_DEFINITION {} GES AMEND_PHASE_DESCRIPTION {} {} {} !\n'\
+                .format(new_char, model_hints['ordered_phase'].upper(), keyword,
                         model_hints['disordered_phase'].upper())
             del model_hints['ordered_phase']
             del model_hints['disordered_phase']
@@ -912,6 +904,7 @@ def write_tdb(dbf, fd, groupby='subsystem', if_incompatible='warn', maxlen=78):
             # We handle adding the correct typedef when we write the ordered phase
             del model_hints['ordered_phase']
             del model_hints['disordered_phase']
+            model_hints.pop('never_disorder', None)
         if 'ihj_magnetic_afm_factor' in model_hints.keys():
             new_char = typedef_chars.pop()
             typedefs[name].append(new_char)
@@ -934,7 +927,7 @@ def write_tdb(dbf, fd, groupby='subsystem', if_incompatible='warn', maxlen=78):
         # model_hints may also contain "phase options", e.g., ionic liquid
         model_hints = phase_obj.model_hints.copy()
         name_with_options = str(name.upper())
-        possible_options = set(phase_options.keys()).intersection(model_hints.keys())
+        possible_options = sorted(set(phase_options.keys()).intersection(model_hints.keys()))
         if len(possible_options) > 0:
             name_with_options += ':'
         for option in possible_options:
@@ -946,94 +939,53 @@ def write_tdb(dbf, fd, groupby='subsystem', if_incompatible='warn', maxlen=78):
         output += "CONSTITUENT {0} :{1}: !\n".format(name_with_options, constituents)
         output += "\n"
 
-    # PARAMETERs by subsystem
-    param_sorted = defaultdict(lambda: list())
-    paramtuple = namedtuple('ParamTuple', ['phase_name', 'parameter_type', 'complexity', 'constituent_array',
-                                           'parameter_order', 'diffusing_species', 'parameter', 'reference'])
+    # PARAMETERs by subsystem or by phase
+    param_groups = defaultdict(list)
     for param in dbf._parameters.all():
         if _symmetry_added_parameter(dbf, param):
             continue  # skip this parameter
         if groupby == 'subsystem':
-            components = set()
-            for subl in param['constituent_array']:
-                components |= set(subl)
-            if param['diffusing_species'] != Species(None):
-                components |= {param['diffusing_species']}
-            # Wildcard operator is not a component
-            components -= {'*'}
-            desired_active_pure_elements = [list(x.constituents.keys()) for x in components]
-            components = set([el.upper() for constituents in desired_active_pure_elements for el in constituents])
+            elements = {el.upper() for subl in param['constituent_array'] for species in subl
+                        for el in species.constituents}
+            elements |= set(param['diffusing_species'].constituents)
             # Remove vacancy if it's not the only component (pure vacancy endmember)
-            if len(components) > 1:
-                components -= {'VA'}
-            components = tuple(sorted([c.upper() for c in components]))
-            grouping = components
+            if len(elements) > 1:
+                elements -= {'VA'}
+            grouping = tuple(sorted(elements))
         elif groupby == 'phase':
-            grouping = param['phase_name'].upper()
+            grouping = (param['phase_name'].upper(),)
         else:
             raise ValueError('Unknown groupby attribute \'{}\''.format(groupby))
-        # We use the complexity parameter to help with sorting the parameters logically
-        param_sorted[grouping].append(paramtuple(param['phase_name'], param['parameter_type'],
-                                                 sum([len(i) for i in param['constituent_array']]),
-                                                 param['constituent_array'], param['parameter_order'],
-                                                 param['diffusing_species'], param['parameter'],
-                                                 param['reference']))
+        param_groups[grouping].append(param)
 
-    def write_parameter(param_to_write):
+    def sort_key(param):
+        # The number of constituents sorts endmembers before interactions
+        return (param['phase_name'], param['parameter_type'], sum(len(subl) for subl in param['constituent_array']),
+                param['constituent_array'], param['parameter_order'], param['diffusing_species'])
+
+    def write_parameter(param):
         constituents = ':'.join([','.join(sorted([i.name.upper() for i in subl]))
-                         for subl in param_to_write.constituent_array])
+                         for subl in param['constituent_array']])
         # TODO: Handle references
-        paramx = param_to_write.parameter
-        if not isinstance(paramx, Piecewise):
-            # Non-piecewise parameters need to be wrapped to print correctly
-            # Otherwise TC's TDB parser will fail
-            paramx = Piecewise((paramx, And(v.T >= 1, v.T < 10000)))
-        exprx = TCPrinter(if_incompatible=if_incompatible).doprint(paramx).upper()
-        if ';' not in exprx:
-            exprx += '; N'
-        if param_to_write.diffusing_species != Species(None):
-            ds = "&" + param_to_write.diffusing_species.name
+        exprx = TCPrinter(if_incompatible=if_incompatible).doprint(param['parameter']).upper()
+        if param['diffusing_species'] != Species(None):
+            ds = "&" + param['diffusing_species'].name
         else:
             ds = ""
-        return "PARAMETER {}({}{},{};{}) {} !\n".format(param_to_write.parameter_type.upper(),
-                                                        param_to_write.phase_name.upper(),
+        return "PARAMETER {}({}{},{};{}) {} !\n".format(param['parameter_type'].upper(),
+                                                        param['phase_name'].upper(),
                                                         ds,
                                                         constituents,
-                                                        param_to_write.parameter_order,
+                                                        param['parameter_order'],
                                                         exprx)
-    if groupby == 'subsystem':
-        for num_species in range(1, 5):
-            subsystems = list(itertools.combinations(sorted([i.name.upper() for i in dbf.species]), num_species))
-            for subsystem in subsystems:
-                parameters = sorted(param_sorted[subsystem])
-                if len(parameters) > 0:
-                    output += "\n\n"
-                    output += "$" * maxlen + "\n"
-                    output += "$ {}".format('-'.join(sorted(subsystem)).center(maxlen, " ")[2:-1]) + "$\n"
-                    output += "$" * maxlen + "\n"
-                    output += "\n"
-                    for parameter in parameters:
-                        output += write_parameter(parameter)
-        # Don't generate combinatorics for multi-component subsystems or we'll run out of memory
-        if len(dbf.species) > 4:
-            subsystems = [k for k in param_sorted.keys() if len(k) > 4]
-            for subsystem in subsystems:
-                parameters = sorted(param_sorted[subsystem])
-                for parameter in parameters:
-                    output += write_parameter(parameter)
-    elif groupby == 'phase':
-        for phase_name in sorted(dbf.phases.keys()):
-            parameters = sorted(param_sorted[phase_name])
-            if len(parameters) > 0:
-                output += "\n\n"
-                output += "$" * maxlen + "\n"
-                output += "$ {}".format(phase_name.upper().center(maxlen, " ")[2:-1]) + "$\n"
-                output += "$" * maxlen + "\n"
-                output += "\n"
-                for parameter in parameters:
-                    output += write_parameter(parameter)
-    else:
-        raise ValueError('Unknown groupby attribute {}'.format(groupby))
+    for grouping in sorted(param_groups, key=lambda g: (len(g), g)):
+        output += "\n\n"
+        output += "$" * maxlen + "\n"
+        output += "$ {}".format('-'.join(grouping).center(maxlen, " ")[2:-1]) + "$\n"
+        output += "$" * maxlen + "\n"
+        output += "\n"
+        for param in sorted(param_groups[grouping], key=sort_key):
+            output += write_parameter(param)
     # Reflow text to respect character limit per line
     fd.write(reflow_text(output, linewidth=maxlen))
 
@@ -1100,6 +1052,10 @@ def read_tdb(dbf, fd):
     # Process type definitions last, updating model_hints for defined phases.
     for typechar, line in dbf._typedefs_queue:
         _process_typedef(dbf, typechar, line)
+    # The legacy STATUS_BITS form of never disorder names only the ordered phase, unlike NEVER_DISORDER
+    for phase in dbf.phases.values():
+        if phase.model_hints.get('never_disorder') and 'disordered_phase' in phase.model_hints:
+            dbf.phases[phase.model_hints['disordered_phase']].model_hints['never_disorder'] = True
     # Raise warnings if there are any remaining type characters that one or more
     # phases expected to be defined
     for typechar, phases_expecting_typechar in dbf._typechar_map.items():
