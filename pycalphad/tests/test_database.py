@@ -925,6 +925,13 @@ def test_write_tdb_expression_syntax():
     assert 'FUNCTION GLIQ 298.15 T*VV0000*LOG(T); 6000.0 N !' in written
 
 
+def test_write_tdb_writes_disordered_phases_first():
+    "Database: a disordered phase is written before its ordered phase, without the type of the ordered phase."
+    written = Database.from_string(ROUNDTRIP_TDBS["never_disorder_status"], fmt='tdb').to_string(fmt='tdb')
+    assert 'PHASE DIS_A12 %  1 1.0 !' in written
+    assert written.index('PHASE DIS_A12') < written.index('PHASE CBCC_A12')
+
+
 def test_tdb_reader_reads_the_number_of_sublattices_of_a_phase():
     "Database: numbers after the site ratios of a PHASE are not sublattices."
     TDB = """

@@ -895,7 +895,6 @@ def write_tdb(dbf, fd, groupby='subsystem', if_incompatible='warn', maxlen=78):
         if ('ordered_phase' in model_hints.keys()) and (model_hints['ordered_phase'] == name):
             new_char = typedef_chars.pop()
             typedefs[name].append(new_char)
-            typedefs[model_hints['disordered_phase']].append(new_char)
             keyword = 'NEVER_DISORDER' if model_hints.pop('never_disorder', False) else 'DISORDERED_PART'
             output += 'TYPE_DEFINITION {} GES AMEND_PHASE_DESCRIPTION {} {} {} !\n'\
                 .format(new_char, model_hints['ordered_phase'].upper(), keyword,
@@ -925,7 +924,8 @@ def write_tdb(dbf, fd, groupby='subsystem', if_incompatible='warn', maxlen=78):
     if len(diffusion_lines) > 0:
         output += ''.join(diffusion_lines) + '\n'
     # Perform a second loop now that all typedefs / model hints are consistent
-    for name, phase_obj in sorted(dbf.phases.items()):
+    # Ordered phases come after their disordered phases
+    for name, phase_obj in sorted(dbf.phases.items(), key=lambda item: (item[1].model_hints.get('ordered_phase') == item[0], item[0])):
         # model_hints may also contain "phase options", e.g., ionic liquid
         model_hints = phase_obj.model_hints.copy()
         name_with_options = str(name.upper())
