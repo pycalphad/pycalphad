@@ -130,7 +130,7 @@ class ReferenceState():
     Attributes
     ----------
     fixed_statevars : dict
-        Dictionary of {StateVariable: value} that will be fixed, e.g. {v.T: 298.15, v.P: 101325}
+        Dictionary of {StateVariable: value} that will be fixed, e.g. {v.T: 298.15, v.P: 1e5}
     phase_name : str
         Name of phase
     species : Species
@@ -146,7 +146,7 @@ class ReferenceState():
         reference_phase : str
             Name of phase
         fixed_statevars : None, optional
-            Dictionary of {StateVariable: value} that will be fixed, e.g. {v.T: 298.15, v.P: 101325}
+            Dictionary of {StateVariable: value} that will be fixed, e.g. {v.T: 298.15, v.P: 1e5}
             If None (the default), an empty dict will be created.
 
         """
@@ -1454,7 +1454,7 @@ class Model(object):
                 mod_pure.models[contrib] = new_val
             site_frac_subs = {sf: 1 for sf in mod_pure.ast.free_symbols if isinstance(sf, v.SiteFraction)}
             # With several endmembers of the pure element (e.g. O and O2 in a gas), use the one most stable per mole of
-            # atoms at the fixed state variables, by default 298.15 K and 101325 Pa
+            # atoms at the fixed state variables, by default 298.15 K and 1 bar
             endmembers = [em for em in itertools.product(*[sorted(subl) for subl in mod_pure.constituents])
                           if sum(sp.number_of_atoms for sp in em) > 0]
             if len(endmembers) > 1:
