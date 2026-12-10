@@ -10,7 +10,7 @@ from pyparsing import DelimitedList, ParseException
 import re
 from symengine.lib.symengine_wrapper import UniversalSet, Union, Complement
 from symengine import sympify, And, Or, Not, EmptySet, Interval, Piecewise, Add, Mul, Pow
-from symengine import Float, Symbol, LessThan, StrictLessThan, S, E
+from symengine import Float, Symbol, LessThan, StrictLessThan, S, E, log
 from tinydb import where
 from pycalphad import Database
 from pycalphad.io.database import DatabaseExportError, DiffusionModel
@@ -1128,6 +1128,11 @@ def read_tdb(dbf, fd):
     del dbf._diffusion_queue
 
     dbf.process_parameter_queue()
+    # TDBs may use RTLNP without defining it, so we add it to symbols automatically
+    if 'RTLNP' not in dbf.symbols:
+        expressions = itertools.chain(dbf.symbols.values(), (p['parameter'] for p in dbf._parameters.all()))
+        if any(Symbol('RTLNP') in S(expr).free_symbols for expr in expressions):
+            dbf.symbols['RTLNP'] = v.R*v.T*log(v.P/v.P0)
 
     # Add phase option B/F parameters
     # Must occur after adding model hints and parameters

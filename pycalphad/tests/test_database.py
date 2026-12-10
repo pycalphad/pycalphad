@@ -1257,3 +1257,20 @@ def test_database_maxlen_can_be_changed():
         dbf.to_string(fmt='tdb')
     roundtrip_dbf = Database.from_string(dbf.to_string(fmt='tdb', maxlen=200), fmt='tdb')
     assert roundtrip_dbf == dbf
+
+
+@select_database("TiO-17Yan.tdb")
+def test_RTLNP_is_predefined_unless_the_tdb_defines_it(load_database):
+    "Database: RTLNP is R T ln(P / 1 bar) unless the TDB defines RTLNP."
+    dbf = load_database()
+    tdb = files(pycalphad.tests.databases).joinpath("TiO-17Yan.tdb").read_text()
+    dbf_predefined = Database.from_string("\n".join(line for line in tdb.splitlines() if "FUNCTION RTLNP" not in line), fmt="tdb")
+    T, atoms_per_formula_unit = 1000.0, (1 + 2 + 3)/3
+    y = {v.Y("GAS", 0, sp): 1/3 for sp in ("O", "O2", "O3")}
+    GM_1bar = float(Model(dbf, ["O"], "GAS").GM.subs({v.T: T, v.P: 1e5, **y}))
+    # The FUNCTION RTLNP of TiO-17Yan.tdb has R = 8.31451
+    for database, R in ((dbf, 8.31451), (dbf_predefined, float(v.R))):
+        mod = Model(database, ["O"], "GAS")
+        for P in (1e5, 101325, 1e6):
+            np.testing.assert_allclose(float(mod.GM.subs({v.T: T, v.P: P, **y})),
+                                       GM_1bar + R*T*np.log(P/1e5)/atoms_per_formula_unit, rtol=1e-12)
