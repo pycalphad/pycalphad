@@ -1644,6 +1644,20 @@ def test_component_at_zero_stays_absent(load_database):
     np.testing.assert_allclose(invariants[0][0], 785.5418, atol=1e-4)
 
 
+@select_database("Al-Cu-Y.tdb")
+def test_step_through_invariant_with_component_at_zero(load_database):
+    """
+    A step of Al-25Cu in Al-Cu-Y at X(Y) = 0 passes the fcc + theta + liquid eutectic of Al-Cu (820.606 K), where the
+    fcc + theta region starts. The eutectic is an invariant node, because the absent Y does not count in the phase rule.
+    """
+    dbf = load_database()
+    conds = {v.N: 1, v.P: 101325, v.T: (800, 860, 5), v.X("CU"): 0.25, v.X("Y"): 0}
+    strategy = StepStrategy(dbf, ["AL", "CU", "Y", "VA"], ["LIQUID", "FCC_A1", "ALCU_THETA"], conds)
+    strategy.do_map()
+    fcc_theta = [zpf_line for zpf_line in strategy.zpf_lines if sorted(zpf_line.stable_phases) == ["ALCU_THETA", "FCC_A1"]]
+    np.testing.assert_allclose(np.max(fcc_theta[0].get_var_list(v.T)), 820.606, atol=1e-3)
+
+
 @select_database("alzn_mey.tdb")
 def test_size_of_the_system_by_mass_or_by_moles_of_a_component(load_database):
     dbf = load_database()

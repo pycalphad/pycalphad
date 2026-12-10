@@ -18,7 +18,7 @@ def is_composition(conditions: dict, phase_records) -> bool:
         return False
     return not fixed_composition_is_negative(*rows.of_mole_fractions())
 
-def degrees_of_freedom(point: Union[Point, Node], components: list[str], num_fixed_potentials: int):
+def degrees_of_freedom(point: Union[Point, Node], num_components: int, num_fixed_potentials: int):
     """
     Degrees of freedom of point defined by Gibbs phase rule
 
@@ -28,16 +28,14 @@ def degrees_of_freedom(point: Union[Point, Node], components: list[str], num_fix
     Parameters
     ----------
     point : Point or Node
-    components : [str]
-        List of components, VA will be ignored
+    num_components : number of elements that are not absent
     num_fixed_potentials : number of fixed potential conditions
 
     Returns
     -------
     int - degrees of freedom, 0 represents an invariant point/node
     """
-    non_va_comps = len({str(c) for c in components} - {"VA"})
-    return non_va_comps + 2 - len(point.stable_composition_sets) - num_fixed_potentials
+    return num_components + 2 - len(point.stable_composition_sets) - num_fixed_potentials
 
 def step_limits(axis_var: v.StateVariable, axis_lims: tuple[float]):
     """

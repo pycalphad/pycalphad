@@ -115,6 +115,8 @@ class MapStrategy:
         self.phase_records = kwargs.get('phase_record_factory') or PhaseRecordFactory(self.dbf, self.components, state_vars, self.models)
 
         fixed_conditions = {key: value for key, value in self.conditions.items() if key not in self.axis_vars}
+        absent_elements = condition_rows(fixed_conditions, self.phase_records).absent_element_indices
+        self.num_components = len(self.phase_records.nonvacant_elements) - len(absent_elements)
 
         # In case we need to call pycalphad functions outside this class
         self.system_info = {
@@ -123,7 +125,7 @@ class MapStrategy:
             "phases": self.phases,
             "models": self.models,
             "phase_records": self.phase_records,
-            "absent_elements": condition_rows(fixed_conditions, self.phase_records).absent_element_indices,
+            "absent_elements": absent_elements,
         }
 
         self.zpf_lines: list[ZPFLine] = []
