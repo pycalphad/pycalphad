@@ -182,15 +182,12 @@ def find_global_min_point(point: Point, system_info: dict, pdens = None, tol = 1
 
 def _detect_degenerate_phase(point: Point, new_cs: CompositionSet):
     """
-    Check that the new composition set detected during global min check is truely a new CS
+    Check that the new composition set detected during global min check is truly a new CS, and not a CS of the point
+    with the same phase and site fractions
 
-    1. Check phase name of new CS against original CS list
-    2. If phase name is same, check site fraction constituency between the two CS
-    3. If site fraction constituency is different, run a equilibrium calc between
-       the two CS, at a composition between them, to see if they merge. (There are some
-       cases where the new CS is just beyond the tolerance for site fraction check, in which
-       solving for equilibrium will fix this. In a sense, we can solve equilibrium for all CS
-       pairs with the same name and skip step 2, but step 2 will avoid just unecessary calculations)
+    The new CS is below the hyperplane of the point, so a CS of the same phase with other site fractions is another
+    state, for example on the other side of a miscibility gap, or the ordered state below a disordered CS at a saddle
+    point.
 
     Parameters
     ----------
@@ -212,31 +209,6 @@ def _detect_degenerate_phase(point: Point, new_cs: CompositionSet):
 
         if np.allclose(cs.dof[num_sv:], new_cs.dof[num_sv:], atol=10*COMP_DIFFERENCE_TOL):
             return False
-
-        ref_cs_copy = CompositionSet(cs.phase_record)
-        ref_cs_copy.update(cs.dof[num_sv:], 1, cs.dof[:num_sv])
-        new_cs_copy = CompositionSet(new_cs.phase_record)
-        new_cs_copy.update(new_cs.dof[num_sv:], 1, new_cs.dof[:num_sv])
-        # The conditions are the composition of equal amounts of the two CS, not point.global_conditions. At that
-        # composition between the two CS, two CS on a miscibility gap stay apart. At the composition of the current CS
-        # alone, a component that the current CS does not have (a pure element) would be absent, and the new CS could
-        # only merge with the current CS
-        conds = {key: key.compute_property([ref_cs_copy, new_cs_copy], point.global_conditions, point.chemical_potentials) for key in point.global_conditions}
-        _log.info(f"Testing free equilibrium with {ref_cs_copy}, {new_cs_copy}")
-        try:
-            solver = Solver(remove_metastable=True)
-            results = solver.solve([ref_cs_copy, new_cs_copy], conds)
-            if not results.converged:
-                return False
-        except Exception:
-            return False
-
-        _log.info(f"Equilibrium: {ref_cs_copy}, {new_cs_copy}")
-        # Two CS that end at one composition with one driving force are one state, or one state on equivalent sublattices
-        driving_forces = [np.dot(results.chemical_potentials, c.X) - c.energy for c in (ref_cs_copy, new_cs_copy)]
-        if np.allclose(ref_cs_copy.X, new_cs_copy.X, atol=10*COMP_DIFFERENCE_TOL) and abs(driving_forces[0] - driving_forces[1]) < MIN_DRIVING_FORCE:
-            return False
-
     return True
     
 def _keep_nearer_cs_on_line(added_cs: CompositionSet, line_cs: list[CompositionSet], last_point: Point):

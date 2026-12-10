@@ -1558,6 +1558,23 @@ def test_composition_sets_of_one_phase_are_compared_at_a_composition_between_the
     np.testing.assert_allclose(invariants[0][0], 932.274, atol=1e-2)
 
 
+@select_database("FeRh-09Ohn.tdb")
+def test_zpf_line_has_no_tie_lines_below_the_minimum_of_a_phase(load_database):
+    """
+    The Fe-rich B2_BCC + FCC_A1 boundary of Fe-Rh ends at the minimum of FCC_A1 (939.41 K). The disordered B2_BCC of the
+    line and the ordered B2_BCC below it merged at a composition between them, so the global minimum check did not add
+    the ordered B2_BCC, and the line went on to 904 K with metastable tie-lines.
+    """
+    dbf = load_database()
+    # BCC_A2 is the disordered B2_BCC again, and the database rejects it
+    conds = {v.P: 101325, v.N: 1, v.T: (900, 1000, 10), v.X("RH"): (0, 1, 0.05)}
+    strategy = TielineStrategy(dbf, ["FE", "RH", "VA"], ["B2_BCC", "FCC_A1"], conds)
+    strategy.add_nodes_from_conditions({v.P: 101325, v.N: 1, v.T: 1000, v.X("RH"): 0.15}, Direction.NEGATIVE)
+    strategy.do_map()
+    # The minimum is from Thermo-Calc 2025b
+    assert np.min(strategy.zpf_lines[0].get_var_list(v.T)) >= 939.41
+
+
 @select_database("TiO-17Yan.tdb")
 def test_node_is_not_made_from_a_point_that_left_the_zpf_line(load_database):
     """
