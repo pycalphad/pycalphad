@@ -938,6 +938,12 @@ def test_tdb_reader_reads_the_number_of_sublattices_of_a_phase():
     assert Database.from_string(TDB, fmt='tdb').phases['CU5DY_L'].sublattices == (0.8333, 0.1667)
 
 
+def test_tdb_reader_reads_integers_with_leading_zeros():
+    "Database: '+09800' is the number 9800 (gh-455)."
+    dbf = Database.from_string("FUNCT SCRMOA1 298.15 +09800; 6000 N!\n", fmt='tdb')
+    assert dbf.symbols['SCRMOA1'] == Piecewise((9800.0, And(298.15 <= v.T, v.T < 6000.0)), (0, True))
+
+
 def test_tdb_reader_reads_numbers_with_a_trailing_decimal_point():
     "Database: '1.E-4' is the number 0.0001."
     TDB = """

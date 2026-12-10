@@ -58,6 +58,8 @@ def _sympify_string(math_string):
     "Convert math string into SymEngine object."
     # drop pound symbols ('#') since they denote function names
     # we detect those automatically
+    # Python does not allow leading zeros in integers (gh-455)
+    math_string = re.sub(r'(?<![\w.])0+(?=\d)', '', math_string)
     tree = ast.parse(math_string.replace('#', ''), mode='eval')
     expr = _ast_to_symengine(tree.body).xreplace(get_supported_variables())
     # Keep EXP symbolic (gh-420)
