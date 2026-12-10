@@ -1606,6 +1606,17 @@ def test_eq_stoichiometric_phase_at_a_composition_given_to_ten_digits(load_datab
 
 
 @pytest.mark.solver
+@select_database("cfe_broshe.tdb")
+def test_eq_trace_element_in_a_phase_of_its_own(load_database):
+    "Graphite dissolves no iron, so graphite with X(FE) = 1e-8 has 1e-8 of BCC_A2, which holds the iron."
+    dbf = load_database()
+    conds = {v.N: 1, v.P: 101325, v.T: 300, v.X("FE"): 1e-8}
+    eq = equilibrium(dbf, ["C", "FE", "VA"], ["BCC_A2", "GRAPHITE"], conds)
+    assert list(eq.Phase.values.squeeze()[:2]) == ["GRAPHITE", "BCC_A2"]
+    assert_allclose(eq.NP.values.squeeze()[:2], [1 - 1e-8, 1e-8], rtol=1e-6)
+
+
+@pytest.mark.solver
 @pytest.mark.filterwarnings("ignore:Type definitions using IF/THEN logic is not supported:UserWarning")
 @select_database("Al-Fe-O_Lindwall2015.tdb")
 def test_eq_configuration_fixed_without_absent_component_keeps_its_potentials(load_database):

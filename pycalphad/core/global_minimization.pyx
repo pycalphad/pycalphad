@@ -17,6 +17,7 @@ from pycalphad.core.tolerances cimport COMP_DIFFERENCE_TOL, COMPOSITION_RESOLUTI
     MIN_PHASE_AMOUNT, NEWTON_RTOL
 from pycalphad.core.hyperplane import hyperplane
 from pycalphad.core.lower_convex_hull import candidate_energies
+from pycalphad.core.minimizer import fractions_met
 from pycalphad.core.solver import Solver
 from pycalphad.variables import ChemicalPotential, MoleFraction, SystemMolesType
 
@@ -105,7 +106,6 @@ cdef CompositionSet same_state(CompositionSet compset, double driving_force, lis
             if distance < COMP_DIFFERENCE_TOL and abs(driving_force - other_driving_force) < MIN_DRIVING_FORCE:
                 return other
     return None
-
 
 
 cdef class CandidateSearch:
@@ -245,10 +245,10 @@ cdef class CandidateSearch:
     def lower_hull(self, composition_sets, conditions, rows, with_grid=True):
         """
         Give the composition sets the amounts that they have on their lower convex hull under the conditions, zero if
-        not on the hull. A fraction smaller than NEWTON_RTOL is zero, because the composition sets of a solve meet the
-        conditions only to NEWTON_RTOL. If the composition sets cannot meet the conditions, the hull is of the
-        composition sets and of the grid (with_grid), and the grid points of the hull join the composition sets,
-        refined at the chemical potentials of the hull. Returns whether a hull exists.
+        not on the hull. A fraction is zero if it is smaller than NEWTON_RTOL and the hull without its point meets the
+        conditions to NEWTON_RTOL, as the composition sets of a solve do. If the composition sets cannot meet the
+        conditions, the hull is of the composition sets and of the grid (with_grid), and the grid points of the hull
+        join the composition sets, refined at the chemical potentials of the hull. Returns whether a hull exists.
         """
         num_comps = len(self.phase_records.nonvacant_elements)
         system_amount = float(conditions.get(SystemMolesType(), 1.0))
@@ -272,14 +272,19 @@ cdef class CandidateSearch:
                        chemical_potentials, fixed_chempot_indices, coefficients, rhs, fractions, simplex)
             simplex = simplex[:num_comps - len(fixed_chempot_indices)]
             fractions = fractions[:len(simplex)]
+            points = compositions[simplex]
+            hull = fractions @ points
+            unneeded = np.array([abs(fraction) < NEWTON_RTOL
+                                 and fractions_met(coefficients, rhs, (hull - fraction * point) / (1 - fraction))
+                                 for fraction, point in zip(fractions, points)])
             # With fewer composition sets than components, the simplex keeps fictitious points with zero amount
-            if np.all(np.isfinite(fractions)) and np.all(fractions[simplex < num_comps] < NEWTON_RTOL) \
-                    and np.all(fractions > -NEWTON_RTOL):
+            if np.all(np.isfinite(fractions)) and np.all(unneeded[simplex < num_comps]) \
+                    and np.all((fractions >= 0) | unneeded):
                 break
         else:
             return False
         # The hull gives fractions. The solver meets the prescribed amounts other than the amount of the system.
-        fractions[fractions < NEWTON_RTOL] = 0
+        fractions[unneeded] = 0
         for idx, compset in enumerate(composition_sets):
             compset.NP = system_amount * fractions[simplex == num_points + idx].sum()
         for idx, fraction in zip(simplex, fractions):

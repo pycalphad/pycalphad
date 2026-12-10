@@ -438,11 +438,21 @@ cdef bint amounts_met(SystemSpecification spec, SystemState state) noexcept:
         # The mole fractions that the lower limit of the site fractions leaves of absent components meet no amount
         met = met and fabs(residual) < NEWTON_RTOL * scale \
             and scale > COMPOSITION_RESOLUTION * largest * state.system_amount
-    for row_idx in range(spec.prescribed_mole_fraction_rhs.shape[0]):
-        residual = -spec.prescribed_mole_fraction_rhs[row_idx]
+    return met and fractions_met(spec.prescribed_mole_fraction_coefficients, spec.prescribed_mole_fraction_rhs,
+                                 state.mole_fractions)
+
+
+@cython.boundscheck(False)
+cpdef bint fractions_met(double[:, ::1] coefficients, double[::1] rhs, double[::1] mole_fractions) noexcept:
+    "Whether coefficients . x = rhs holds to NEWTON_RTOL of the sum of the magnitudes of the terms of each row."
+    cdef int row_idx, comp_idx
+    cdef double residual, scale, term
+    cdef bint met = True
+    for row_idx in range(rhs.shape[0]):
+        residual = -rhs[row_idx]
         scale = 0
-        for comp_idx in range(spec.num_components):
-            term = spec.prescribed_mole_fraction_coefficients[row_idx, comp_idx] * state.mole_fractions[comp_idx]
+        for comp_idx in range(mole_fractions.shape[0]):
+            term = coefficients[row_idx, comp_idx] * mole_fractions[comp_idx]
             residual += term
             scale += fabs(term)
         met = met and fabs(residual) < NEWTON_RTOL * scale
