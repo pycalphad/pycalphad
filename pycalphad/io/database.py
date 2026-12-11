@@ -404,7 +404,7 @@ class Database(object): #pylint: disable=R0902
         constituent_array : list
             Configuration of the sublattices (elements and/or species).
         param_order : int
-            Polynomial order of the parameter.
+            Degree of the parameter.
         param : object
             Abstract representation of the parameter, e.g., in SymEngine format.
         ref : str, optional

@@ -14,7 +14,7 @@ from pycalphad.core.utils import unpack_species, get_pure_elements, wrap_symbol
 from pycalphad.io.database import Database, Phase
 from pycalphad.io.tdb import get_supported_variables
 import numpy as np
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 try:
     # needs Python 3.13+
     from warnings import deprecated
@@ -130,7 +130,7 @@ class ReferenceState():
     Attributes
     ----------
     fixed_statevars : dict
-        Dictionary of {StateVariable: value} that will be fixed, e.g. {v.T: 298.15, v.P: 101325}
+        Dictionary of {StateVariable: value} that will be fixed, e.g. {v.T: 298.15, v.P: 1e5}
     phase_name : str
         Name of phase
     species : Species
@@ -146,7 +146,7 @@ class ReferenceState():
         reference_phase : str
             Name of phase
         fixed_statevars : None, optional
-            Dictionary of {StateVariable: value} that will be fixed, e.g. {v.T: 298.15, v.P: 101325}
+            Dictionary of {StateVariable: value} that will be fixed, e.g. {v.T: 298.15, v.P: 1e5}
             If None (the default), an empty dict will be created.
 
         """
@@ -878,6 +878,8 @@ class Model(object):
         """
         rk_terms = []
         params = list(params)
+        # Number of degrees of each constituent array in this sum, to find ternary parameters with only degree 0
+        degree_count = Counter(p['constituent_array'] for p in params)
         ionic_liquid_2SL = phase.model_hints.get('ionic_liquid_2SL', False)
         for param in params:
             # iterate over every sublattice
@@ -892,10 +894,7 @@ class Model(object):
                 if cations_present and not anions_present:
                     # Without anions, the cations and neutral species mix as if on one sublattice
                     constituent_array = (tuple(sp for subl in constituent_array for sp in subl if sp != v.Species('VA')),)
-            param_subl_dof = [len(subl) for subl in constituent_array]
-            mixing_sublattice_indices = [subl_index for subl_index, dof in enumerate(param_subl_dof) if dof > 1]
-            if len(mixing_sublattice_indices) > 1 and max(param_subl_dof) > 2:
-                raise ValueError(f"Parameters with mixing on multiple sublattices cannot include interactions beyond binary. Got mixing on {len(mixing_sublattice_indices)} sublattices with one sublattice having mixing between {max(param_subl_dof)} constituents for parameter {param}.")
+            mixing_symbols = []
             for subl_index, comps in enumerate(constituent_array):
                 comp_symbols = None
                 # convert strings to symbols
@@ -924,68 +923,29 @@ class Model(object):
                         comp_symbols = [v.SiteFraction(phase.name, subl_index, comp) for comp in comps]
 
                     mixing_term *= Mul(*comp_symbols)
-                # is this a higher-order interaction parameter?
-                if len(comps) == 2 and param['parameter_order'] > 0:
-                    # multiply in (y_A - y_B) terms
-                    if len(mixing_sublattice_indices) == 1:
-                        # Normal R-K interaction parameter for mixing on one sublattice
-                        mixing_term *= Pow(comp_symbols[0] - comp_symbols[1], param['parameter_order'])
-                    elif len(mixing_sublattice_indices) == 2:
-                        # We have a reciprocal parameter
-                        # Similar to the ternary case, the parameter order has a special meaning for reciprocal parameters.
-                        # We only multiply by (y_A - y_B) if the sublattice corresponds to a specific parameter order
-                        # See Eq 5.99 in Section 5.8.1 of Lukas, Fries and Sundman.
-                        # Testing with Thermo-Calc indicates that that L1 corresponds to the second sublattice
-                        # with mixing and L2 corresponds to the first sublattice with mixing.
-                        if param['parameter_order'] > 2:  # L0 case doesn't have a (yA - yB) term
-                            raise ValueError(f"Reciprocal parameters can only use parameter order 0, 1, or 2. Got {param['parameter_order']} for {param}.")
-                        if subl_index == mixing_sublattice_indices[-param['parameter_order']]:
-                            mixing_term *= (comp_symbols[0] - comp_symbols[1])
-                    else:
-                        raise ValueError(f"Reciprocal interaction parameters beyond order L0 for more than 2 sublattices are not supported. Got mixing on {len(mixing_sublattice_indices)} sublattices for parameter {param}.")
-                if len(comps) == 3:
-                    # 'parameter_order' is an index to a variable when
-                    # we are in the ternary interaction parameter case
-
-                    # NOTE: The commercial software packages seem to have
-                    # a "feature" where, if only the zeroth
-                    # parameter_order term of a ternary parameter is specified,
-                    # the other two terms are automatically generated in order
-                    # to make the parameter symmetric.
-                    # In other words, specifying only this parameter:
-                    # PARAMETER G(FCC_A1,AL,CR,NI;0) 298.15  +30300; 6000 N !
-                    # Actually implies:
-                    # PARAMETER G(FCC_A1,AL,CR,NI;0) 298.15  +30300; 6000 N !
-                    # PARAMETER G(FCC_A1,AL,CR,NI;1) 298.15  +30300; 6000 N !
-                    # PARAMETER G(FCC_A1,AL,CR,NI;2) 298.15  +30300; 6000 N !
-                    #
-                    # If either 1 or 2 is specified, no implicit parameters are
-                    # generated.
-                    # We need to handle this case.
-                    if param['parameter_order'] == 0:
-                        # are _any_ of the other parameter_orders specified?
-                        ternary_param_query = (
-                            (where('phase_name') == param['phase_name']) & \
-                            (where('parameter_type') == \
-                                param['parameter_type']) & \
-                            (where('constituent_array') == \
-                                param['constituent_array'])
-                        )
-                        other_tern_params = param_search(ternary_param_query)
-                        if len(other_tern_params) == 1 and \
-                            other_tern_params[0] == param:
-                            # only the current parameter is specified
-                            # We need to generate the other two parameters.
-                            order_one = copy.copy(param)
-                            order_one['parameter_order'] = 1
-                            order_two = copy.copy(param)
-                            order_two['parameter_order'] = 2
-                            # Add these parameters to our iteration.
-                            params.extend((order_one, order_two))
-                    # Include variable indicated by parameter order index
-                    # Perform Muggianu adjustment to site fractions
-                    mixing_term *= comp_symbols[param['parameter_order']].subs(
-                        self._Muggianu_correction_dict(comp_symbols))
+                    if len(comp_symbols) > 1:
+                        mixing_symbols.append(comp_symbols)
+            degree = param['parameter_order']  # nu in Lukas, Fries and Sundman, Eq. 5.65
+            # constituent array_order (n in I_n of Lukas Section 5.5.1)
+            # I_0 is an endmember (A)(C), I_1 is (A,B)(C), I_2 is (A,B,C)(D) or (A,B)(C,D), ...
+            array_order = sum(len(symbols) - 1 for symbols in mixing_symbols)
+            if array_order == 1:
+                # Binary Redlich-Kister term (y_A - y_B)**degree (Eq. 5.65)
+                mixing_term *= Pow(mixing_symbols[0][0] - mixing_symbols[0][1], degree)
+            elif array_order == 2 and len(mixing_symbols) == 1 and degree <= 2:
+                # Ternary term v_A*L0 + v_B*L1 + v_C*L2 with v_i = y_i + (1 - y_A - y_B - y_C)/3 (Eq. 5.68).
+                # A lone degree 0 is composition independent (Section 9.7), like equal degrees 0, 1 and 2,
+                # because the v_i sum to one.
+                if degree > 0 or degree_count[param['constituent_array']] > 1:
+                    mixing_term *= mixing_symbols[0][degree].subs(self._Muggianu_correction_dict(mixing_symbols[0]))
+            elif array_order == 2 and 0 < degree <= 2:
+                # Reciprocal term L0 + (y_C - y_D)*L1 + (y_A - y_B)*L2 for (A,B)(C,D). Eq. 5.99 puts degree 1 on
+                # the first sublattice, but Thermo-Calc and OpenCalphad put degree 1 on the second sublattice.
+                mixing_term *= mixing_symbols[2 - degree][0] - mixing_symbols[2 - degree][1]
+            elif degree > 0:
+                # Ternary and reciprocal terms have degrees 0, 1 and 2 only, and constituent arrays of higher
+                # order have no composition dependence (Section 5.6.5)
+                raise ValueError(f"Degree {degree} is not defined for a constituent array of order {array_order}: {param}")
             if ionic_liquid_2SL and not (cations_present and anions_present):
                 va = v.SiteFraction(phase.name, 1, v.Species('VA'))
                 mixing_term = mixing_term.xreplace({sym: sym * va for sym in mixing_term.free_symbols if sym.species.charge > 0})
@@ -1454,12 +1414,12 @@ class Model(object):
                 mod_pure.models[contrib] = new_val
             site_frac_subs = {sf: 1 for sf in mod_pure.ast.free_symbols if isinstance(sf, v.SiteFraction)}
             # With several endmembers of the pure element (e.g. O and O2 in a gas), use the one most stable per mole of
-            # atoms at the fixed state variables, by default 298.15 K and 101325 Pa
+            # atoms at the fixed state variables, by default 298.15 K and 1 bar
             endmembers = [em for em in itertools.product(*[sorted(subl) for subl in mod_pure.constituents])
                           if sum(sp.number_of_atoms for sp in em) > 0]
             if len(endmembers) > 1:
                 fixed_statevars = {str(sv): val for sv, val in ref_state.fixed_statevars.items()}
-                selection_statevars = {v.T: fixed_statevars.get('T', 298.15), v.P: fixed_statevars.get('P', 101325)}
+                selection_statevars = {v.T: fixed_statevars.get('T', 298.15), v.P: fixed_statevars.get('P', v.P0)}
                 database_symbols = {Symbol(s): val for s, val in dbe.symbols.items()}
                 def endmember_subs(em):
                     return {sf: float(sf.species == em[sf.sublattice_index]) for sf in mod_pure.site_fractions}
@@ -1556,7 +1516,7 @@ class Model(object):
         volume_energy = S.Zero
 
         if VK == 0:
-            volume_energy = V_p0*(v.P-101325)
+            volume_energy = V_p0*(v.P - v.P0)
         else:
             warnings.warn(
                     f"The database for \"{self.phase_name}\" contains a term for the isothermal compressibility"

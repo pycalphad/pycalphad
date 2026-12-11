@@ -439,7 +439,7 @@ def get_state_variables(models=None, conds=None):
     --------
     >>> from pycalphad import variables as v
     >>> from pycalphad.core.utils import get_state_variables
-    >>> get_state_variables(conds={v.P: 101325, v.N: 1, v.X('AL'): 0.2}) == {v.P, v.T}
+    >>> get_state_variables(conds={v.P: 1e5, v.N: 1, v.X('AL'): 0.2}) == {v.P, v.T}
     True
     """
     state_vars = set()

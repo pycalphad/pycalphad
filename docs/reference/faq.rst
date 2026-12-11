@@ -84,7 +84,7 @@ If computation time is critical, it is beneficial to remove phases that will be 
        components = all_elements[:system_size] + ["VA"]
        composition_conditions = {v.X(el): 1/system_size for el in components[1:system_size]}
        # intermediate temperature to encourage single phase with no miscibility gaps
-       conditions = {v.P: 101325, v.T: 1200.0, v.N: 1, **composition_conditions}
+       conditions = {v.P: 1e5, v.T: 1200.0, v.N: 1, **composition_conditions}
        phases = filter_phases(db, components, global_phases)
        print(system_size, components, composition_conditions)
        for _ in range(REPEATS):
@@ -99,7 +99,7 @@ If computation time is critical, it is beneficial to remove phases that will be 
    for system_size in range(1, len(all_elements)+1):
        components = all_elements[:system_size] + ["VA"]
        composition_conditions = {v.X(el): 1/system_size for el in components[1:system_size]}
-       conditions = {v.P: 101325, v.T: 300.0, v.N: 1, **composition_conditions}
+       conditions = {v.P: 1e5, v.T: 300.0, v.N: 1, **composition_conditions}
        phases = filter_phases(db, components, global_phases)
        print(system_size, components, composition_conditions)
        for _ in range(REPEATS):
