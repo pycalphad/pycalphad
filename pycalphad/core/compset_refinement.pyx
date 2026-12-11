@@ -308,14 +308,15 @@ cdef bint cannot_increase(CompsetState csst, int k) noexcept nogil:
 @cython.boundscheck(False)
 cdef bint release_constituents(CompsetState csst) noexcept nogil:
     """
-    Release the held constituents whose gradient, with the curvature and the multipliers of limit_step, is negative,
-    unless no step can increase them (cannot_increase). A released constituent is not held again in this evaluation.
-    Returns whether one was released.
+    Release the held constituent whose gradient, with the curvature and the multipliers of limit_step, is the most
+    negative, unless no step can increase it (cannot_increase). One at a time, because the multipliers change with each
+    release. A released constituent is not held again in this evaluation. Returns whether one was released.
     """
     cdef int num_dof = csst.delta_y.shape[0]
     cdef int j, k
+    cdef int released = -1
     cdef double own_gradient
-    cdef bint changed = False
+    cdef double most_negative = 0
     for k in range(num_dof):
         if csst.held[k] == 1 and not cannot_increase(csst, k):
             own_gradient = csst.gradient[k]
@@ -324,10 +325,12 @@ cdef bint release_constituents(CompsetState csst) noexcept nogil:
                     own_gradient += csst.free_phase_matrix[k, j] * csst.limit_step[j]
             for j in range(csst.phase_matrix.shape[0] - num_dof):
                 own_gradient += csst.free_phase_matrix[num_dof + j, k] * csst.limit_step[num_dof + j]
-            if own_gradient < 0:
-                csst.held[k] = 2
-                changed = True
-    return changed
+            if own_gradient < most_negative:
+                most_negative = own_gradient
+                released = k
+    if released >= 0:
+        csst.held[released] = 2
+    return released >= 0
 
 
 @cython.boundscheck(False)
@@ -506,8 +509,10 @@ cdef class CompsetState:
         Invert the phase matrix (invert_phase_matrix) without the constituents held at the lower limit. A constituent
         at the limit is held if the step at these chemical potentials would take it below the limit, so that the other
         constituents do not use a decrease that cannot occur, for example of charge. A held constituent keeps its own
-        curvature, so a change of the chemical potentials still moves it. The tests are done again after each change.
-        c_G has the gradient of G - mu.N in the site fractions.
+        curvature, so a change of the chemical potentials still moves it. A release (release_constituents) comes before
+        new holds, because a constituent can stay at the limit only through a held constituent, for example a cation
+        through a held anion of its charge balance. The tests are done again after each change. c_G has the gradient
+        of G - mu.N in the site fractions.
         """
         cdef int num_dof = self.delta_y.shape[0]
         cdef int num_constraints = self.phase_matrix.shape[0] - num_dof
@@ -529,7 +534,7 @@ cdef class CompsetState:
             if num_at_limit == 0:
                 break
             compute_limit_step(self)
-            if not (hold_constituents(self, y) or release_constituents(self)):
+            if not (release_constituents(self) or hold_constituents(self, y)):
                 break
             num_held = without_held_constituents(self)
         for k in range(num_dof):

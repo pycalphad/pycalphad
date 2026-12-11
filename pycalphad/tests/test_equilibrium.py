@@ -1811,6 +1811,23 @@ def test_eq_energy_of_an_absent_element_does_not_change_the_equilibrium(load_dat
 
 
 @pytest.mark.solver
+@select_database("halite_tivo.tdb")
+def test_eq_cation_at_the_lower_limit_with_its_anion_held(load_database):
+    """
+    In O-V at 10 K and in O-Ti-V at 1 K, a cation of the metal halite is at the lower limit only through the held O-2
+    of its charge balance. Each equilibrium is two halites.
+    """
+    dbf = load_database()
+    eq = equilibrium(dbf, ["O", "V", "VA"], ["HALITE_B1"], {v.T: 10, v.P: 101325, v.N: 1, v.X("V"): 0.7166447964789676})
+    assert_allclose(eq.GM.values.squeeze(), -101319.8987, atol=1e-3)
+    assert_allclose(eq.MU.values.squeeze(), [-376039.8965, 7302.0312], atol=1e-3)
+    eq = equilibrium(dbf, ["O", "TI", "V", "VA"], ["HALITE_B1"],
+                     {v.T: 1, v.P: 101325, v.N: 1, v.X("O"): 0.059874380581836244, v.X("TI"): 0.5917995673698316})
+    assert_allclose(eq.GM.values.squeeze(), 29995.9701, atol=1e-3)
+    assert_allclose(eq.MU.values.squeeze(), [-600199.384, 70705.5179, 69156.5887], atol=1e-3)
+
+
+@pytest.mark.solver
 @select_database("KLiNdCl.tdb")
 def test_solver_starts_from_the_chemical_potentials_of_its_composition_sets(load_database):
     """
