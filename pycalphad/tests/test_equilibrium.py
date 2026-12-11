@@ -1770,6 +1770,19 @@ def test_solver_fixed_phase_is_not_on_the_hyperplane_by_what_it_does_not_have(lo
 
 
 @pytest.mark.solver
+@select_database("TiO-17Yan.tdb")
+def test_eq_constituents_at_the_lower_limit_with_a_large_determined_potential(load_database):
+    """
+    At 1 K, rutile sets MU(TI) to -6.6e7 J/mol. The constituents of Ti at the lower limit of the liquid then add about 1e-6
+    J/mol to its energy, but rutile determines that potential, so the equilibrium converges.
+    """
+    dbf = load_database()
+    eq = equilibrium(dbf, ["O", "TI", "VA"], ["ION", "RUTILE_C4"], {v.T: 1, v.P: 101325, v.N: 1, v.X("O"): 0.999655199909423})
+    assert_allclose(eq.GM.values.squeeze(), -67351.38385, atol=1e-4)
+    assert_allclose(eq.MU.values.squeeze(), [-44488.8381, -66351158.5384], atol=1e-3)
+
+
+@pytest.mark.solver
 @select_database("KLiNdCl.tdb")
 def test_solver_starts_from_the_chemical_potentials_of_its_composition_sets(load_database):
     """

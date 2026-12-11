@@ -25,27 +25,51 @@ cdef class Solution:
     cdef double[::1] unreached_distances  # the distances of the stable composition sets that the solution leaves
 
 
+cdef bint held_by_stable_compset(SystemState state, int el) noexcept:
+    "Whether a stable composition set holds more of the element than the lower limit of its site fractions leaves"
+    cdef CompsetState csst
+    cdef int idx
+    for idx in range(state.stable_compset_indices.shape[0]):
+        csst = state.cs_states[state.stable_compset_indices[idx]]
+        if csst.masses[el] > COMPOSITION_RESOLUTION * csst.moles_normalization:
+            return True
+    return False
+
+
 @cython.boundscheck(False)
-cdef bint constituents_at_limit_add_nothing(SystemSpecification spec, SystemState state):
+cdef bint undetermined_potentials_add_nothing(SystemSpecification spec, SystemState state):
     """
-    Whether each site fraction at its lower limit, times the chemical potential of its constituent, is smaller than
-    ALLOWED_PHASE_RESIDUAL. Else a composition set is on the hyperplane only through a constituent that it does not
-    have, for example 1e-14 times a chemical potential of -1e13 J/mol.
+    Whether each site fraction at its lower limit that holds an element with an undetermined chemical potential, times
+    the gradient of G - mu.N in that site fraction, is smaller than ALLOWED_PHASE_RESIDUAL. A free potential is
+    undetermined if no stable composition set holds its element (held_by_stable_compset). Else a composition set is on
+    the hyperplane only through a constituent that it does not have, for example 1e-14 times a chemical potential of
+    -1e13 J/mol. A constant added to the energy of an element in every phase does not change that gradient.
     """
     cdef CompsetState csst
-    cdef int idx, cs_idx, i, k
-    cdef double potential
+    cdef int i, idx, cs_idx, k
+    cdef double gradient
+    cdef bint holds
+    cdef int[::1] undetermined = None
+    for i in range(spec.free_chemical_potential_indices.shape[0]):
+        if not held_by_stable_compset(state, spec.free_chemical_potential_indices[i]):
+            if undetermined is None:
+                undetermined = np.zeros(state.chemical_potentials.shape[0], dtype=np.int32)
+            undetermined[spec.free_chemical_potential_indices[i]] = 1
+    if undetermined is None:
+        return True
     for idx in range(state.stable_compset_indices.shape[0]):
         cs_idx = state.stable_compset_indices[idx]
         csst = state.cs_states[cs_idx]
         for k in range(csst.mass_jac.shape[1] - spec.num_statevars):
-            if at_lower_limit(state.dof[cs_idx, spec.num_statevars + k]):
-                potential = 0
-                for i in range(spec.free_chemical_potential_indices.shape[0]):
-                    potential += state.chemical_potentials[spec.free_chemical_potential_indices[i]] * \
-                        csst.mass_jac[spec.free_chemical_potential_indices[i], spec.num_statevars + k]
-                if not state.dof[cs_idx, spec.num_statevars + k] * fabs(potential) < ALLOWED_PHASE_RESIDUAL:
-                    return False
+            if not at_lower_limit(state.dof[cs_idx, spec.num_statevars + k]) or csst.absent[k]:
+                continue
+            gradient = csst.grad[spec.num_statevars + k]
+            holds = False
+            for i in range(state.chemical_potentials.shape[0]):
+                gradient -= state.chemical_potentials[i] * csst.mass_jac[i, spec.num_statevars + k]
+                holds = holds or (undetermined[i] and csst.mass_jac[i, spec.num_statevars + k] != 0)
+            if holds and not state.dof[cs_idx, spec.num_statevars + k] * fabs(gradient) < ALLOWED_PHASE_RESIDUAL:
+                return False
     return True
 
 
@@ -55,13 +79,13 @@ cdef bint check_convergence(SystemSpecification spec, SystemState state, Solutio
     chemical potentials and in internal equilibrium with them, within the tolerances.
     """
     cdef bint mass_residuals_converged = amounts_met(spec, state)
-    cdef bint components_present = constituents_at_limit_add_nothing(spec, state)
+    cdef bint components_present = undetermined_potentials_add_nothing(spec, state)
     if spec.debugging_output:
         print(
             f"largest internal site fraction step={solution.largest_internal_step} (passing={solution.largest_internal_step < NEWTON_RTOL})\n" \
             f"largest phase residual             ={solution.largest_phase_residual} (passing={solution.largest_phase_residual < ALLOWED_PHASE_RESIDUAL})\n" \
             f"mole fractions                     ={np.asarray(state.mole_fractions)} (passing={mass_residuals_converged})\n" \
-            f"constituents at the lower limit add nothing: {components_present}"
+            f"undetermined potentials add nothing: {components_present}"
             )
     return (
         (solution.largest_internal_step < NEWTON_RTOL) and
