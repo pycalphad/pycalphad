@@ -1,26 +1,90 @@
 import pycalphad.variables as v
-from pycalphad.codegen.sympydiff_utils import build_functions
+from pycalphad.codegen.sympydiff_utils import build_functions, build_constraint_functions
 from pycalphad.core.utils import get_pure_elements, unpack_species, \
     extract_parameters, get_state_variables
 from pycalphad.core.phase_rec import PhaseRecord
 from pycalphad.core.constraints import build_constraints
+from pycalphad.core.errors import ConditionError
+from pycalphad.io.database import Database
 from itertools import repeat
-from functools import lru_cache
+from functools import wraps
+from symengine import sympify
+from collections.abc import Sequence
 import numpy as np
 
+
+def _cached(method):
+    "Cache the results of a method on its instance, without eviction."
+    @wraps(method)
+    def wrapper(self, *args, **kwargs):
+        key = (method.__name__, args, tuple(kwargs.items()))
+        if key not in self._cache:
+            self._cache[key] = method(self, *args, **kwargs)
+        return self._cache[key]
+    return wrapper
+
+
 class PhaseRecordFactory(object):
-    def __init__(self, dbf, comps, state_variables, models, parameters=None):
+    def __init__(self, dbf: Database, comps: Sequence[str | v.Species | v.Component], state_variables, models,
+                 parameters=None):
         self.comps = sorted(unpack_species(dbf, comps))
         self.pure_elements = get_pure_elements(dbf, comps)
         self.nonvacant_elements = sorted([x for x in self.pure_elements if x != 'VA'])
         self.molar_masses = np.array([dbf.refstates[x]['mass'] for x in self.nonvacant_elements], dtype='float')
+        self._build_component_basis(v.unpack_components(comps, dbf))
         parameters = parameters if parameters is not None else {}
         self.models = models
         self.state_variables = sorted(get_state_variables(models=models, conds=state_variables), key=str)
         self.param_symbols, self.param_values = extract_parameters(parameters)
+        self._cache = {}
 
         if len(self.param_values.shape) > 1:
             self.param_values = self.param_values[0]
+
+    def __getstate__(self):
+        # Cached phase records refer back to the factory and are rebuilt on demand
+        return {**self.__dict__, '_cache': {}}
+
+    def _build_component_basis(self, components: Sequence[v.Component]) -> None:
+        """
+        Set the basis of the components over the nonvacant elements and the coefficients of each component. A redefined
+        basis has one linearly independent component for each nonvacant element, for example AL2O3, ND2O3, ZRO2 and O2
+        over AL, ND, O and ZR. Otherwise the components are the nonvacant elements.
+        """
+        elements = self.nonvacant_elements
+        # Charged species with the same elements, for example F and F-1.0, are one component. Vacancies are not.
+        by_composition = {}
+        for c in components:
+            if c.number_of_atoms > 0:
+                by_composition.setdefault(frozenset((el, amt) for el, amt in c.constituents.items() if el != 'VA'), c)
+        components = sorted(by_composition.values(), key=str)
+        S = np.array([[c.constituents.get(el, 0.0) for el in elements] for c in components], dtype=float)
+        if 0 < len(components) < len(elements):
+            raise ConditionError(
+                f"Component basis is incomplete: {len(components)} component(s) "
+                f"{[str(c) for c in components]} cannot span {len(elements)} non-vacant "
+                f"element(s) {elements}. Provide exactly one component per non-vacant "
+                f"element to redefine the basis.")
+        # More components than elements come from an ordinary list of species, for example with charged species
+        if len(components) != len(elements) or np.allclose(S, np.eye(len(elements))):
+            components, S = [v.Component(el, {el: 1.0}) for el in elements], np.eye(len(elements))
+        elif np.linalg.matrix_rank(S) < len(components):
+            raise ConditionError(
+                f"Component basis is linearly dependent (rank {np.linalg.matrix_rank(S)} < "
+                f"{len(components)}); components {[str(c) for c in components]} do not "
+                f"independently span the non-vacant element space {elements}.")
+        self.basis_components = components
+        self.basis_component_index = {str(c): i for i, c in enumerate(components)}
+        self.component_basis = S
+        self.component_basis_inv_T = np.linalg.inv(S.T)
+        self.component_molar_masses = S @ self.molar_masses
+        # The coefficients of the moles of each component and element, of the moles that it is a fraction of, and its
+        # molar mass. The mole fraction of an element is of all atoms, also if the element is not a component.
+        moles_of_all = self.component_basis_inv_T.sum(axis=0)
+        self.component_rows = {el: (row, np.ones(len(elements)), mass)
+                               for el, row, mass in zip(elements, np.eye(len(elements)), self.molar_masses)}
+        self.component_rows.update({str(c): (row, moles_of_all, mass) for c, row, mass in
+                                    zip(components, self.component_basis_inv_T, self.component_molar_masses)})
 
     def update_parameters(self, parameters):
         new_param_symbols, new_param_values = extract_parameters(parameters)
@@ -30,23 +94,27 @@ class PhaseRecordFactory(object):
             raise ValueError('Parameter symbol mismatch')
         self.param_values[:] = new_param_values
 
-    @lru_cache()
+    @_cached
     def get_phase_constraints(self, phase_name):
         mod = self.models[phase_name]
         cfuncs = build_constraints(mod, self.state_variables + mod.site_fractions, parameters=self.param_symbols)
         return cfuncs
 
-    @lru_cache()
-    def get_phase_formula_moles_element(self, phase_name, element_name, per_formula_unit=True):
+    @_cached
+    def get_phase_moles(self, phase_name, per_formula_unit=True):
+        """
+        Functions of the moles of each nonvacant element (ConstraintFunctions). The moles per formula unit have their
+        Jacobian, and their Hessians where they are not linear in the site fractions, as in an ionic liquid.
+        """
         mod = self.models[phase_name]
         # TODO: In principle, we should also check for undefs in mod.moles()
-        return build_functions(mod.moles(element_name, per_formula_unit=per_formula_unit),
-                               self.state_variables + mod.site_fractions,
-                               include_obj=True, include_grad=True, include_hess=True,
-                               parameters=self.param_symbols)
+        moles = [sympify(mod.moles(element, per_formula_unit=per_formula_unit)) for element in self.nonvacant_elements]
+        nonlinear = per_formula_unit and any(mole.diff(y).free_symbols for mole in moles for y in mod.site_fractions)
+        return build_constraint_functions(self.state_variables + mod.site_fractions, moles, parameters=self.param_symbols,
+                                          include_jac=per_formula_unit, include_hess=nonlinear)
 
-    @lru_cache()
-    def get_phase_property(self, phase_name, property_name, include_grad=True, include_hess=True):
+    @_cached
+    def get_phase_property(self, phase_name, property_name, include_grad=True, include_hess=True, include_obj=True):
         mod = self.models[phase_name]
         out = getattr(mod, property_name)
         if out is None:
@@ -56,13 +124,13 @@ class PhaseRecordFactory(object):
         undef_vals = repeat(0., len(undefs))
         out = out.xreplace(dict(zip(undefs, undef_vals)))
         build_output = build_functions(out, tuple(self.state_variables + mod.site_fractions), parameters=self.param_symbols,
-                                       include_grad=include_grad, include_hess=include_hess)
+                                       include_obj=include_obj, include_grad=include_grad, include_hess=include_hess)
         return build_output
 
     def get_phase_formula_energy(self, phase_name):
         return self.get_phase_property(phase_name, 'G', include_grad=True, include_hess=True)
 
-    @lru_cache()
+    @_cached
     def get(self, phase_name):
         return PhaseRecord(self, str(phase_name))
 

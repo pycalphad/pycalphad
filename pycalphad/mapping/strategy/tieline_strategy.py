@@ -574,6 +574,10 @@ class TielineStrategy(MapStrategy):
         # Move by small amount (1e-3 seem to be a good value, too small, and we may fail to detect a possible third phase and too large, and we may step over a potential node)
         for av, norm_dir in zip(self.axis_vars, normal):
             copy_conds[av] += 1e-3*norm_dir*direction.value
+        if not map_utils.is_composition(copy_conds, self.phase_records):
+            _log.info(f"No starting point from exit {point.fixed_phases}, {point.free_phases}, {point.global_conditions}: "
+                      f"the step along the normal {np.asarray(normal)} leaves the composition space at {copy_conds}")
+            return
 
         _log.info(f"Attemping to add point at {copy_conds}")
         new_point = point_from_equilibrium(self.dbf, self.components, self.phases, copy_conds, models=self.models, phase_record_factory=self.phase_records)

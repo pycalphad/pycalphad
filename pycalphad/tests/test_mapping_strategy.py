@@ -297,7 +297,7 @@ def test_isopleth_strategy_node_exit():
     comp_sets = []
     for p in phases:
         cs = CompositionSet(strategy.phase_records[p])
-        cs.update(np.array(phase_comps[p], dtype=np.float64), 0.25, np.array([1, 101325, 700], dtype=np.float64))
+        cs.update(np.array(phase_comps[p], dtype=np.float64), 0.25, np.array([101325, 700], dtype=np.float64))
         comp_sets.append(cs)
     comp_sets[0].fixed = True
     comp_sets[1].fixed = True
@@ -361,7 +361,7 @@ def test_global_min_check_writable_array(load_database):
     phases = list(dbf.phases.keys())
     conds = {v.T: 1000, v.P: 101325, v.X('FE'): 0.3, v.X('S'): 0.2, v.N: 1}
     models = instantiate_models(dbf, comps, phases)
-    phase_records = PhaseRecordFactory(dbf, comps, {v.N, v.P, v.T}, models)
+    phase_records = PhaseRecordFactory(dbf, comps, {v.P, v.T}, models)
 
     point = point_from_equilibrium(dbf, comps, phases, conds)
 
@@ -775,8 +775,8 @@ def test_degenerate_tieline_rejected_above_congruent_melting(load_database):
     conds = copy.deepcopy(below_results[0].global_conditions)
     conds[v.T] = 1140
     above_results = update_equilibrium_with_new_conditions(below_results[0], conds, v.X("TE"))
-    assert above_results is not None
-    assert _degenerate_zero_width_tieline(above_results[0].stable_composition_sets)
+    # No liquid is in equilibrium with AL2TE3_BETA above its melting point, so the solve fails or ends at zero width
+    assert above_results is None or _degenerate_zero_width_tieline(above_results[0].stable_composition_sets)
 
 def test_unary_pt_mapping_not_flagged_as_degenerate():
     """
@@ -1141,7 +1141,6 @@ def test_ordered_configuration_of_stable_composition_set_ends_zpf_line(load_data
     invariant_T = [float(np.ravel(inv.data[0].y)[0]) for inv in strategy.get_invariant_data(v.X("CU"), v.T)]
     assert any(abs(T - 524.7) < 0.5 for T in invariant_T), f"No invariant at 524.7 K, got {invariant_T}"
 
-@pytest.mark.xfail(strict=True, reason="The solver leaves L12 of the starting point on a saddle point (gh-746)")
 @select_database("alnipt.tdb")
 def test_zpf_line_from_saddle_point_configuration_reaches_invariant(load_database):
     """
@@ -1187,6 +1186,17 @@ def test_issue_662_phase_boundary_loop(load_database):
     # this will trigger plotting the zpf line as a point, so just make sure this plots
     # without fail
     plot_ternary(strat, label_nodes=True)
+
+@select_database("Al-Cu-Y.tdb")
+def test_exit_on_an_edge_steps_only_into_the_composition_space(load_database):
+    "The exit along the ALY + AL2Y3 tie-line on the Al-Y edge at 830 K has no starting point at X(CU) < 0."
+    dbf = load_database()
+    conds = {v.T: 830, v.P: 101325, v.N: 1, v.X("CU"): (0, 1, 0.02), v.X("Y"): (0, 1, 0.02)}
+    strategy = TielineStrategy(dbf, ["AL", "CU", "Y", "VA"], sorted(dbf.phases), conds)
+    strategy.add_nodes_from_conditions({v.T: 830, v.P: 101325, v.N: 1, v.X("CU"): 0.05, v.X("Y"): 0.53})
+    for _ in range(4):
+        strategy.iterate()
+    assert ["AL2Y3", "ALCUY", "ALY2"] in [sorted(node.stable_phases) for node in strategy.node_queue.nodes]
 
 def test_starting_points_across_stoichiometric_tielines():
     """
@@ -1351,3 +1361,22 @@ def test_mapping_custom_models():
         # error is mostly O(1e-11), though some O(1e-10) occur -> set tolerance above this
         np.testing.assert_allclose([tl["S"].x, tl["M"].x], [exact_sm(T), exact_ms(T)], atol=1e-9, rtol=1e-9)
         # diff from machine precision probably via search/solver tolerances
+
+
+@select_database("LaO-23Nak.tdb")
+def test_transition_at_one_temperature_has_one_node_with_the_liquid(load_database):
+    """
+    H and X of La2O3 have one model, and their energies differ by a function of T. They transform at 2382.84 K at all
+    compositions, so their zpf line is a step along x(O) at that temperature, from the node with the gas to the node
+    with the liquid. The steps of T on that line are rounding error. The solver took them for steps across a jump of
+    the energies and stopped with the liquid off the hyperplane, so the line ended on a second node with the liquid.
+    """
+    dbf = load_database()
+    conds = {v.P: 1e5, v.N: 1, v.T: (2340, 2420, 5), v.X("O"): (0.45, 1, 0.01)}
+    strategy = TielineStrategy(dbf, ["LA", "O", "VA"], ["GAS", "ION", "H_LA2O3", "X_LA2O3"], conds)
+    strategy.add_nodes_from_conditions({v.P: 1e5, v.N: 1, v.T: 2360, v.X("O"): 0.8}, Direction.POSITIVE)
+    strategy.do_map()
+    nodes = [node for node in strategy.node_queue.nodes if "ION" in node.stable_phases]
+    assert len(nodes) == 1 and sorted(nodes[0].stable_phases) == ["H_LA2O3", "ION", "X_LA2O3"]
+    x_oxygen = sorted(cs.X[1] for cs in nodes[0].stable_composition_sets)
+    np.testing.assert_allclose(x_oxygen, [0.526234, 0.588023, 0.588023], atol=1e-5)

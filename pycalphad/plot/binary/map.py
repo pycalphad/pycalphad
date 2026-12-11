@@ -10,7 +10,7 @@ except ImportError:
 import numpy as np
 from pycalphad import calculate, variables as v
 from pycalphad.codegen.phase_record_factory import PhaseRecordFactory
-from pycalphad.core.eqsolver import _solve_eq_at_conditions
+from pycalphad.core.global_minimization import _solve_eq_at_conditions
 from pycalphad.core.workspace import _adjust_conditions
 from pycalphad.core.starting_point import starting_point
 from pycalphad.core.utils import instantiate_models, get_state_variables, \
