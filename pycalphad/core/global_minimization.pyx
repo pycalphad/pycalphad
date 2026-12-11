@@ -182,8 +182,8 @@ cdef class CandidateSearch:
         """
         cdef const double[:, ::1] compositions = self.grid.X[(*self.grid_index, Ellipsis)]
         cdef const double[:, ::1] site_fractions = self.grid.Y[(*self.grid_index, Ellipsis)]
-        cdef double[::1] driving_forces = np.dot(self.grid.X[(*self.grid_index, Ellipsis)], chemical_potentials) \
-            - self.grid.GM[(*self.grid_index, Ellipsis)]
+        cdef double[::1] driving_forces = np.dot(compositions, chemical_potentials) - candidate_energies(
+            np.asarray(compositions), self.grid.GM[(*self.grid_index, Ellipsis)], np.asarray(self.absent_elements))
         cdef double largest
         cdef bint added = False
         cdef dict rises = {}

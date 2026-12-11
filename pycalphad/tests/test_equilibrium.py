@@ -1783,6 +1783,34 @@ def test_eq_constituents_at_the_lower_limit_with_a_large_determined_potential(lo
 
 
 @pytest.mark.solver
+@select_database("Ocadiz-Flores.dat")
+def test_eq_phase_of_an_absent_element_is_no_candidate(load_database):
+    """
+    Without K, solid K is not part of the equilibrium, also where its energy at 1 K and 1e9 Pa is far below the fixed
+    chemical potential of an absent element.
+    """
+    dbf = load_database()
+    eq = equilibrium(dbf, ["K", "NI"], ["K_SOLID(S)", "NI(S)"], {v.T: 1, v.P: 1e9, v.N: 1, v.X("K"): 0})
+    assert [phase for phase in eq.Phase.values.squeeze() if phase] == ["NI(S)"]
+    assert_allclose(eq.GM.values.squeeze(), 0.0, atol=1e-6)
+
+
+@pytest.mark.solver
+@select_database("alcocrni.tdb")
+def test_eq_energy_of_an_absent_element_does_not_change_the_equilibrium(load_database):
+    "A constant of -1e8 J/mol added to the energy of the absent Ni in BCC_B2 leaves the two BCC_B2 of Al-Co-Cr."
+    dbf = load_database()
+    comps = ["AL", "CO", "CR", "NI", "VA"]
+    models = instantiate_models(dbf, comps, ["BCC_B2"])
+    models["BCC_B2"].models["shift"] = -1e8 * models["BCC_B2"].moles("NI", per_formula_unit=True)
+    conds = {v.T: 1500, v.P: 101325, v.N: 1, v.X("CO"): 0.3, v.X("CR"): 0.3, v.X("NI"): 0}
+    eq = equilibrium(dbf, comps, ["BCC_B2"], conds, model=models)
+    assert list(eq.Phase.values.squeeze()[:2]) == ["BCC_B2", "BCC_B2"]
+    assert_allclose(eq.GM.values.squeeze(), -107054.4331, atol=1e-3)
+    assert_allclose(eq.MU.values.squeeze()[:3], [-115698.6576, -126722.7585, -75860.475], atol=1e-3)
+
+
+@pytest.mark.solver
 @select_database("KLiNdCl.tdb")
 def test_solver_starts_from_the_chemical_potentials_of_its_composition_sets(load_database):
     """

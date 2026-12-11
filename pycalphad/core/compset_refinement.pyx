@@ -6,10 +6,11 @@ from pycalphad.core.composition_set cimport CompositionSet
 from pycalphad.core.phase_rec cimport PhaseRecord
 cimport scipy.linalg.cython_lapack as cython_lapack
 from libc.stdlib cimport malloc, free
-from libc.math cimport isnan, sqrt, fabs, fmax, fmin, exp, log
+from libc.math cimport isnan, sqrt, fabs, fmax, fmin, exp, log, INFINITY
 from libc.float cimport DBL_EPSILON
 from pycalphad.core.linalg cimport lstsq, solve_positive_definite, num_negative_eigenvalues, reflect_negative_curvature
-from pycalphad.core.tolerances cimport MIN_SITE_FRACTION, NEWTON_RTOL, BACKTRACKING_FACTOR, SUFFICIENT_DECREASE
+from pycalphad.core.tolerances cimport MIN_SITE_FRACTION, NEWTON_RTOL, BACKTRACKING_FACTOR, SUFFICIENT_DECREASE, \
+    COMPOSITION_RESOLUTION
 
 
 @cython.boundscheck(False)
@@ -743,12 +744,13 @@ cdef double refine_site_fractions(CompsetState csst, CompositionSet compset, dou
     """
     Minimize G - mu.N of a composition set over its site fractions at fixed chemical potentials and state variables.
     x has the state variables, then the site fractions. The constituents of the absent_elements stay at the lower
-    limit. Returns the driving force per mole of atoms at the minimum. Where GM has no lower bound in the vacant lattice
-    (unbounded_vacant_lattice), a step into the vacant lattice ends the minimization, because the phase has no minimum
-    that holds atoms in the vacant lattice.
+    limit. Returns the driving force per mole of atoms at the minimum, or -inf if the minimum holds more of an absent
+    element than COMPOSITION_RESOLUTION, because the potential of an absent element is not determined. Where GM has no
+    lower bound in the vacant lattice (unbounded_vacant_lattice), a step into the vacant lattice ends the minimization,
+    because the phase has no minimum that holds atoms in the vacant lattice.
     """
     cdef int num_statevars = compset.phase_record.num_statevars
-    cdef int iteration
+    cdef int iteration, k
     cdef double energy, resolution
     cdef bint descended
     cdef double[::1] y = x[num_statevars:]
@@ -768,6 +770,9 @@ cdef double refine_site_fractions(CompsetState csst, CompositionSet compset, dou
             y[:] = csst.previous_y
             csst.evaluate(compset, x, chemical_potentials, absent_elements, True)
             break
+    for k in range(absent_elements.shape[0]):
+        if csst.masses[absent_elements[k]] > COMPOSITION_RESOLUTION * csst.moles_normalization:
+            return -INFINITY
     return -free_energy(csst, chemical_potentials, &resolution) / csst.moles_normalization
 
 
