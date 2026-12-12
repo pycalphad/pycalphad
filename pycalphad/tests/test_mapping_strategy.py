@@ -1587,9 +1587,27 @@ def test_step_finds_a_first_order_change_from_a_saddle_point(load_database):
     strategy = StepStrategy(dbf, ["AL", "FE", "VA"], ["BCC_4SL"], conds)
     strategy.add_nodes_from_conditions({v.T: 300, v.P: 101325, v.N: 1, v.X("AL"): 0.5}, Direction.NEGATIVE)
     strategy.do_map()
-    two_phase = [line.points[0].stable_composition_sets for line in strategy.zpf_lines if len(line.points[0].stable_composition_sets) == 2]
+    two_phase = [sorted(cs.X[0] for cs in line.points[0].stable_composition_sets) for line in strategy.zpf_lines
+                 if len(line.points[0].stable_composition_sets) == 2]
     # The compositions are from Thermo-Calc 2025b
-    np.testing.assert_allclose(sorted(cs.X[0] for cs in two_phase[0]), [0.393722, 0.409835], atol=1e-5)
+    np.testing.assert_allclose(two_phase, [[0.393722, 0.409835]], atol=1e-5)
+
+
+@select_database("FePt-01Fre-orig.tdb")
+def test_step_finds_a_first_order_change_that_the_solver_crosses(load_database):
+    """
+    At 300 K, L12 and A1 FCC_4SL coexist from x(PT) = 0.94843 to 0.96249. The solver takes the L12 of a step over that
+    field to A1, so the phases do not change.
+    """
+    dbf = load_database()
+    conds = {v.T: 300, v.P: 101325, v.N: 1, v.X("PT"): (0.9, 1, 0.05)}
+    strategy = StepStrategy(dbf, ["FE", "PT", "VA"], ["FCC_4SL"], conds)
+    strategy.add_nodes_from_conditions({v.T: 300, v.P: 101325, v.N: 1, v.X("PT"): 0.9}, Direction.POSITIVE)
+    strategy.do_map()
+    two_phase = [sorted(cs.X[1] for cs in line.points[0].stable_composition_sets) for line in strategy.zpf_lines
+                 if len(line.points[0].stable_composition_sets) == 2]
+    # The compositions are from Thermo-Calc 2025b
+    np.testing.assert_allclose(two_phase, [[0.948429, 0.962495]], atol=1e-5)
 
 
 @select_database("TiO-17Yan.tdb")

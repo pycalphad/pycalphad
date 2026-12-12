@@ -297,17 +297,19 @@ def _take_smaller_step(zpf_line: ZPFLine, axis_delta: Mapping, **kwargs):
     zpf_line.status = ZPFState.ATTEMPT_NEW_STEP
     return True
 
-def _node_where_composition_set_jumped(zpf_line: ZPFLine, new_point: Point, axis_vars: list[v.StateVariable]):
+def _node_where_composition_set_jumped(zpf_line: ZPFLine, new_point: Point, axis_vars: list[v.StateVariable], index: int | None = None):
     """
-    The node with both states, before and after, of the composition set that changed the most since the last point of
-    the zpf line, or None if there is no such node. Such a composition set is a phase that crossed its miscibility gap.
+    The node with both states, before and after, of the composition set at `index`, or None if there is no such node.
+    By default the composition set is the one that changed the most since the last point of the zpf line. Such a
+    composition set is a phase that crossed its miscibility gap.
     """
     prev_comp_sets = zpf_line.points[-1].stable_composition_sets
     new_comp_sets = new_point.stable_composition_sets
     if len(prev_comp_sets) != len(new_comp_sets):
         return None
-    changes = [np.amax(np.abs(np.asarray(new_cs.X) - np.asarray(prev_cs.X))) for prev_cs, new_cs in zip(prev_comp_sets, new_comp_sets)]
-    before = prev_comp_sets[int(np.argmax(changes))]
+    if index is None:
+        index = np.argmax([np.amax(np.abs(np.asarray(new_cs.X) - np.asarray(prev_cs.X))) for prev_cs, new_cs in zip(prev_comp_sets, new_comp_sets)])
+    before = prev_comp_sets[index]
     cs = CompositionSet(before.phase_record)
     num_sv = cs.phase_record.num_statevars
     cs.update(before.dof[num_sv:], 1e-6, new_comp_sets[0].dof[:num_sv])
@@ -316,7 +318,8 @@ def _node_where_composition_set_jumped(zpf_line: ZPFLine, new_point: Point, axis
 
 def check_on_the_line(zpf_line: ZPFLine, step_results: tuple[Point, list[CompositionSet]], axis_data: Mapping, **kwargs):
     """
-    Checks that the new point is where the zpf line leads (_leaves_the_line)
+    Checks that the new point is where the zpf line leads (_leaves_the_line), and that each composition set of the
+    point stays in its state (zpf_equilibrium.changed_state)
 
     A point that left the line is not the state of the line beyond a node, so the phases that are stable at that point
     do not identify the node. This check comes before the checks that make a node from the new point.
@@ -325,8 +328,8 @@ def check_on_the_line(zpf_line: ZPFLine, step_results: tuple[Point, list[Composi
         a) The point is on the line -> pass
         b) The point left the line -> take the step again with a smaller size. A smaller step stays on the line, and the
            global minimum check finds the change.
-        c) The point left the line at the smallest step. A composition set went to another composition, and the node
-           has both compositions -> process new node and end zpf line with graceful ending
+        c) The point left the line at the smallest step. A composition set went to another composition or state, and
+           the node has both -> process new node and end zpf line with graceful ending
         d) The point left the line at the smallest step, and there is no such node -> end zpf line with unexpected ending
 
     Parameters
@@ -351,11 +354,15 @@ def check_on_the_line(zpf_line: ZPFLine, step_results: tuple[Point, list[Composi
         return None
 
     axis_vars, axis_delta = axis_data["axis_vars"], axis_data["axis_delta"]
-    new_point, _ = step_results
-    if _leaves_the_line(zpf_line, new_point, axis_data, **kwargs):
+    new_point, orig_cs = step_results
+    leaves = _leaves_the_line(zpf_line, new_point, axis_data, **kwargs)
+    changed = None
+    if not leaves and len(orig_cs) == len(new_point.stable_composition_sets):
+        changed = zeq.changed_state(zpf_line.points[-1], new_point, kwargs.get("system_info", {}).get("absent_elements", ()))
+    if leaves or changed is not None:
         if _take_smaller_step(zpf_line, axis_delta, **kwargs):
             return None
-        new_node = _node_where_composition_set_jumped(zpf_line, new_point, axis_vars)
+        new_node = _node_where_composition_set_jumped(zpf_line, new_point, axis_vars, changed)
         if new_node is not None:
             # The new point left the line, so the node is compared with the last point of the line
             prev_point_vars = {av: zpf_line.points[-1].get_property(av) for av in axis_vars}

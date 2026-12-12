@@ -7,7 +7,7 @@ from pycalphad import calculate, variables as v
 from pycalphad.core.solver import Solver
 from pycalphad.core.composition_set import CompositionSet
 from pycalphad.core.global_minimization import CandidateSearch
-from pycalphad.core.compset_refinement import refine
+from pycalphad.core.compset_refinement import refine, CompsetState
 from pycalphad.core.constants import STARTING_GRID_DENSITY, STARTING_GRID_LINE_POINTS
 from pycalphad.core.constants import COMP_DIFFERENCE_TOL, MIN_DRIVING_FORCE
 from pycalphad.property_framework.computed_property import JanssonDerivative
@@ -17,14 +17,14 @@ import pycalphad.mapping.utils as map_utils
 
 _log = logging.getLogger(__name__)
 
-def _refined_copy(cs: CompositionSet, chemical_potentials, state_variables, absent_elements):
+def _refined_copy(cs: CompositionSet, chemical_potentials, state_variables, absent_elements, work: CompsetState = None):
     """
     Copy of the composition set at the state variables, at the minimum of G - mu.N that refine finds from its site
     fractions, and the driving force of that minimum
     """
     copy_cs = CompositionSet(cs.phase_record)
     copy_cs.update(cs.dof[cs.phase_record.num_statevars:], cs.NP, state_variables)
-    return copy_cs, refine(copy_cs, np.asarray(chemical_potentials, dtype=np.float64), np.asarray(absent_elements, dtype=np.int32))
+    return copy_cs, refine(copy_cs, np.asarray(chemical_potentials, dtype=np.float64), np.asarray(absent_elements, dtype=np.int32), work)
 
 def _leave_saddle_points(comp_sets: list[CompositionSet], chemical_potentials, absent_elements):
     """
@@ -41,6 +41,47 @@ def _leave_saddle_points(comp_sets: list[CompositionSet], chemical_potentials, a
             cs.update(lower.dof[num_sv:], cs.NP, cs.dof[:num_sv])
             changed = True
     return changed
+
+def _continues(cs: CompositionSet, point: Point, absent_elements, works: dict):
+    """
+    Whether the state of the composition set continues at the point. Refined at the chemical potentials and state
+    variables of the point, the composition set has the composition and the driving force of a composition set of the
+    point (as in CandidateSearch), or is below the hyperplane of the point, where the global minimum check finds it.
+    `works` has one CompsetState for each phase (refine).
+    """
+    phase_record = cs.phase_record
+    if phase_record not in works:
+        works[phase_record] = CompsetState(cs)
+    chemical_potentials = np.atleast_1d(np.squeeze(point.chemical_potentials))
+    state_variables = point.stable_composition_sets[0].dof[:phase_record.num_statevars]
+    moved, driving_force = _refined_copy(cs, chemical_potentials, state_variables, absent_elements, works[phase_record])
+    if driving_force > MIN_DRIVING_FORCE:
+        return True
+    for other in point.stable_composition_sets:
+        if other.phase_record is phase_record and np.max(np.abs(np.asarray(moved.X) - np.asarray(other.X))) < COMP_DIFFERENCE_TOL \
+                and abs(driving_force - np.dot(chemical_potentials, other.X) + other.energy) < MIN_DRIVING_FORCE:
+            return True
+    _log.info(f"{cs} refined at the conditions of the other point is {moved}, which is not a state of that point")
+    return False
+
+def changed_state(last_point: Point, new_point: Point, absent_elements = ()):
+    """
+    Index of a composition set that the step from last_point to new_point took from one state of its phase to another,
+    or None. The composition sets of the two points are in the same order.
+
+    The state of each composition set of one point continues at the other point (_continues), unless the step crossed a
+    first-order change between two states of one phase, for example the two-phase field of L12 and A1. The solver can
+    take a composition set over such a change with no change in the phases. Two composition sets of one phase that
+    change places, as past a critical point, keep their states.
+    """
+    works = {}
+    for i, (before, after) in enumerate(zip(last_point.stable_composition_sets, new_point.stable_composition_sets)):
+        # A phase with fixed site fractions has one state
+        if before.phase_record.phase_dof == before.phase_record.num_internal_cons:
+            continue
+        if not (_continues(before, new_point, absent_elements, works) and _continues(after, last_point, absent_elements, works)):
+            return i
+    return None
 
 def update_equilibrium_with_new_conditions(point: Point, new_conditions: dict[v.StateVariable, str], free_vars: list[v.StateVariable] = (),
                                            absent_elements = (), leave_saddle_points: bool = True):
