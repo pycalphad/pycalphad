@@ -385,7 +385,11 @@ class MapStrategy:
         if hit_axis_limit and new_conds[axis_var] == point.global_conditions[axis_var]:
             return None
         _log.info(f"Stepping point {point.fixed_phases}, {point.free_phases}, {point.global_conditions} along {axis_var}, {axis_delta*direction.value}")
-        return zeq.update_equilibrium_with_new_conditions(point, new_conds, self._other_avs(axis_var))
+        # Only the smallest step leaves saddle points. After a larger step, the global minimum check finds the state below
+        # a composition set at a saddle point, and a node if the change between the two states is first-order, or else
+        # takes a smaller step (zpf_checks.check_global_min)
+        smallest = axis_delta * self.DELTA_SCALE < self.axis_delta[axis_var] * self.MIN_DELTA_RATIO
+        return zeq.update_equilibrium_with_new_conditions(point, new_conds, self._other_avs(axis_var), self.system_info["absent_elements"], smallest)
 
     def _step_zpf_line(self, zpf_line: ZPFLine):
         """
@@ -604,7 +608,7 @@ class MapStrategy:
         curr_delta = self.axis_delta[axis_var] * self.MIN_DELTA_RATIO
         new_conds, hit_axis_limit = self._step_conditions(point, axis_var, curr_delta, self.axis_lims[axis_var], direction)
         if not hit_axis_limit:
-            step_results = zeq.update_equilibrium_with_new_conditions(point, new_conds, self._other_avs(axis_var))
+            step_results = zeq.update_equilibrium_with_new_conditions(point, new_conds, self._other_avs(axis_var), self.system_info["absent_elements"])
 
             extra_args = {
                 "system_info": self.system_info,

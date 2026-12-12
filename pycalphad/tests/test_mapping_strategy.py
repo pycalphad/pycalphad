@@ -1559,11 +1559,11 @@ def test_composition_sets_of_one_phase_are_compared_at_a_composition_between_the
 
 
 @select_database("FeRh-09Ohn.tdb")
-def test_zpf_line_has_no_tie_lines_below_the_minimum_of_a_phase(load_database):
+def test_composition_set_of_a_zpf_line_orders_below_its_ordering_temperature(load_database):
     """
-    The Fe-rich B2_BCC + FCC_A1 boundary of Fe-Rh ends at the minimum of FCC_A1 (939.41 K). The disordered B2_BCC of the
-    line and the ordered B2_BCC below it merged at a composition between them, so the global minimum check did not add
-    the ordered B2_BCC, and the line went on to 904 K with metastable tie-lines.
+    The Fe-rich B2_BCC + FCC_A1 boundary of Fe-Rh ends at the minimum of FCC_A1 (939.41 K), with ordered B2_BCC. The
+    disordered B2_BCC of the line is a saddle point below 943 K, and the line ended at 945 K, where the ordered B2_BCC is
+    below the hyperplane.
     """
     dbf = load_database()
     # BCC_A2 is the disordered B2_BCC again, and the database rejects it
@@ -1571,8 +1571,25 @@ def test_zpf_line_has_no_tie_lines_below_the_minimum_of_a_phase(load_database):
     strategy = TielineStrategy(dbf, ["FE", "RH", "VA"], ["B2_BCC", "FCC_A1"], conds)
     strategy.add_nodes_from_conditions({v.P: 101325, v.N: 1, v.T: 1000, v.X("RH"): 0.15}, Direction.NEGATIVE)
     strategy.do_map()
-    # The minimum is from Thermo-Calc 2025b
-    assert np.min(strategy.zpf_lines[0].get_var_list(v.T)) >= 939.41
+    # The minimum is from Thermo-Calc 2025b, and the smallest step of the line is 1 K
+    assert 939.41 <= np.min(strategy.zpf_lines[0].get_var_list(v.T)) < 940.41
+
+
+@select_database("Al-Fe_sundman2009.tdb")
+def test_step_finds_a_first_order_change_from_a_saddle_point(load_database):
+    """
+    At 300 K, D03 and B2 BCC_4SL coexist from x(AL) = 0.39372 to 0.40984. A step from B2 over that field ends with the
+    B2 at a saddle point above D03. The global minimum check finds the D03 and the node, unless the B2 leaves the saddle
+    point at once.
+    """
+    dbf = load_database()
+    conds = {v.T: 300, v.P: 101325, v.N: 1, v.X("AL"): (0.35, 0.5, 0.05)}
+    strategy = StepStrategy(dbf, ["AL", "FE", "VA"], ["BCC_4SL"], conds)
+    strategy.add_nodes_from_conditions({v.T: 300, v.P: 101325, v.N: 1, v.X("AL"): 0.5}, Direction.NEGATIVE)
+    strategy.do_map()
+    two_phase = [line.points[0].stable_composition_sets for line in strategy.zpf_lines if len(line.points[0].stable_composition_sets) == 2]
+    # The compositions are from Thermo-Calc 2025b
+    np.testing.assert_allclose(sorted(cs.X[0] for cs in two_phase[0]), [0.393722, 0.409835], atol=1e-5)
 
 
 @select_database("TiO-17Yan.tdb")

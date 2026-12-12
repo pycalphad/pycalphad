@@ -286,6 +286,17 @@ def _leaves_the_line(zpf_line: ZPFLine, new_point: Point, axis_data: Mapping, **
         _log.info(f"New point is {deviation} steps from where the zpf line leads")
     return deviation > 1
 
+def _take_smaller_step(zpf_line: ZPFLine, axis_delta: Mapping, **kwargs):
+    """
+    Sets the zpf line to take its step again with a smaller size and returns True, or returns False at the smallest step
+    """
+    delta_scale = kwargs.get("delta_scale", 0.5)
+    if zpf_line.current_delta * delta_scale < kwargs.get("min_delta_ratio", 0.1) * axis_delta[zpf_line.axis_var]:
+        return False
+    zpf_line.current_delta *= delta_scale
+    zpf_line.status = ZPFState.ATTEMPT_NEW_STEP
+    return True
+
 def _node_where_composition_set_jumped(zpf_line: ZPFLine, new_point: Point, axis_vars: list[v.StateVariable]):
     """
     The node with both states, before and after, of the composition set that changed the most since the last point of
@@ -342,10 +353,7 @@ def check_on_the_line(zpf_line: ZPFLine, step_results: tuple[Point, list[Composi
     axis_vars, axis_delta = axis_data["axis_vars"], axis_data["axis_delta"]
     new_point, _ = step_results
     if _leaves_the_line(zpf_line, new_point, axis_data, **kwargs):
-        delta_scale = kwargs.get("delta_scale", 0.5)
-        if zpf_line.current_delta * delta_scale >= kwargs.get("min_delta_ratio", 0.1) * axis_delta[zpf_line.axis_var]:
-            zpf_line.current_delta *= delta_scale
-            zpf_line.status = ZPFState.ATTEMPT_NEW_STEP
+        if _take_smaller_step(zpf_line, axis_delta, **kwargs):
             return None
         new_node = _node_where_composition_set_jumped(zpf_line, new_point, axis_vars)
         if new_node is not None:
@@ -484,10 +492,13 @@ def check_global_min(zpf_line: ZPFLine, step_results: tuple[Point, list[Composit
     2. Create a new node with the additional composition set
     3. Check that the new node is valid
 
-    3 possible outcomes
+    4 possible outcomes
         a) No change in phases -> pass
         b) Change in phases, node successfully found -> process new node and end zpf line with graceful ending
-        c) Change in phases, node not found -> end zpf line with unexpected ending
+        c) Change in phases, node not found -> take the step again with a smaller size. A node can be nearer than the
+           point. At the smallest step, a composition set at a saddle point takes the state below it
+           (MapStrategy._take_step), and the change between the two states is continuous.
+        d) Change in phases, node not found at the smallest step -> end zpf line with unexpected ending
 
     Parameters
     ----------
@@ -505,8 +516,7 @@ def check_global_min(zpf_line: ZPFLine, step_results: tuple[Point, list[Composit
 
     or
 
-    None : if step_results is still global min
-           or new node cannot be found (zpf_line will be ended)
+    None : if step_results is still global min, the step is taken again, or the zpf line ends
     """
     if step_results is None:
         return None
@@ -544,7 +554,8 @@ def check_global_min(zpf_line: ZPFLine, step_results: tuple[Point, list[Composit
                     _log.info(f"New node found successfully. {new_node.global_conditions}, {new_node.fixed_phases}, {new_node.free_phases}")
                     return new_node
 
-            _log.info("New node could not be found. Failing ZPF line")
+            if not _take_smaller_step(zpf_line, axis_delta, **kwargs):
+                _log.info("New node could not be found. Failing ZPF line")
 
 def check_similar_phase_composition(zpf_line: ZPFLine, step_results: tuple[Point, list[CompositionSet]], axis_data: Mapping, **kwargs):
     """

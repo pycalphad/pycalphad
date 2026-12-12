@@ -17,7 +17,33 @@ import pycalphad.mapping.utils as map_utils
 
 _log = logging.getLogger(__name__)
 
-def update_equilibrium_with_new_conditions(point: Point, new_conditions: dict[v.StateVariable, str], free_vars: list[v.StateVariable] = ()):
+def _refined_copy(cs: CompositionSet, chemical_potentials, state_variables, absent_elements):
+    """
+    Copy of the composition set at the state variables, at the minimum of G - mu.N that refine finds from its site
+    fractions, and the driving force of that minimum
+    """
+    copy_cs = CompositionSet(cs.phase_record)
+    copy_cs.update(cs.dof[cs.phase_record.num_statevars:], cs.NP, state_variables)
+    return copy_cs, refine(copy_cs, np.asarray(chemical_potentials, dtype=np.float64), np.asarray(absent_elements, dtype=np.int32))
+
+def _leave_saddle_points(comp_sets: list[CompositionSet], chemical_potentials, absent_elements):
+    """
+    Composition sets that are not at a minimum of G - mu.N take the configuration of the minimum that refine finds from
+    them. The solver does not leave a saddle point, such as a disordered configuration below its ordering temperature,
+    because there the gradient has no component along the ordering. Returns whether a composition set changed.
+    """
+    changed = False
+    for cs in comp_sets:
+        num_sv = cs.phase_record.num_statevars
+        lower, driving_force = _refined_copy(cs, chemical_potentials, cs.dof[:num_sv], absent_elements)
+        if driving_force > MIN_DRIVING_FORCE:
+            _log.info(f"{cs} is not at a minimum of its Gibbs energy. It takes the configuration of {lower}")
+            cs.update(lower.dof[num_sv:], cs.NP, cs.dof[:num_sv])
+            changed = True
+    return changed
+
+def update_equilibrium_with_new_conditions(point: Point, new_conditions: dict[v.StateVariable, str], free_vars: list[v.StateVariable] = (),
+                                           absent_elements = (), leave_saddle_points: bool = True):
     """
     Update the point with a new set of conditions.
 
@@ -32,6 +58,11 @@ def update_equilibrium_with_new_conditions(point: Point, new_conditions: dict[v.
     free_vars : list[v.StateVariable], optional
         The variables to free when updating conditions, one per fixed composition set,
         so that the Gibbs phase rule is conserved.
+    absent_elements : np.ndarray, optional
+        Indices of the elements that the conditions make absent (MapStrategy.system_info)
+    leave_saddle_points : bool, optional
+        Whether a composition set at a saddle point of its Gibbs energy takes the state of the minimum below it
+        (_leave_saddle_points)
 
     Returns
     -------
@@ -60,6 +91,8 @@ def update_equilibrium_with_new_conditions(point: Point, new_conditions: dict[v.
     try:
         solver = Solver(remove_metastable=True)
         results = solver.solve(comp_sets, new_conditions)
+        if results.converged and leave_saddle_points and _leave_saddle_points(comp_sets, results.chemical_potentials, absent_elements):
+            results = solver.solve(comp_sets, new_conditions)
         if not results.converged:
             return None
     except Exception:
@@ -171,7 +204,7 @@ def find_global_min_point(point: Point, system_info: dict, pdens = None, tol = 1
         cs, dG = min_cs_result
         
         _log.info(f'Global min potentially detected. {point.stable_phases} + {cs.phase_record.phase_name} ({cs}) with dG = {dG}')
-        if _detect_degenerate_phase(point, cs):
+        if _detect_degenerate_phase(point.stable_composition_sets, cs):
             new_point = Point(point.global_conditions, point.chemical_potentials, point.fixed_composition_sets, point.free_composition_sets)
             map_utils.update_cs_phase_frac(cs, 1e-6)
             new_point._free_composition_sets.append(cs)
@@ -180,7 +213,7 @@ def find_global_min_point(point: Point, system_info: dict, pdens = None, tol = 1
             _log.info('Global min was falsely detected. No global min found')
             return None
 
-def _detect_degenerate_phase(point: Point, new_cs: CompositionSet):
+def _detect_degenerate_phase(comp_sets: list[CompositionSet], new_cs: CompositionSet):
     """
     Check that the new composition set detected during global min check is truly a new CS, and not a CS of the point
     with the same phase and site fractions
@@ -191,8 +224,8 @@ def _detect_degenerate_phase(point: Point, new_cs: CompositionSet):
 
     Parameters
     ----------
-    point : Point
-        Point to compare new composition set against
+    comp_sets : [CompositionSet]
+        Composition sets of the point to compare new composition set against
     new_cs : CompositionSet
         Composition set to compare against the point
 
@@ -203,7 +236,7 @@ def _detect_degenerate_phase(point: Point, new_cs: CompositionSet):
         False if new_cs is the same CS as one already in the point
     """
     num_sv = new_cs.phase_record.num_statevars
-    for cs in point.stable_composition_sets:
+    for cs in comp_sets:
         if new_cs.phase_record.phase_name != cs.phase_record.phase_name:
             continue
 
@@ -313,6 +346,11 @@ def create_node_from_different_points(new_point: Point, orig_cs: list[Compositio
         if not results.converged:
             return None
     except Exception:
+        return None
+
+    # Where the fixed CS has the configuration of another CS of its phase, the two are one state at the critical point of
+    # a continuous change, and there is no node
+    if not _detect_degenerate_phase([cs for cs in solution_cs if cs is not fixed_cs], fixed_cs):
         return None
 
     _keep_nearer_cs_on_line(fixed_cs, prev_cs if phases_added else [], last_point)
