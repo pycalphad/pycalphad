@@ -140,6 +140,7 @@ def test_check_similar_phase_composition(load_database):
     step_result = zeq.update_equilibrium_with_new_conditions(point, new_conditions)
 
     axis_data, extra_args = _create_default_arguments([v.T, v.X("AL")], [10, 0.1], [(300,1000), (0,1)])
+    extra_args.update(tielines_in_plane=True)
 
     # check_similar_phase_composition for different phases -> no change
     new_node = zchk.check_similar_phase_composition(zpf_line, step_result, axis_data, **extra_args)
@@ -227,7 +228,7 @@ def test_check_global_min(load_database):
         "phases": phases,
     }
     system_info["models"] = instantiate_models(system_info["dbf"], comps, phases)
-    system_info["phase_records"] = PhaseRecordFactory(system_info["dbf"], comps, {v.N, v.P, v.T}, system_info["models"])
+    system_info["phase_records"] = PhaseRecordFactory(system_info["dbf"], comps, {v.P, v.T}, system_info["models"])
     extra_args["system_info"] = system_info
 
     # check_change_in_phases for same set of phases -> no change

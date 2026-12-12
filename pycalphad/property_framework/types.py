@@ -36,6 +36,7 @@ class DifferentiableComputableProperty(ComputableProperty, Protocol):
 
 @runtime_checkable
 class ConditionableComputableProperty(ComputableProperty, Protocol):
-    "Can be in the denominator of a Jansson derivative"
-    def jansson_deltas(self, spec, state) -> JanssonDerivativeDeltas:
-        ...
+    """
+    A condition of the system that can be in the denominator of a Jansson derivative, which is a state variable, a
+    chemical potential, an amount or a fraction (pycalphad.core.equilibrium_system.differentials).
+    """

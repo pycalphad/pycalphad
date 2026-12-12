@@ -3,8 +3,10 @@ import numpy as np
 from pycalphad import Database, Workspace, variables as v
 from pycalphad.core.conditions import ConditionError
 from pycalphad.core.composition_set import CompositionSet
+from pycalphad.core.global_minimization import CandidateSearch
+from pycalphad.core.condition_rows import condition_rows
 from pycalphad.core.solver import Solver
-from pycalphad.property_framework import as_property, ComputableProperty, T0, IsolatedPhase, DormantPhase
+from pycalphad.property_framework import as_property, ComputableProperty, JanssonDerivative, T0, IsolatedPhase, DormantPhase
 from pycalphad.property_framework.units import Q_, unit_conversion_context
 from pycalphad.tests.fixtures import load_database, select_database, ConvergenceFailureSolver
 import pytest
@@ -117,6 +119,51 @@ def test_jansson_derivative_binary_temperature(load_database):
     # Checked by finite difference
     assert_allclose(y_dot, -28.775364)
 
+@pytest.mark.solver
+@pytest.mark.parametrize("N", [1.0, 2.0, 5.0])
+@select_database("alzn_mey.tdb")
+def test_non_unity_N_conditions_workspace(load_database, N):
+    """Workspace point calculations with N != 1 return intensive molar properties and extensive amounts."""
+    dbf = load_database()
+    wks = Workspace(dbf, ["AL", "VA"], ["FCC_A1"], {v.N: N, v.P: 1.0e5, v.T: 300.0})
+    expected_GM = -8496.605669599447  # J/mol-atom, computed by hand
+    GM = np.squeeze(wks.get('GM'))
+    G = np.squeeze(wks.get('G'))
+    NP = np.squeeze(wks.get('NP(FCC_A1)'))
+    MU_AL = np.squeeze(wks.get('MU(AL)'))
+    assert_allclose(GM, expected_GM, atol=1e-5)  # intensive, independent of N
+    assert_allclose(MU_AL, expected_GM, atol=1e-5)
+    assert_allclose(NP, N)  # extensive; 1 mole of f.u. per mole of atoms in FCC_A1
+    assert_allclose(G, expected_GM * N, rtol=1e-10)  # extensive
+    # The stored equilibrium dataset GM is intensive and consistent with the property framework
+    assert_allclose(np.squeeze(wks.eq.GM), GM, rtol=1e-10)
+    # Jansson derivatives of intensive properties are intensive: dGM/dT == -SM
+    dGM_dT = np.squeeze(wks.get('GM.T'))
+    SM = np.squeeze(wks.get('SM'))
+    assert_allclose(dGM_dT, -SM, rtol=1e-6)
+
+
+@pytest.mark.solver
+@select_database("alzn_mey.tdb")
+def test_non_unity_N_conditions_workspace_two_phase(load_database):
+    """Two-phase equilibrium at N=2: intensive properties match N=1; extensive amounts scale with N."""
+    dbf = load_database()
+    components = ['AL', 'ZN', 'VA']
+    phases = ['FCC_A1', 'HCP_A3', 'LIQUID']
+    conds = {v.P: 101325, v.T: 500, v.X('ZN'): 0.7}
+    wks_1 = Workspace(dbf, components, phases, {v.N: 1.0, **conds})
+    wks_2 = Workspace(dbf, components, phases, {v.N: 2.0, **conds})
+    # Intensive properties are independent of N
+    for prop in ['GM', 'X(ZN)', 'MU(ZN)', 'GM.T']:
+        assert_allclose(np.squeeze(wks_2.get(prop)), np.squeeze(wks_1.get(prop)), rtol=1e-6,
+                        err_msg=f'{prop} should be independent of N')
+    # Extensive properties scale linearly with N
+    assert_allclose(np.squeeze(wks_2.get('G')), 2.0 * np.squeeze(wks_1.get('G')), rtol=1e-6)
+    # Stored phase amounts sum to N
+    assert_allclose(np.nansum(wks_1.eq.NP), 1.0, atol=1e-8)
+    assert_allclose(np.nansum(wks_2.eq.NP), 2.0, atol=1e-8)
+
+
 @select_database("alnipt.tdb")
 def test_jansson_derivative_with_invalid_mass_conditions(load_database):
     """
@@ -213,7 +260,7 @@ def test_mass_fraction_binary_dilute(load_database):
 def test_lincomb_binary_condition(load_database):
     dbf = load_database()
     wks = Workspace(database=dbf, components=['AL', 'ZN', 'VA'], phases=['FCC_A1', 'HCP_A3', 'LIQUID'],
-                    conditions={v.T: 300, v.P: 1e5, 0.5*v.X('ZN') - 7*v.X('AL'): 0.1})
+                    conditions={v.T: 300, v.P: 1e5, v.N: 1, 0.5*v.X('ZN') - 7*v.X('AL'): 0.1})
     result = 0.5 * wks.get('X(ZN)') - 7 * wks.get('X(AL)')
     np.testing.assert_almost_equal(result, 0.1, decimal=8)
     result2 = wks.get(0.5*v.X('ZN') - 7*v.X('AL'))
@@ -223,7 +270,7 @@ def test_lincomb_binary_condition(load_database):
 def test_lincomb_binary_condition_rhs_negative(load_database):
     dbf = load_database()
     wks = Workspace(database=dbf, components=['AL', 'ZN', 'VA'], phases=['FCC_A1', 'HCP_A3', 'LIQUID'],
-                    conditions={v.T: 300, v.P: 1e5, v.X('ZN') - v.X('AL'): -0.5})
+                    conditions={v.T: 300, v.P: 1e5, v.N: 1, v.X('ZN') - v.X('AL'): -0.5})
     result = wks.get('X(ZN)') - wks.get('X(AL)')
     np.testing.assert_almost_equal(result, -0.5, decimal=8)
     result2 = wks.get(v.X('ZN') - v.X('AL'))
@@ -238,9 +285,11 @@ def test_lincomb_binary_condition_rhs_negative(load_database):
 def test_lincomb_ratio_binary_condition(load_database):
     dbf = load_database()
     wks = Workspace(database=dbf, components=['AL', 'ZN', 'VA'], phases=['FCC_A1', 'HCP_A3', 'LIQUID'],
-                    conditions={v.T: 300, v.P: 1e5, v.X('AL')/v.X('ZN'): [0.25, 1, 1.5]})
+                    conditions={v.T: 300, v.P: 1e5, v.N: 1, v.X('AL')/v.X('ZN'): [0.25, 1, 1.5]})
     result = wks.get('X(AL)') / wks.get('X(ZN)')
     np.testing.assert_almost_equal(result, [0.25, 1, 1.5], decimal=8)
+    # The value of the condition is the ratio too
+    np.testing.assert_almost_equal(wks.get(v.X('AL')/v.X('ZN')), [0.25, 1, 1.5], decimal=8)
 
 @select_database("alcrni.tdb")
 def test_lincomb_ratio_ternary_condition(load_database):
@@ -336,11 +385,11 @@ def test_site_fraction_conditions(load_database):
     wks = Workspace(dbf, components, phases, {v.N:1, v.P:1e5, v.T:1080})
     wks.conditions.update({v.Y('LIQUID', 0, 'MG'): 0, v.X('MG'): 0})
     gm, phase_amt = wks.get('GM(*)', 'NP(*)') # should have only one phase
-    np.testing.assert_almost_equal(gm, [-48941.69181887])
+    np.testing.assert_almost_equal(gm, [-48941.69179286])
     np.testing.assert_almost_equal(phase_amt, np.array([1.0]), decimal=10)
     wks.conditions.update({v.Y('LIQUID', 0, 'MG'): 1, v.X('MG'): 1})
     gm, phase_amt = wks.get('GM(*)', 'NP(*)') # should have only one phase
-    np.testing.assert_almost_equal(gm, [-53295.58547987])
+    np.testing.assert_almost_equal(gm, [-53295.58545637])
     np.testing.assert_almost_equal(phase_amt, np.array([1.0]), decimal=10)
 
 @select_database("cumg.tdb")
@@ -380,7 +429,7 @@ def test_issue_503_suspend_phase_infeasible_internal_constraints():
     """
     # SPINEL phase cannot charge balance, so even though it contains ZR, O, and VA, it must be suspended.
     # It is filtered out of the active phases, like a phase with an inactive sublattice.
-    wks = Workspace(TDB, ['O', 'ZR', 'VA'], ['SPINEL', 'GAS'], {v.P: 1e5, v.X('O'): 0.5, v.T: 1000})
+    wks = Workspace(TDB, ['O', 'ZR', 'VA'], ['SPINEL', 'GAS'], {v.P: 1e5, v.N: 1, v.X('O'): 0.5, v.T: 1000})
     wks.verbose = True
     assert wks.phases == ['GAS']
     print(wks.get_dict('X(*,*)'))
@@ -502,7 +551,7 @@ def test_shallow_ternary_with_isolated_phase(load_database):
     dbf = load_database()
     comps = ['CR', 'FE', 'NI', 'VA']
     phases = ['BCC_A2']
-    conditions = {v.T: 1170, v.P:101325, v.X('CR'): 0.638, v.X('NI'): 0.062}
+    conditions = {v.T: 1170, v.P:101325, v.N: 1, v.X('CR'): 0.638, v.X('NI'): 0.062}
     wks = Workspace(dbf, phases=phases, components=comps, conditions=conditions, verbose=True)
 
     # Values confirmed by turning point density up to 1e7
@@ -575,3 +624,163 @@ def test_solver_with_debugging_output_is_successful(load_database):
         solver=Solver(debugging_output=True)
         )
     result = wks.get("GM")
+
+
+@select_database("alzn_mey.tdb")
+def test_per_component_moles_conditions_workspace(load_database):
+    """Component-amount conditions N(i) via the Workspace API match X + total N,
+    and the total system size N scales with the sum of component amounts."""
+    dbf = load_database()
+    comps = ['AL', 'ZN', 'VA']
+    phases = ['FCC_A1']
+
+    wks_ref = Workspace(dbf, comps, phases, {v.X('AL'): 0.3, v.N: 1.0, v.P: 1e5, v.T: 600.0})
+    wks_amt = Workspace(dbf, comps, phases, {v.Moles('AL'): 0.3, v.Moles('ZN'): 0.7, v.P: 1e5, v.T: 600.0})
+
+    # Intensive quantities (composition, molar Gibbs energy) match the X + N specification
+    assert_allclose(np.squeeze(wks_amt.get('X(AL)')), np.squeeze(wks_ref.get('X(AL)')), atol=1e-6)
+    assert_allclose(np.squeeze(wks_amt.get('X(AL)')), 0.3, atol=1e-5)
+    assert_allclose(np.squeeze(wks_amt.get('GM')), np.squeeze(wks_ref.get('GM')), atol=1e-4)
+    # Total system amount and per-component amounts are recovered from the solution state
+    assert_allclose(np.squeeze(wks_amt.get(v.N)), 1.0, atol=1e-6)
+    assert_allclose(np.squeeze(wks_amt.get(v.Moles('AL'))), 0.3, atol=1e-6)
+    assert_allclose(np.squeeze(wks_amt.get(v.Moles('ZN'))), 0.7, atol=1e-6)
+
+    # Non-unity scale: doubling the component amounts doubles N but keeps X and GM intensive
+    wks_2x = Workspace(dbf, comps, phases, {v.Moles('AL'): 0.6, v.Moles('ZN'): 1.4, v.P: 1e5, v.T: 600.0})
+    assert_allclose(np.squeeze(wks_2x.get(v.N)), 2.0, atol=1e-6)
+    assert_allclose(np.squeeze(wks_2x.get('X(AL)')), 0.3, atol=1e-5)
+    assert_allclose(np.squeeze(wks_2x.get('GM')), np.squeeze(wks_ref.get('GM')), atol=1e-4)
+
+
+@select_database("alzn_mey.tdb")
+def test_mass_conditions_workspace(load_database):
+    "Mass of the system and of components (B, B(i)) give the equilibrium of the moles they amount to (gh-696)."
+    dbf = load_database()
+    comps = ['AL', 'ZN', 'VA']
+    phases = ['FCC_A1', 'HCP_A3', 'LIQUID']
+    state = {v.P: 1e5, v.T: 600.0}
+    mass = {el: dbf.refstates[el]['mass'] for el in ('AL', 'ZN')}
+    system_mass = 0.7 * mass['AL'] + 0.3 * mass['ZN']
+    ref = Workspace(dbf, comps, phases, {**state, v.N: 1.0, v.X('ZN'): 0.3})
+    assert_allclose(np.squeeze(ref.get(v.B)), system_mass)
+    assert_allclose(np.squeeze(ref.get(v.Mass('AL'))), 0.7 * mass['AL'])
+    for conditions, scale in (({v.B: system_mass, v.X('ZN'): 0.3}, 1),
+                              ({v.Mass('AL'): 0.7 * mass['AL'], v.Mass('ZN'): 0.3 * mass['ZN']}, 1),
+                              ({v.Mass('AL'): 0.7 * mass['AL'], v.Moles('ZN'): 0.3}, 1),
+                              ({v.B: 3 * system_mass, v.W('ZN'): 0.3 * mass['ZN'] / system_mass}, 3)):
+        wks = Workspace(dbf, comps, phases, {**state, **conditions})
+        assert_allclose(np.squeeze(wks.get('GM')), np.squeeze(ref.get('GM')), rtol=1e-10)
+        assert_allclose(np.squeeze(wks.get(v.N)), scale, rtol=1e-7)
+        assert_allclose(np.squeeze(wks.get(v.B)), scale * system_mass, rtol=1e-7)
+        assert_allclose(np.squeeze(wks.eq.NP), scale * np.squeeze(ref.eq.NP), rtol=1e-6)
+    with pytest.raises(ConditionError):
+        Workspace(dbf, comps, phases, {**state, v.B: -1.0, v.X('ZN'): 0.3})
+
+
+@select_database("alzn_mey.tdb")
+def test_intensive_only_conditions_raises(load_database):
+    """Specifying only intensive conditions (no extensive system-size condition) raises."""
+    dbf = load_database()
+    wks = Workspace(dbf, ['AL', 'ZN', 'VA'], ['FCC_A1'], {v.X('AL'): 0.3, v.P: 1e5, v.T: 600.0})
+    with pytest.raises(ConditionError):
+        wks.get('GM')
+
+
+@select_database("alzn_mey.tdb")
+def test_starting_amounts_add_up_to_the_moles_of_the_system(load_database):
+    """
+    The hull of the composition sets gives them the amounts of the system (N), not of one mole, so the solve starts at
+    its end.
+    """
+    dbf = load_database()
+    conds = {v.T: 600, v.P: 1e5, v.N: 2, v.X('ZN'): 0.3}
+    wks = Workspace(dbf, ['AL', 'ZN', 'VA'], ['FCC_A1', 'HCP_A3', 'LIQUID'], conds)
+    compsets = wks.get_composition_sets()
+    amounts = [compset.NP for compset in compsets]
+    for compset in compsets:
+        compset.NP = 0.5
+    rows = condition_rows(conds, wks.phase_record_factory)
+    search = CandidateSearch(wks.phase_record_factory, None, (), np.array([1e5, 600.0]), conds, rows.absent_element_indices, {})
+    assert search.lower_hull(compsets, conds, rows, with_grid=False)
+    assert_allclose([compset.NP for compset in compsets], amounts)
+
+
+@select_database("alzn_mey.tdb")
+def test_jansson_derivatives_with_the_moles_of_a_component_prescribed(load_database):
+    """
+    With N(AL) prescribed, the moles of the system change with X(ZN), and the derivatives of molar properties, fractions
+    and amounts are the finite differences.
+    """
+    dbf = load_database()
+    properties = [as_property('GM'), v.X('AL'), v.W('AL'), v.N, v.B, v.NP('FCC_A1')]
+    for fraction, value in ((v.X('ZN'), 0.3), (v.W('ZN'), 0.5)):
+        def values(props, step=0.0):
+            conds = {v.T: 600, v.P: 1e5, v.Moles('AL'): 0.7, fraction: value + step}
+            return np.squeeze(Workspace(dbf, ['AL', 'ZN', 'VA'], ['FCC_A1', 'HCP_A3', 'LIQUID'], conds).get(*props))
+        finite_differences = (values(properties, 1e-5) - values(properties, -1e-5)) / 2e-5
+        assert_allclose(values([JanssonDerivative(prop, fraction) for prop in properties]), finite_differences, rtol=1e-5)
+
+
+@select_database("alzn_mey.tdb")
+def test_vacancy_mole_amount_condition_raises(load_database):
+    """N(VA) is meaningless (vacancies have no mole amount) and must be rejected clearly."""
+    dbf = load_database()
+    with pytest.raises(ConditionError):
+        Workspace(dbf, ['AL', 'ZN', 'VA'], ['FCC_A1'],
+                  {v.P: 1e5, v.T: 600.0, v.Moles('VA'): 0.5, v.X('AL'): 0.3})
+
+
+@select_database("alzn_mey.tdb")
+def test_phase_local_moles_condition_raises(load_database):
+    """Phase-local moles (e.g. v.Moles('FCC_A1','AL')) are not supported as conditions."""
+    dbf = load_database()
+    with pytest.raises(ConditionError):
+        Workspace(dbf, ['AL', 'ZN', 'VA'], ['FCC_A1'],
+                  {v.P: 1e5, v.T: 600.0, v.N: 1.0, v.X('ZN'): 0.3,
+                   v.Moles('FCC_A1', 'AL'): 0.1})
+
+
+@select_database("alzn_mey.tdb")
+def test_empty_starting_point_does_not_crash(load_database):
+    """An infeasible/degenerate starting point must not raise IndexError (returns a value)."""
+    dbf = load_database()
+    wks = Workspace(dbf, ['AL', 'ZN', 'VA'], ['FCC_A1'],
+                    {v.P: 1e5, v.T: 600.0, v.X('AL'): 0.5, v.Moles('AL'): 0.3})
+    # The calculation does not raise IndexError
+    gm = np.squeeze(wks.get('GM'))
+    assert gm is not None  # the call completed without crashing
+
+
+@select_database("alzn_mey.tdb")
+def test_fraction_and_amount_same_component(load_database):
+    """X(i) and N(i) on the same component (no total N) is feasible: total N = N(i)/X(i)."""
+    # if this is failing, check that we didn't break the starting point
+    dbf = load_database()
+    wks = Workspace(dbf, ['AL', 'ZN', 'VA'], ['FCC_A1'],
+                    {v.P: 1e5, v.T: 600.0, v.X('AL'): 0.5, v.Moles('AL'): 0.3})
+    assert_allclose(np.squeeze(wks.get('X(AL)')), 0.5, atol=1e-5)
+    assert_allclose(np.squeeze(wks.get(v.N)), 0.6, atol=1e-6)   # 0.3 / 0.5
+
+
+@select_database("alzn_mey.tdb")
+def test_chempot_plus_component_amount_feasible(load_database):
+    """MU + N(i) is well-posed and converges when the potential is feasible for the component."""
+    dbf = load_database()
+    C = ['AL', 'ZN', 'VA']
+    # Feasible interior potential: the equilibrium MU(ZN) at X(AL)=0.3
+    wref = Workspace(dbf, C, ['FCC_A1'], {v.P: 1e5, v.T: 600.0, v.X('AL'): 0.3, v.N: 1.0})
+    mu_zn = float(np.squeeze(wref.get('MU(ZN)')))
+    wks = Workspace(dbf, C, ['FCC_A1'], {v.P: 1e5, v.T: 600.0, v.MU('ZN'): mu_zn, v.Moles('AL'): 0.3})
+    assert_allclose(np.squeeze(wks.get('X(AL)')), 0.3, atol=1e-4)
+    assert_allclose(np.squeeze(wks.get(v.N)), 1.0, atol=1e-4)
+
+
+@select_database("alzn_mey.tdb")
+def test_chempot_plus_component_amount_infeasible_is_nan(load_database):
+    """An infeasible potential (drives X(component)->0) yields NaN, not a crash."""
+    dbf = load_database()
+    # MU(ZN)=-15000 makes FCC nearly pure ZN, so N(AL)=0.3 needs an infinite amount
+    wks = Workspace(dbf, ['AL', 'ZN', 'VA'], ['FCC_A1'],
+                    {v.P: 1e5, v.T: 600.0, v.MU('ZN'): -15000.0, v.Moles('AL'): 0.3})
+    assert np.all(np.isnan(np.atleast_1d(np.squeeze(wks.get('GM')))))

@@ -23,6 +23,15 @@ import pycalphad.mapping.utils as map_utils
 # plotting phase with only a connecting tieline will not be very visible.
 PLOT_TIELINE_AS_NODE_THRESHOLD = 1e-3
 
+def _component_name(component: v.Component):
+    "Name of a component on a plot. Only the name of a pure element is capitalized (AL becomes Al)."
+    if component.constituents == {component.name.upper(): 1}:
+        return component.name.capitalize()
+    return component.name
+
+def _plot_title(strategy):
+    return '-'.join(_component_name(component) for component in sorted(strategy.components) if str(component) != 'VA')
+
 def get_label(var: v.StateVariable):
     # If user just passes v.NP rather than an instance of v.NP, then label is just NP
     # Phase fraction, mole fraction and weight fraction all have
@@ -34,20 +43,20 @@ def get_label(var: v.StateVariable):
             return f'Phase Fraction ({var.phase_name})'
     elif isinstance(var, v.X):
         if var.phase_name is None or var.phase_name == "*":
-            return f'X({var.species.name.capitalize()})'
+            return f'X({_component_name(var.species)})'
         else:
-            return f'X({var.phase_name}, {var.species.name.capitalize()})'
+            return f'X({var.phase_name}, {_component_name(var.species)})'
     elif isinstance(var, v.W):
         if var.phase_name is None or var.phase_name == "*":
-            return f'W({var.species.name.capitalize()})'
+            return f'W({_component_name(var.species)})'
         else:
-            return f'W({var.phase_name}, {var.species.name.capitalize()})'
+            return f'W({var.phase_name}, {_component_name(var.species)})'
 
     # For other units, use ~ to display the abbreviated version of the units
     # i.e. kelvin -> K, Pascal -> Pa
     elif isinstance(var, v.MU):
         units_label = ureg.parse_expression(var.display_units)
-        return f'MU({var.species.name.capitalize()}) ({units_label.u:~})'
+        return f'MU({_component_name(var.species)}) ({units_label.u:~})'
     elif isinstance(var, str):
         prop = as_property(var)
         if prop.display_units == '':
@@ -103,8 +112,7 @@ def plot_step(strategy: StepStrategy, x: v.StateVariable = None, y: v.StateVaria
     # Add legend if more than 1 item in list
     if len(step_data.data) > 1:
         ax.legend(handles=handles, loc='center left', bbox_to_anchor=(1, 0.5))
-    plot_title = '-'.join([str(component).title() for component in sorted(strategy.components) if str(component) != 'VA'])
-    ax.set_title(plot_title)
+    ax.set_title(_plot_title(strategy))
     ax.set_xlabel(get_label(x))
     ax.set_ylabel(get_label(y))
 
@@ -242,8 +250,7 @@ def plot_binary(strategy: TielineStrategy, x: v.StateVariable = None, y: v.State
         ax.set_ylim(ylim)
 
     ax.legend(handles=handles, loc='center left', bbox_to_anchor=(1, 0.5))
-    plot_title = '-'.join([str(component).title() for component in sorted(strategy.components) if str(component) != 'VA'])
-    ax.set_title(plot_title)
+    ax.set_title(_plot_title(strategy))
     ax.set_xlabel(get_label(x))
     ax.set_ylabel(get_label(y))
 
@@ -353,8 +360,7 @@ def plot_isopleth(strategy: IsoplethStrategy, x: v.StateVariable = None, y: v.St
     ax.set_xlim(*xlim)
     ax.set_ylim(*ylim)
     ax.legend(handles=handles, loc='center left', bbox_to_anchor=(1, 0.5))
-    plot_title = '-'.join([str(component).title() for component in sorted(strategy.components) if str(component) != 'VA'])
-    ax.set_title(plot_title)
+    ax.set_title(_plot_title(strategy))
     ax.set_xlabel(get_label(x))
     ax.set_ylabel(get_label(y))
 

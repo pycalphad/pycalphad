@@ -40,41 +40,6 @@ def _innermost_first(expr, cls):
     return found
 
 
-def _toop_filter(chemical_group_dict, symmetric_species, asymmetric_species):
-    """
-    Return a function ``f(m)`` that returns ``True`` if m is symmetric with
-    the symmetric_species and asymmetric with the asymmetric_species.
-
-    I.e. returns True if "j" is the asymmetric (Toop-like) species in the i-j-m ternary
-    """
-    def _f(species):
-        if species == symmetric_species:
-            return False
-        elif species == asymmetric_species:
-            return False
-        elif chemical_group_dict[species] == chemical_group_dict[symmetric_species] and chemical_group_dict[species] != chemical_group_dict[asymmetric_species]:
-            return True  # This chemical group should be mixed
-        else:
-            return False
-    return _f
-
-
-def _kohler_filter(chemical_group_dict, symmetric_species_1, symmetric_species_2):
-    """
-    Return a function ``f(m)`` that returns ``True`` if m is symmetric with
-    the symmetric_species_1 and with symmetric_species_2.
-    """
-    def _f(species):
-        if species == symmetric_species_1:
-            return False
-        elif species == symmetric_species_2:
-            return False
-        elif chemical_group_dict[species] == chemical_group_dict[symmetric_species_1] and chemical_group_dict[species] == chemical_group_dict[symmetric_species_2]:
-            return True  # This chemical group should be mixed
-        else:
-            return False
-    return _f
-
 def _extend_ordered_if_subset_of_disorder(dbe: Database, active_species: list[str|v.Species], phase: Phase):
     if phase.name == phase.model_hints.get('ordered_phase', None):
         phase = copy.copy(phase)
@@ -735,48 +700,12 @@ class Model(object):
             return_dict[comp] = comp + correction_term
         return return_dict
 
-    def _Xi_ij(self, phase, sublattice_index, i, j):
-        # Species of the same chemical group may use a Kohler-type or
-        # Muggianu-type approximation (the choice does not affect this function).
-        # Species of different chemical groups use a Toop-type approximation.
-        toop_filter = _toop_filter(phase.model_hints['chemical_groups'], i, j)
-        toop_correction = S.Zero
-        active_subl_comps = sorted(phase.constituents[sublattice_index].intersection(self.components))
-        for k in filter(toop_filter, active_subl_comps):
-            toop_correction += v.Y(phase.name, sublattice_index, k)
-        return v.Y(phase.name, sublattice_index, i) + toop_correction
-
-    def _sigma_ij(self, phase, sublattice_index, i, j):
-        # Compute the correction for Kohler-type approximation between species i and j
-        # We don't yet have a way to flag whether the ij interaction, if the
-        # species are of the same chemical group (they are "symmetric", by
-        # Pelton) uses a Kohler-type or Muggianu-type approximation. Since
-        # there exists the _Muggianu_correction_dict already, we assume that
-        # callers of this function are only interested in a Kohler-type
-        # approximation for species of the same type. Species of different
-        # chemical groups use a Toop-type approximation.
-        kohler_filter = _kohler_filter(phase.model_hints['chemical_groups'], i, j)
-        kohler_correction = S.Zero
-        active_subl_comps = sorted(phase.constituents[sublattice_index].intersection(self.components))
-        for k in filter(kohler_filter, active_subl_comps):
-            kohler_correction += v.Y(phase.name, sublattice_index, k)
-        return 1 -  kohler_correction
-
-    def _alpha_ij_Q(self, phase, sublattice_index, i, j, q_ij, exp_i, exp_j):
-        Xi_ij = self._Xi_ij(phase, sublattice_index, i, j)
-        Xi_ji = self._Xi_ij(phase, sublattice_index, j, i)
-        sigma_ij = self._sigma_ij(phase, sublattice_index, i, j) # same for both
-        i_term = (1 + (Xi_ij - Xi_ji) / sigma_ij) / 2
-        j_term = (1 + (Xi_ji - Xi_ij) / sigma_ij) / 2
-        return q_ij * i_term**exp_i * j_term**exp_j
-
-    def _alpha_ij_L(self, phase, sublattice_index, i, j, L_ij, parameter_order):
-        # Use the parameter-sorted order for i and j, noting that L_{ij} != L_{ji} for odd-ordered terms.
-        Xi_ij = self._Xi_ij(phase, sublattice_index, i, j)
-        Xi_ji = self._Xi_ij(phase, sublattice_index, j, i)
-        sigma_ij = self._sigma_ij(phase, sublattice_index, i, j)
-        mixing_term = (Xi_ij - Xi_ji) / sigma_ij
-        return L_ij * mixing_term**parameter_order
+    def _xi(self, phase, sublattice_index, i, j):
+        "Sum of the fractions of i and of the Toop-type species that count with i in a binary term of i and j."
+        groups = phase.model_hints['chemical_groups']
+        species = sorted(phase.constituents[sublattice_index].intersection(self.components))
+        return Add(*[v.Y(phase.name, sublattice_index, k) for k in species
+                     if k == i or groups[k] == groups[i] != groups[j]])
 
     def kohler_toop_excess_sum(self, dbe):
         phase = dbe.phases[self.phase_name]
@@ -790,35 +719,27 @@ class Model(object):
         return self._partitioned_sum(self._kohler_toop_terms, phase, dbe.search, param_query, extensive=True)
 
     def _kohler_toop_terms(self, phase, param_search, params):
-        "Kohler-Toop sum of the given parameters of the phase."
+        """Kohler-Toop sum of the given parameters of the phase (Pelton, Calphad 25 (2001) 319, Eqs. 15 and 17).
+
+        In a binary term of i and j, a species of the chemical group of i counts with i if j is in another group. These
+        are the Toop-type species. All other species are Kohler-type species, so sigma_ij = xi_ij + xi_ji. The
+        exponents are those of the constituents of the sublattice with more than one constituent.
+        """
         kohler_toop_xs = S.Zero
         for param in params:
-            mixing_term = S.One
+            mixing_term = param["parameter"]
             for subl_idx, subl_comps in enumerate(param["constituent_array"]):
-                mixing_term *= Mul(*[v.SiteFraction(phase.name, subl_idx, comp) for comp in subl_comps])
+                fractions = [v.Y(phase.name, subl_idx, comp) for comp in subl_comps]
+                mixing_term *= Mul(*fractions)
                 if len(subl_comps) == 2:
-                    # Note: The structure of exponents (a `List[int]`) currently assumes only one sublattice has mixing
-                    assert len(subl_comps) == len(param["exponents"])
-                    i, j = subl_comps
+                    xi_ij, xi_ji = self._xi(phase, subl_idx, *subl_comps), self._xi(phase, subl_idx, *subl_comps[::-1])
                     p, q = param["exponents"]
-                    alpha_ij_Q = self._alpha_ij_Q(phase, subl_idx, i, j, param["parameter"], p, q)
-                    mixing_term *= alpha_ij_Q
+                    mixing_term *= (xi_ij / (xi_ij + xi_ji))**p * (xi_ji / (xi_ij + xi_ji))**q
                 elif len(subl_comps) == 3:
-                    # Pelton's 2001 paper lays out several different flavors of
-                    # ternary parameters, but the simple flavor of ternary
-                    # parameters (Pelton 2001 Eq. 17) seems to be used in the
-                    # Quasichemical Kohler-Toop model implemented in DAT files.
-                    # Note: The structure of exponents (a `List[int]`) currently assumes only one sublattice has mixing
+                    # Eq. 17, divided by the sum of the three fractions to the power of the exponent sum
                     exponents = param["exponents"]
-                    assert len(subl_comps) == len(exponents)
-                    mixing_term *= Mul(*[v.SiteFraction(phase.name, subl_idx, comp)**expn for comp, expn in zip(subl_comps, exponents)])
-                    # Note, the following normalization is not in the paper
-                    # either, but the equation in the paper clearly states that
-                    # this type of "simple" ternary is discouraged and doesn't
-                    # talk about how to extrapolate into multi-component.
-                    mixing_term /= Add(*[v.SiteFraction(phase.name, subl_idx, comp) for comp in subl_comps])**(sum(exponents))
-                    mixing_term *= param["parameter"]
-                else:
+                    mixing_term *= Mul(*[y**e for y, e in zip(fractions, exponents)]) / Add(*fractions)**sum(exponents)
+                elif len(subl_comps) > 3:
                     raise ValueError(f"Unsupported number of components are mixing, got {len(subl_comps)} ({subl_comps}), expected 2 or 3.")
             kohler_toop_xs += mixing_term
         return kohler_toop_xs

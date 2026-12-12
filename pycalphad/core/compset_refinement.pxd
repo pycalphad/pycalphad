@@ -1,0 +1,65 @@
+from pycalphad.core.composition_set cimport CompositionSet
+from pycalphad.core.phase_rec cimport PhaseRecord
+from pycalphad.core.tolerances cimport MIN_SITE_FRACTION
+
+cdef inline bint at_lower_limit(double site_fraction) noexcept nogil:
+    """
+    Whether a site fraction has less than MIN_SITE_FRACTION, the resolution of the constraints, left to give. The
+    response of a held constituent to the chemical potentials moves it within that resolution.
+    """
+    return site_fraction - MIN_SITE_FRACTION <= MIN_SITE_FRACTION
+
+
+cdef class CompsetState:
+    cdef double energy
+    cdef double[::1] energy_view
+    cdef double[::1] grad
+    cdef double[:,::1] hess
+    cdef double[::1] masses
+    cdef double[:,::1] mass_jac
+    cdef double[:,::1] free_mass_jac
+    cdef double[:,::1] phase_matrix
+    cdef double[:,::1] full_e_matrix
+    cdef double[::1] c_G
+    cdef double[:, ::1] c_statevars
+    cdef double[:, ::1] c_component
+    cdef double[::1] delta_y
+    cdef int[::1] held
+    cdef int[::1] absent
+    cdef double[::1] gradient
+    cdef double[::1] gradient_scale
+    cdef double[::1] limit_step
+    cdef double[:, ::1] free_phase_matrix
+    cdef double moles_normalization
+    cdef double[::1] constraints
+    cdef double[::1] moles_normalization_grad
+    cdef int[::1] ipiv
+    cdef double[:, ::1] constraint_jac
+    cdef double[:, :, ::1] mass_hess_tmp
+    cdef double[::1] previous_y
+    cdef double[::1] negative_curvature_step
+    cdef bint has_negative_curvature
+    cdef double[::1, :] restoring_matrix
+    cdef double[::1, :] restoring_factor
+    cdef double[:, ::1] constraint_basis
+    cdef double[::1] restoring_multipliers
+    cdef void evaluate_constraints(self, CompositionSet compset, double[::1] x)
+    cdef void evaluate_constraint_jac(self, CompositionSet compset, double[::1] x) noexcept nogil
+    cdef int independent_constraints(self, int num_dof, bint drop) noexcept nogil
+    cdef void evaluate_energy(self, CompositionSet compset, double[::1] x)
+    cdef void evaluate(self, CompositionSet compset, double[::1] x, double[::1] chemical_potentials,
+                       const int[::1] absent_elements, bint curvature_correction)
+    cdef void invert_with_lower_limits(self, double[::1] y, int num_constituents, bint curvature_correction) noexcept nogil
+    cdef void newton_step(self, double[::1] chemical_potentials, double[::1] delta_statevars)
+
+cdef bint step_site_fractions(CompositionSet compset, CompsetState csst, double[::1] x, double step_size,
+                              bint exponential_growth)
+cdef double free_energy(CompsetState csst, double[::1] chemical_potentials, double* resolution)
+cdef double slope_of_step(CompsetState csst, double[::1] chemical_potentials) noexcept nogil
+cdef bint is_vacant_lattice(PhaseRecord phase_record, double[::1] site_fractions) noexcept
+cdef bint unbounded_vacant_lattice(PhaseRecord phase_record, double[::1] x)
+cdef double refine_site_fractions(CompsetState csst, CompositionSet compset, double[::1] x,
+                                  double[::1] chemical_potentials, const int[::1] absent_elements)
+cpdef double refine(CompositionSet compset, double[::1] chemical_potentials, const int[::1] absent_elements,
+                    CompsetState work=*)
+cdef double largest_relative_step(CompsetState csst, double[::1] y) noexcept nogil

@@ -1,28 +1,30 @@
 import warnings
 from collections import OrderedDict, Counter, defaultdict
 from copy import copy
+from typing import Optional, TypeVar, Union
+
+import numpy as np
+from symengine import Basic
+from runtype import isa
+from runtype.pytypes import Dict, List, Sequence, SumType, Mapping, NoneType
+
 from pycalphad.property_framework.computed_property import JanssonDerivative
 import pycalphad.variables as v
 from pycalphad.core.utils import unpack_species, unpack_condition, unpack_phases, filter_phases, instantiate_models
 from pycalphad import calculate
 from pycalphad.core.starting_point import starting_point
 from pycalphad.codegen.phase_record_factory import PhaseRecordFactory
-from pycalphad.core.eqsolver import _solve_eq_at_conditions
+from pycalphad.core.global_minimization import _solve_eq_at_conditions
 from pycalphad.core.composition_set import CompositionSet
 from pycalphad.core.solver import Solver, SolverBase
 from pycalphad.core.light_dataset import LightDataset
 from pycalphad.model import Model
-import numpy as np
-import numpy.typing as npt
-from typing import Optional, Tuple, Type
 from pycalphad.io.database import Database
 from pycalphad.variables import Species, StateVariable
 from pycalphad.core.conditions import Conditions, ConditionError
+from pycalphad.core.constants import STARTING_GRID_DENSITY, STARTING_GRID_LINE_POINTS
 from pycalphad.property_framework import ComputableProperty, as_property
 from pycalphad.property_framework.units import as_quantity, Q_, to_display_units
-from runtype import isa
-from runtype.pytypes import Dict, List, Sequence, SumType, Mapping, NoneType
-from typing import TypeVar
 
 
 
@@ -294,9 +296,6 @@ class EquilibriumCalculationField(TypedField):
 # Defined to allow type checking for Model or its subclasses
 ModelType = TypeVar('ModelType', bound=Model)
 
-# TODO: enable converting v.X conditions for v.Component objects into
-# LinearCombination conditions for components with more than one constituent
-
 class Workspace:
     """
     Reactive equilibrium calculator.
@@ -362,8 +361,8 @@ class Workspace:
         statevar_strings = [str(x) for x in state_variables]
         grid_opts.update({key: value for key, value in str_conds.items() if key in statevar_strings})
 
-        if 'pdens' not in grid_opts:
-            grid_opts['pdens'] = 60
+        grid_opts.setdefault('pdens', STARTING_GRID_DENSITY)
+        grid_opts.setdefault('grid_points', STARTING_GRID_LINE_POINTS)
 
         grid = calculate(self.database, self.components, self.phases, model=self.models.unwrap(), fake_points=True,
                         phase_records=self.phase_record_factory, output='GM', parameters=self.parameters.unwrap(),
@@ -495,7 +494,7 @@ class Workspace:
                 conds_keys[cond_idx] = k
         return [c for c in conds_keys if c is not None]
 
-    def get_dict(self, *args: Tuple[ComputableProperty]):
+    def get_dict(self, *args: Union[str, Basic, ComputableProperty]):
         args = list(map(as_property, args))
         self._expand_property_arguments(args)
 
@@ -530,7 +529,7 @@ class Workspace:
 
         return results
 
-    def get(self, *args: Tuple[ComputableProperty]):
+    def get(self, *args: Union[str, Basic, ComputableProperty]):
         result = list(self.get_dict(*args).values())
         if len(result) != 1:
             return result

@@ -126,7 +126,7 @@ class IsoplethStrategy(MapStrategy):
         if node.exit_hint == ExitHint.POINT_IS_EXIT:
             return exits, exit_dirs
 
-        node_is_invariant = map_utils.degrees_of_freedom(node, self.components, self.num_fixed_potentials) == 0
+        node_is_invariant = map_utils.degrees_of_freedom(node, self.num_components, self.num_fixed_potentials) == 0
 
         # Exits for invariant and non-invariant nodes are a bit long, so splitting them to individual functions
         if node_is_invariant:
@@ -194,20 +194,21 @@ class IsoplethStrategy(MapStrategy):
         """
         Given a list of composition sets, compute the phase fraction for each phase using the fixed node global conditions
 
-        Global conditions will account for v.N (sum of phase fractions == 1) and v.X (or linear combination of v.X)
-            v.N is also included to make the matrix full rank
+        Global conditions will account for the size of the system (v.N, v.B or an amount of a component) and v.X (or linear combination of v.X)
+            The size of the system is also included to make the matrix full rank
             This ignores the axis variables we're mapping against along with v.T and v.P
 
         Linear system will be composed of equations of sum(condition_alpha * NP_alpha) = condition_global
 
         Since the exits from an invariant is n-2 free phases + 1 fixed phase, we need C-1 fixed conditions (assuming we're mapping along one potential and one composition variable)
             C is number of components
-            For now, this is essentially v.N + C-2 composition or linear combination variables
+            For now, this is essentially the size of the system + C-2 composition or linear combination variables
 
         NOTE: this is its own function since we use this for plotting as well
         """
-        # NOTE: Since the map strategy implicitly adds v.N to conditions, then fixed_var will always contain v.N, which we need
-        fixed_var = [av for av in node.global_conditions if (av != v.T and av != v.P and av not in self.axis_vars)]
+        # NOTE: The conditions of a map include the size of the system, so fixed_var always contains the size of the
+        # system
+        fixed_var = [av for av in node.global_conditions if not isinstance(av, (v.IndependentPotential, v.ChemicalPotential)) and av not in self.axis_vars]
 
         # Phase matrix is all conditions of fixed variable (for v.X, we use the composition set value, rather than global)
         # b is the value of the global condition
@@ -222,7 +223,8 @@ class IsoplethStrategy(MapStrategy):
         if np.linalg.matrix_rank(phase_X_matrix) != phase_X_matrix.shape[0]:
             return None
 
-        # Exit is valid if phase fractions are positive (we don't check if phase fraction > 1 since it will sum to 1 from the v.N condition)
+        # An exit is valid if the phase fractions are positive. No phase fraction is larger than 1, because the row of
+        # the size of the system makes the phase fractions sum to 1
         phase_NP = np.matmul(np.linalg.inv(phase_X_matrix), b).flatten()
         return phase_NP
 
@@ -274,9 +276,8 @@ class IsoplethStrategy(MapStrategy):
         # Axis variable is determined by dot derivative at the point (unlike binary, we know which composition set to fix based off the exit)
         axis_var = _point_slope(exit_point, self.axis_vars, norm)
         for d in directions:
-            dir_results = self._test_direction(exit_point, axis_var, d)
-            if dir_results is not None:
-                av_delta, other_av_delta = dir_results
+            av_delta = self._test_direction(exit_point, axis_var, d, node)
+            if av_delta is not None:
                 _log.info(f"Found direction: {axis_var, d, av_delta} for point {exit_point.fixed_phases}, {exit_point.free_phases}, {exit_point.global_conditions}")
                 return exit_point, axis_var, d, av_delta
 
@@ -327,7 +328,7 @@ class IsoplethStrategy(MapStrategy):
         self._ensure_mapped()
         node_data = []
         for node in self.node_queue.nodes:
-            is_invariant = map_utils.degrees_of_freedom(node, self.components, self.num_fixed_potentials) == 0
+            is_invariant = map_utils.degrees_of_freedom(node, self.num_components, self.num_fixed_potentials) == 0
             if is_invariant:
                 x_vals = []
                 y_vals = []

@@ -1,6 +1,7 @@
 from pycalphad import variables as v
 from pycalphad.core.lower_convex_hull import lower_convex_hull
 from pycalphad.core.light_dataset import LightDataset
+from pycalphad.core.errors import ConditionError
 from pycalphad.property_framework.computed_property import LinearCombination
 from xarray import Dataset
 import numpy as np
@@ -28,12 +29,7 @@ def global_min_is_possible(conditions, state_variables):
     global_min = True
     for cond in conditions.keys():
         if cond in state_variables or \
-           isinstance(cond, v.MoleFraction) or \
-           isinstance(cond, v.MassFraction) or \
-           isinstance(cond, v.SiteFraction) or \
-           isinstance(cond, LinearCombination) or \
-           isinstance(cond, v.ChemicalPotential) or \
-           cond == v.N:
+           isinstance(cond, (v.MolesRatio, v.SiteFraction, LinearCombination, v.ChemicalPotential)):
             continue
         global_min = False
     return global_min
@@ -72,15 +68,16 @@ def starting_point(conditions, state_variables, phase_records, grid):
         len(nonvacant_elements) + 1)  # +1 is to accommodate the degenerate degree of freedom at the invariant reactions
     coord_dict['component'] = nonvacant_elements
     conds_as_strings = [str(k) for k in conditions.keys()]
-    number_dof = len(nonvacant_elements) - 1
-    for i in conditions.keys():
-        if not (hasattr(i, 'species') or isinstance(i, LinearCombination)):
-            continue
-        if hasattr(i, 'species') and hasattr(i, 'phase_name') and i.phase_name is not None:
-            # Phase-local conditions do not reduce the total degrees of freedom
-            continue
-        number_dof -= 1
-    if number_dof != 0:
+    # The conditions on the system, and not the conditions on one phase, determine the amounts of the elements. Each
+    # element needs one condition, and at least one condition must be on an amount or a mass, because fractions and
+    # chemical potentials do not set the size of the system.
+    of_system = [cond for cond in conditions if getattr(cond, 'phase_name', None) is None
+                 and isinstance(cond, (v.MolesRatio, v.ChemicalPotential, LinearCombination))]
+    if not any(isinstance(cond, v.Moles) for cond in of_system):
+        raise ConditionError(
+            'At least one extensive condition fixing the system size must be specified '
+            '(e.g. v.N or v.Moles(component)); only intensive conditions were given.')
+    if len(of_system) != len(nonvacant_elements):
         raise ValueError('Number of degrees of freedom is not zero')
 
     ds_vars = {'NP':     (conds_as_strings + ['vertex'], np.empty(grid_shape + (len(nonvacant_elements)+1,))),

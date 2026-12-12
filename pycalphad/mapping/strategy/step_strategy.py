@@ -53,7 +53,7 @@ class StepStrategy(MapStrategy):
         num_node_cs = len(node.stable_composition_sets)
         num_parent_cs = len(node.parent.stable_composition_sets)
         is_pot_cond = map_utils.is_state_variable(self.axis_vars[0])
-        is_invariant = map_utils.degrees_of_freedom(node, self.components, self.num_fixed_potentials) == 0
+        is_invariant = map_utils.degrees_of_freedom(node, self.num_components, self.num_fixed_potentials) == 0
 
         if num_node_cs == num_parent_cs + 1:
             # Node has more phases than parent
@@ -117,8 +117,8 @@ class StepStrategy(MapStrategy):
 
         If a direction cannot be found, then we force add a starting point just past the exit_point
         """
-        axis_deltas = self._test_direction(exit_point, self.axis_vars[0], proposed_direction)
-        if axis_deltas is None:
+        av_delta = self._test_direction(exit_point, self.axis_vars[0], proposed_direction)
+        if av_delta is None:
             # Test direction failed, so add a new starting point
             self._add_starting_point_at_last_condition(exit_point.global_conditions, proposed_direction)
             return None
@@ -127,7 +127,6 @@ class StepStrategy(MapStrategy):
             #  For the most point, this seems pointless since we of course know the
             #  axis variable and direction when stepping, but this is mainly for
             #  compatibility with the tielines and isopleth strategies
-            av_delta, other_av_delta = axis_deltas
             return exit_point, self.axis_vars[0], proposed_direction, av_delta
 
     def _attempt_to_add_point(self, zpf_line: ZPFLine, step_results: tuple[Point, list]):

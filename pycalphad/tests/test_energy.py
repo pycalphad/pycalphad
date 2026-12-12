@@ -1811,6 +1811,15 @@ def test_QKTO_multicomponent_extrapolation(load_database):
     assert np.isclose(float(mod.moles("RU").subs(subs_dict)), 0.400, 1e-5)
     assert np.isclose(float(mod.moles("PD").subs(subs_dict)), 0.075, 1e-5)
 
+
+@select_database("Kaye_Pd-Ru-Tc-Mo.dat")
+def test_QKTO_kohler_extrapolation_at_a_corner(load_database):
+    "Liquid Mo with Pd and Tc at the lower limit has the energy G(LIQN, MO) at 1000 K, also where y(MO) rounds to one."
+    dbf = load_database()
+    mod = Model(dbf, ["MO", "PD", "TC"], "LIQN")
+    subs_dict = {v.Y("LIQN", 0, "MO"): 1.0, v.Y("LIQN", 0, "PD"): 1e-14, v.Y("LIQN", 0, "TC"): 1e-14, v.T: 1000.0}
+    check_energy(mod, subs_dict, -14589.489075, mode="sympy", rtol=0, atol=1e-6)
+
 def test_higher_order_reciprocal_parameter():
     test_tdb = """
     ELEMENT VA   VACUUM                    0.0000E+00  0.0000E+00  0.0000E+00!
