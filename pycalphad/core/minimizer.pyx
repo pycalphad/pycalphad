@@ -10,7 +10,8 @@ from libc.math cimport fabs, fmax, fmin, INFINITY
 from libc.float cimport DBL_EPSILON
 from pycalphad.core.linalg cimport lstsq
 from pycalphad.core.compset_refinement cimport CompsetState, at_lower_limit, step_site_fractions, free_energy, \
-    slope_of_step, refine_site_fractions, largest_relative_step, is_vacant_lattice, unbounded_vacant_lattice
+    slope_of_step, refine_site_fractions, largest_relative_step, is_vacant_lattice, unbounded_vacant_lattice, \
+    free_energy_gradient
 from pycalphad.core.equilibrium_system cimport SystemSpecification, SystemState, fill_equilibrium_system, \
     equilibrium_system_size, construct_equilibrium_system
 from pycalphad.core.tolerances cimport MIN_DRIVING_FORCE, COMPOSITION_RESOLUTION, COMP_DIFFERENCE_TOL, \
@@ -46,30 +47,20 @@ cdef bint undetermined_potentials_add_nothing(SystemSpecification spec, SystemSt
     -1e13 J/mol. A constant added to the energy of an element in every phase does not change that gradient.
     """
     cdef CompsetState csst
-    cdef int i, idx, cs_idx, k
-    cdef double gradient
-    cdef bint holds
-    cdef int[::1] undetermined = None
+    cdef int i, el, idx, cs_idx, k
+    cdef double y
     for i in range(spec.free_chemical_potential_indices.shape[0]):
-        if not held_by_stable_compset(state, spec.free_chemical_potential_indices[i]):
-            if undetermined is None:
-                undetermined = np.zeros(state.chemical_potentials.shape[0], dtype=np.int32)
-            undetermined[spec.free_chemical_potential_indices[i]] = 1
-    if undetermined is None:
-        return True
-    for idx in range(state.stable_compset_indices.shape[0]):
-        cs_idx = state.stable_compset_indices[idx]
-        csst = state.cs_states[cs_idx]
-        for k in range(csst.mass_jac.shape[1] - spec.num_statevars):
-            if not at_lower_limit(state.dof[cs_idx, spec.num_statevars + k]) or csst.absent[k]:
-                continue
-            gradient = csst.grad[spec.num_statevars + k]
-            holds = False
-            for i in range(state.chemical_potentials.shape[0]):
-                gradient -= state.chemical_potentials[i] * csst.mass_jac[i, spec.num_statevars + k]
-                holds = holds or (undetermined[i] and csst.mass_jac[i, spec.num_statevars + k] != 0)
-            if holds and not state.dof[cs_idx, spec.num_statevars + k] * fabs(gradient) < ALLOWED_PHASE_RESIDUAL:
-                return False
+        el = spec.free_chemical_potential_indices[i]
+        if held_by_stable_compset(state, el):
+            continue
+        for idx in range(state.stable_compset_indices.shape[0]):
+            cs_idx = state.stable_compset_indices[idx]
+            csst = state.cs_states[cs_idx]
+            for k in range(csst.delta_y.shape[0]):
+                y = state.dof[cs_idx, spec.num_statevars + k]
+                if csst.mass_jac[el, spec.num_statevars + k] != 0 and at_lower_limit(y) and not csst.absent[k] and \
+                        not y * fabs(free_energy_gradient(csst, state.chemical_potentials, k)) < ALLOWED_PHASE_RESIDUAL:
+                    return False
     return True
 
 

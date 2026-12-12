@@ -636,17 +636,23 @@ cdef double free_energy(CompsetState csst, double[::1] chemical_potentials, doub
 
 
 @cython.boundscheck(False)
+cdef double free_energy_gradient(CompsetState csst, double[::1] chemical_potentials, int k) noexcept nogil:
+    "Derivative of G - mu.N in site fraction k."
+    cdef int num_statevars = csst.grad.shape[0] - csst.delta_y.shape[0]
+    cdef int comp_idx
+    cdef double gradient = csst.grad[num_statevars + k]
+    for comp_idx in range(chemical_potentials.shape[0]):
+        gradient -= chemical_potentials[comp_idx] * csst.mass_jac[comp_idx, num_statevars + k]
+    return gradient
+
+
+@cython.boundscheck(False)
 cdef double slope_of_step(CompsetState csst, double[::1] chemical_potentials) noexcept nogil:
     "Derivative of G - mu.N along the site fraction step csst.delta_y."
-    cdef int num_statevars = csst.grad.shape[0] - csst.delta_y.shape[0]
-    cdef int comp_idx, k
-    cdef double gradient
+    cdef int k
     cdef double slope = 0
     for k in range(csst.delta_y.shape[0]):
-        gradient = csst.grad[num_statevars + k]
-        for comp_idx in range(chemical_potentials.shape[0]):
-            gradient -= chemical_potentials[comp_idx] * csst.mass_jac[comp_idx, num_statevars + k]
-        slope += gradient * csst.delta_y[k]
+        slope += free_energy_gradient(csst, chemical_potentials, k) * csst.delta_y[k]
     return slope
 
 

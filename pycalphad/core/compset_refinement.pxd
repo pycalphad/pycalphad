@@ -55,6 +55,7 @@ cdef class CompsetState:
 cdef bint step_site_fractions(CompositionSet compset, CompsetState csst, double[::1] x, double step_size,
                               bint exponential_growth)
 cdef double free_energy(CompsetState csst, double[::1] chemical_potentials, double* resolution)
+cdef double free_energy_gradient(CompsetState csst, double[::1] chemical_potentials, int k) noexcept nogil
 cdef double slope_of_step(CompsetState csst, double[::1] chemical_potentials) noexcept nogil
 cdef bint is_vacant_lattice(PhaseRecord phase_record, double[::1] site_fractions) noexcept
 cdef bint unbounded_vacant_lattice(PhaseRecord phase_record, double[::1] x)
