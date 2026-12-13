@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING
 from pycalphad.core.constants import COMPOSITION_RESOLUTION
 from pycalphad.core.errors import ConditionError
-from pycalphad.core.problem import EquilibriumProblem, PhaseConditions, phase_absence
+from pycalphad.core.problem import EquilibriumProblem, phase_absence
 import pycalphad.variables as v
 
 if TYPE_CHECKING:

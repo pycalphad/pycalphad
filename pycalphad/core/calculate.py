@@ -379,7 +379,6 @@ def calculate(dbf, comps, phases, mode=None, output='GM', fake_points=False, bro
     str_phase_local_conditions = {str(k): v for k, v in phase_local_conditions.items()}
 
     for phase_name in sorted(active_phases):
-        mod = models[phase_name]
         phase_record = phase_records[phase_name]
         points = points_dict[phase_name]
         if points is None:
