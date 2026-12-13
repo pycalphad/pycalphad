@@ -172,7 +172,7 @@ cdef bint amounts_from_lower_hull(list composition_sets, EquilibriumProblem prob
     """
     num_comps = problem.num_elements
     system_amount = problem.system_amount
-    if len(composition_sets) == 1:
+    if len(composition_sets) <= 1:
         return True
     coefficients, rhs = problem.of_mole_fractions()
     # As in the grid, the first points are one fictitious point for each pure component, and these points are the
@@ -230,6 +230,11 @@ cdef object hull_fixed_indices(EquilibriumProblem problem):
     whose chemical potentials are zero in the calculation, so that the hull is in the space of the other elements.
     """
     return np.union1d(problem.fixed_chempot_indices, problem.absent_element_indices).astype(np.uintp)
+
+
+cdef bint has_potential_conditions(EquilibriumProblem problem) noexcept:
+    "Whether the conditions fix a chemical potential or a combination of chemical potentials."
+    return problem.fixed_chempot_indices.shape[0] > 0 or problem.chempot_rhs.shape[0] > 0
 
 
 cdef bint at_one_chemical_potential(EquilibriumProblem problem) noexcept:
@@ -356,6 +361,7 @@ cdef list starting_composition_sets(EquilibriumProblem problem, Grid grid, dict 
     """
     The composition sets of the lower convex hull of the grid (grid_hull). Each point of the hull goes to its minimum at
     the chemical potentials of the hull, and points of a phase that reach the same state are one composition set.
+    Without potential conditions, the composition sets get the amounts of their own lower convex hull.
     """
     cdef double amount
     cdef CompositionSet compset
@@ -373,6 +379,9 @@ cdef list starting_composition_sets(EquilibriumProblem problem, Grid grid, dict 
             composition_sets.append(compset)
         else:
             other.NP += compset.NP
+    if not has_potential_conditions(problem):
+        # The refined points of the starting hull have their own hull, and that hull does not need the grid
+        amounts_from_lower_hull(composition_sets, problem, None)
     return composition_sets
 
 
@@ -380,23 +389,22 @@ cdef Equilibrium global_equilibrium_from(list composition_sets, EquilibriumProbl
                                          dict basis_compositions):
     """
     The global equilibrium (global_equilibrium) from the composition sets, which the list keeps, or from the lower
-    convex hull of the grid if the list is empty. Without potential conditions and with every state variable fixed,
-    each round gives the composition sets the amounts of their lower convex hull (amounts_from_lower_hull). At a fixed
-    chemical potential, an exchange of composition sets does not always lower the Gibbs energy, so the local
-    equilibrium can stop where candidates stay below the hyperplane. Then the search continues by composition
-    (at_fixed_chemical_potential).
+    convex hull of the grid if the list is empty (starting_composition_sets). Without potential conditions and with
+    every state variable fixed, each round gives the composition sets the amounts of their lower convex hull
+    (amounts_from_lower_hull). At a fixed chemical potential, an exchange of composition sets does not always lower the
+    Gibbs energy, so the local equilibrium can stop where candidates stay below the hyperplane. Then the search
+    continues by composition (at_fixed_chemical_potential).
     """
     cdef int MAX_ROUNDS = 20
     cdef int ROUNDS_BEFORE_COMPOSITION_SEARCH = 2
     cdef Equilibrium result
-    potential_conditions = problem.fixed_chempot_indices.shape[0] > 0 or problem.chempot_rhs.shape[0] > 0
     if len(composition_sets) == 0:
         composition_sets[:] = starting_composition_sets(problem, grid, basis_compositions)
         if len(composition_sets) == 0:
             return Equilibrium([], problem, np.full(problem.num_elements, np.nan), False)
-        if not potential_conditions:
-            # The refined points of the starting hull have their own hull, and that hull does not need the grid
-            amounts_from_lower_hull(composition_sets, problem, None)
+    # With a free state variable, the energies of the grid are at other state variables than those of the solve, and
+    # the grid points do not have a lower convex hull at the conditions
+    hull_amounts = problem.free_statevar_indices.shape[0] == 0 and not has_potential_conditions(problem)
     for round_idx in range(MAX_ROUNDS):
         result = local_equilibrium(composition_sets, problem)
         composition_sets[:] = result.composition_sets
@@ -405,11 +413,9 @@ cdef Equilibrium global_equilibrium_from(list composition_sets, EquilibriumProbl
         if len(candidates) == 0:
             return Equilibrium(composition_sets, problem, result.chemical_potentials, result.converged)
         composition_sets.extend(candidates)
-        # With a free state variable, the energies of the grid are at other state variables than those of the solve, and
-        # the grid points do not have a lower convex hull at the conditions
-        if problem.free_statevar_indices.shape[0] == 0 and not potential_conditions:
+        if hull_amounts:
             amounts_from_lower_hull(composition_sets, problem, grid)
-        if at_one_chemical_potential(problem) and round_idx >= ROUNDS_BEFORE_COMPOSITION_SEARCH \
+        if round_idx >= ROUNDS_BEFORE_COMPOSITION_SEARCH and at_one_chemical_potential(problem) \
                 and not at_fixed_chemical_potential(composition_sets, problem, grid):
             break
     return Equilibrium(composition_sets, problem, result.chemical_potentials, False)
