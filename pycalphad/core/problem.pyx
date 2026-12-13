@@ -147,21 +147,26 @@ cdef class EquilibriumProblem:
         self.chempot_coefficients = chempot_coefficients
         self.chempot_rhs = chempot_rhs
         self.condition_names = condition_names
-        order = np.argsort(fixed_chempot_indices, kind='stable')
-        self.fixed_chempot_indices = np.asarray(fixed_chempot_indices)[order].astype(np.int32)
-        self.fixed_chempot_values = np.asarray(fixed_chempot_values)[order].astype(np.float64)
+        cdef int i, k
+        cdef int num_elements = self.num_elements
+        # The index arrays are small, so loops make them faster than numpy's set operations
+        order = sorted(range(fixed_chempot_indices.shape[0]), key=lambda i: fixed_chempot_indices[i])
+        self.fixed_chempot_indices = np.array([fixed_chempot_indices[i] for i in order], dtype=np.int32)
+        self.fixed_chempot_values = np.array([fixed_chempot_values[i] for i in order], dtype=np.float64)
         self.absent_element_indices = absent_element_indices
-        self.free_chempot_indices = np.setdiff1d(np.arange(self.num_elements),
-                                                 np.union1d(self.fixed_chempot_indices, absent_element_indices)).astype(np.int32)
-        present = np.setdiff1d(np.arange(self.num_elements), absent_element_indices).astype(np.int32)
-        self.present_element_indices = present
+        absent = {absent_element_indices[k] for k in range(absent_element_indices.shape[0])}
+        fixed = {fixed_chempot_indices[k] for k in range(fixed_chempot_indices.shape[0])}
+        self.free_chempot_indices = np.array([i for i in range(num_elements) if i not in absent and i not in fixed],
+                                             dtype=np.int32)
+        self.present_element_indices = np.array([i for i in range(num_elements) if i not in absent], dtype=np.int32)
         # The column of each element in the equilibrium system, -1 for an absent element
-        columns = np.full(self.num_elements, -1, dtype=np.int32)
-        columns[present] = np.arange(len(present), dtype=np.int32)
-        self.element_columns = columns
+        self.element_columns = np.full(num_elements, -1, dtype=np.int32)
+        for k in range(self.present_element_indices.shape[0]):
+            self.element_columns[self.present_element_indices[k]] = k
         self.fixed_statevar_indices = fixed_statevar_indices
         self.fixed_statevar_values = fixed_statevar_values
-        self.free_statevar_indices = np.setdiff1d(np.arange(num_statevars), fixed_statevar_indices).astype(np.int32)
+        fixed = {fixed_statevar_indices[k] for k in range(fixed_statevar_indices.shape[0])}
+        self.free_statevar_indices = np.array([i for i in range(num_statevars) if i not in fixed], dtype=np.int32)
         self.system_amount = system_amount
         self.phases = {} if phases is None else phases
 

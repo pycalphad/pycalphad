@@ -79,30 +79,34 @@ def starting_grids(phase_records, conditions, calc_opts=None):
                                                           STARTING_GRID_LINE_POINTS)
     plc_shape = tuple(len(values) for values in phase_local_conditions.values())
     grids = {}
-    kept = _BASE_GRIDS.get(phase_records, {})
+    kept = _GRIDS.get(phase_records, {})
     arranged = {}
+    parameters = np.asarray(phase_records.param_values).tobytes()
+    statevar_values = [np.atleast_1d(conditions[statevar]) for statevar in state_variables]
     for plc_index in np.ndindex(plc_shape):
         configurations = {}
         for name, points in phase_points.items():
             points = np.atleast_2d(points)
             configurations[name] = points[plc_index] if points.ndim > 2 else points
         key = tuple((name, id(points)) for name, points in configurations.items())
-        base = kept.get(key)
+        base, kept_at = kept.get(key, (None, {}))
         if base is None or any(base.configurations[name] is not points for name, points in configurations.items()):
-            base = Grid(phase_records, configurations)
-        arranged[key] = base
-        statevar_values = [np.atleast_1d(conditions[statevar]) for statevar in state_variables]
+            base, kept_at = Grid(phase_records, configurations), {}
+        evaluated = {}
         for statevar_index in np.ndindex(tuple(len(values) for values in statevar_values)):
-            grids[plc_index + statevar_index] = base.at([values[idx] for idx, values in zip(statevar_index,
-                                                                                            statevar_values)])
-    _BASE_GRIDS[phase_records] = arranged
+            values = tuple(float(values[idx]) for idx, values in zip(statevar_index, statevar_values))
+            grid = kept_at.get((values, parameters))
+            evaluated[(values, parameters)] = grids[plc_index + statevar_index] = base.at(values) if grid is None else grid
+        arranged[key] = (base, evaluated)
+    _GRIDS[phase_records] = arranged
     return grids
 
 
 # The grids of the last starting_grids call of each phase record factory, by the identities of their configuration
-# arrays, which the grids keep. The samples of sampling.sample_phase_record are kept arrays, so a calculation under
-# other state variables or conditions does not arrange the grid again.
-_BASE_GRIDS = weakref.WeakKeyDictionary()
+# arrays, which the grids keep, with their energies by the state variables and the parameters. The samples of
+# sampling.sample_phase_record are kept arrays, so a calculation under other conditions arranges and evaluates the grid
+# again only where its configurations, state variables or parameters differ.
+_GRIDS = weakref.WeakKeyDictionary()
 
 
 def _repeated(array, shape):
