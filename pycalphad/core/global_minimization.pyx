@@ -15,7 +15,7 @@ from pycalphad.core.compset_refinement import refine
 from pycalphad.core.tolerances cimport COMP_DIFFERENCE_TOL, COMPOSITION_RESOLUTION, FICTITIOUS_ENERGY, MIN_DRIVING_FORCE, \
     MIN_PHASE_AMOUNT, NEWTON_RTOL
 from pycalphad.core.hyperplane cimport hyperplane
-from pycalphad.core.minimizer cimport fractions_met, local_equilibrium
+from pycalphad.core.minimizer cimport local_equilibrium, rows_met
 from pycalphad.core.equilibrium_system cimport Equilibrium
 
 
@@ -190,7 +190,7 @@ cdef bint amounts_from_lower_hull(list composition_sets, EquilibriumProblem prob
         points = compositions[simplex]
         hull = fractions @ points
         unneeded = np.array([abs(fraction) < NEWTON_RTOL
-                             and fractions_met(coefficients, rhs, (hull - fraction * point) / (1 - fraction))
+                             and rows_met(coefficients, rhs, (hull - fraction * point) / (1 - fraction), 1)
                              for fraction, point in zip(fractions, points)])
         # With fewer composition sets than components, the simplex keeps fictitious points with zero amount
         if np.all(np.isfinite(fractions)) and np.all(unneeded[simplex < num_comps]) \
@@ -210,18 +210,30 @@ cdef bint amounts_from_lower_hull(list composition_sets, EquilibriumProblem prob
     return True
 
 
-cdef tuple hull_of(EquilibriumProblem problem, compositions, energies):
+cdef tuple hull_of(EquilibriumProblem problem, compositions, energies, dict basis_compositions=None):
     """
     The lower convex hull of the points under the conditions of the problem (hyperplane): the chemical potentials of its
-    hyperplane, the points of its simplex and their fractions.
+    hyperplane, the points of its simplex and their fractions. hyperplane() fixes chemical potentials along composition
+    axes. In the basis of potential_basis, each fixed combination of chemical potentials is the chemical potential of an
+    axis. In that basis the compositions are x inv(basis), a condition c.x = rhs is (c basis.T).y = rhs, and the
+    chemical potentials are basis mu. basis_compositions keeps the compositions in that basis, which is the same for all
+    problems that share the points and the rows of their chemical potentials.
     """
-    chemical_potentials = problem.chemical_potentials()
     coefficients, rhs = problem.of_mole_fractions()
     fractions = np.zeros(problem.num_elements + 1)
     simplex = np.zeros(problem.num_elements + 1, dtype=np.int32)
-    hyperplane(compositions, candidate_energies(compositions, energies, np.asarray(problem.absent_element_indices)),
-               chemical_potentials, hull_fixed_indices(problem), coefficients, rhs, fractions, simplex)
-    return chemical_potentials, simplex, fractions
+    energies = candidate_energies(compositions, energies, np.asarray(problem.absent_element_indices))
+    if problem.chempot_rhs.shape[0] == 0:
+        chemical_potentials = problem.chemical_potentials()
+        hyperplane(compositions, energies, chemical_potentials, hull_fixed_indices(problem), coefficients, rhs,
+                   fractions, simplex)
+        return chemical_potentials, simplex, fractions
+    basis, potentials, fixed = potential_basis(problem, problem.chemical_potentials())
+    if 'compositions' not in basis_compositions:
+        basis_compositions['compositions'] = np.ascontiguousarray(compositions @ np.linalg.inv(basis))
+    hyperplane(basis_compositions['compositions'], energies, potentials, fixed,
+               np.ascontiguousarray(coefficients @ basis.T), rhs, fractions, simplex)
+    return np.linalg.solve(basis, potentials), simplex, fractions
 
 
 cdef object hull_fixed_indices(EquilibriumProblem problem):
@@ -335,37 +347,15 @@ cdef tuple potential_basis(EquilibriumProblem problem, chemical_potentials):
     return basis, potentials, np.array(sorted(fixed), dtype=np.uintp)
 
 
-cdef tuple grid_hull(EquilibriumProblem problem, Grid grid, dict basis_compositions):
-    """
-    The lower convex hull of the grid under the conditions of the problem: the chemical potentials of its hyperplane,
-    the points of its simplex and their fractions. hyperplane() fixes chemical potentials along composition axes. In the basis of potential_basis, each fixed
-    combination of chemical potentials is the chemical potential of an axis. In that basis the compositions are
-    x inv(basis), a condition c.x = rhs is (c basis.T).y = rhs, and the chemical potentials are basis mu.
-    basis_compositions keeps the compositions of the grid in that basis, which is the same for all points of a grid.
-    """
-    if problem.chempot_rhs.shape[0] == 0:
-        return hull_of(problem, grid.compositions, grid.energies)
-    coefficients, rhs = problem.of_mole_fractions()
-    fractions = np.zeros(problem.num_elements + 1)
-    simplex = np.zeros(problem.num_elements + 1, dtype=np.int32)
-    basis, potentials, fixed = potential_basis(problem, problem.chemical_potentials())
-    if 'compositions' not in basis_compositions:
-        basis_compositions['compositions'] = np.ascontiguousarray(grid.compositions @ np.linalg.inv(basis))
-    hyperplane(basis_compositions['compositions'],
-               candidate_energies(grid.compositions, grid.energies, np.asarray(problem.absent_element_indices)),
-               potentials, fixed, np.ascontiguousarray(coefficients @ basis.T), rhs, fractions, simplex)
-    return np.linalg.solve(basis, potentials), simplex, fractions
-
-
 cdef list starting_composition_sets(EquilibriumProblem problem, Grid grid, dict basis_compositions):
     """
-    The composition sets of the lower convex hull of the grid (grid_hull). Each point of the hull goes to its minimum at
+    The composition sets of the lower convex hull of the grid (hull_of). Each point of the hull goes to its minimum at
     the chemical potentials of the hull, and points of a phase that reach the same state are one composition set.
     Without potential conditions, the composition sets get the amounts of their own lower convex hull.
     """
     cdef double amount
     cdef CompositionSet compset
-    chemical_potentials, simplex, fractions = grid_hull(problem, grid, basis_compositions)
+    chemical_potentials, simplex, fractions = hull_of(problem, grid.compositions, grid.energies, basis_compositions)
     chemical_potentials[np.asarray(problem.fixed_chempot_indices)] = problem.fixed_chempot_values
     composition_sets = []
     # The simplex has one point for each free chemical potential, and the first points are fictitious
@@ -373,7 +363,8 @@ cdef list starting_composition_sets(EquilibriumProblem problem, Grid grid, dict 
         if point < problem.num_elements:
             continue
         # An amount below MIN_PHASE_AMOUNT is the rounding error of zero, for a grid point on the starting hyperplane
-        compset = grid_composition_set(grid, point, (0 if amount < MIN_PHASE_AMOUNT else amount) * problem.system_amount)
+        amount = (0 if amount < MIN_PHASE_AMOUNT else amount) * problem.system_amount
+        compset = grid_composition_set(grid, point, amount)
         other = same_state(compset, refine(compset, problem, chemical_potentials), composition_sets, chemical_potentials)
         if other is None:
             composition_sets.append(compset)
@@ -408,7 +399,8 @@ cdef Equilibrium global_equilibrium_from(list composition_sets, EquilibriumProbl
     for round_idx in range(MAX_ROUNDS):
         result = local_equilibrium(composition_sets, problem)
         composition_sets[:] = result.composition_sets
-        # The chemical potentials of composition sets that cannot reach an equilibrium are NaN, which no candidate is below
+        # The chemical potentials of composition sets that cannot reach an equilibrium are NaN, which no candidate is
+        # below
         candidates = find_candidates(composition_sets, problem, result.chemical_potentials, grid)
         if len(candidates) == 0:
             return Equilibrium(composition_sets, problem, result.chemical_potentials, result.converged)

@@ -552,27 +552,19 @@ cdef bint merge_composition_sets(EquilibriumProblem problem, LocalEquilibriumSta
     return True
 
 
-@cython.boundscheck(False)
 cdef bint amounts_met(EquilibriumProblem problem, LocalEquilibriumState state) noexcept:
     "Whether the system's amounts and mole fractions (LocalEquilibriumState.sum_amounts) are the prescribed ones."
-    cdef int row_idx, comp_idx
-    cdef double residual, scale, term
-    cdef bint met = True
-    for row_idx in range(problem.amount_rhs.shape[0]):
-        residual = -problem.amount_rhs[row_idx]
-        scale = 0
-        for comp_idx in range(problem.num_elements):
-            term = problem.amount_coefficients[row_idx, comp_idx] * state.mole_fractions[comp_idx] * state.system_amount
-            residual += term
-            scale += fabs(term)
-        met = met and fabs(residual) < NEWTON_RTOL * scale
-    return met and fractions_met(problem.fraction_coefficients, problem.fraction_rhs,
-                                 state.mole_fractions)
+    return rows_met(problem.amount_coefficients, problem.amount_rhs, state.mole_fractions, state.system_amount) and \
+        rows_met(problem.fraction_coefficients, problem.fraction_rhs, state.mole_fractions, 1)
 
 
 @cython.boundscheck(False)
-cdef bint fractions_met(double[:, ::1] coefficients, double[::1] rhs, double[::1] mole_fractions) noexcept:
-    "Whether coefficients . x = rhs holds to NEWTON_RTOL of the sum of the magnitudes of the terms of each row."
+cdef bint rows_met(double[:, ::1] coefficients, double[::1] rhs, double[::1] mole_fractions,
+                   double system_amount) noexcept:
+    """
+    Whether coefficients . (system_amount * x) = rhs holds to NEWTON_RTOL of the sum of the magnitudes of the terms of
+    each row.
+    """
     cdef int row_idx, comp_idx
     cdef double residual, scale, term
     cdef bint met = True
@@ -580,7 +572,7 @@ cdef bint fractions_met(double[:, ::1] coefficients, double[::1] rhs, double[::1
         residual = -rhs[row_idx]
         scale = 0
         for comp_idx in range(mole_fractions.shape[0]):
-            term = coefficients[row_idx, comp_idx] * mole_fractions[comp_idx]
+            term = coefficients[row_idx, comp_idx] * mole_fractions[comp_idx] * system_amount
             residual += term
             scale += fabs(term)
         met = met and fabs(residual) < NEWTON_RTOL * scale
