@@ -158,7 +158,6 @@ class PhaseRecordFactory(object):
         self.nonvacant_elements = sorted([x for x in self.pure_elements if x != 'VA'])
         self.molar_masses = np.array([dbf.refstates[x]['mass'] for x in self.nonvacant_elements], dtype='float')
         self._build_component_basis(v.unpack_components(comps, dbf))
-        parameters = parameters if parameters is not None else {}
         self.models = models
         self.state_variables = sorted(get_state_variables(models=models, conds=state_variables), key=str)
         self.param_symbols, self.param_values = extract_parameters(parameters)

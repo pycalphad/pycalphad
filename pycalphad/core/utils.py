@@ -271,14 +271,15 @@ def extract_parameters(parameters):
 
     Parameters
     ----------
-    parameters : dict
-        Dictionary of parameters
+    parameters : dict or None
+        Dictionary of parameters. None is no parameters.
 
     Returns
     -------
     tuple
         Tuple of parameter symbols (list) and parameter values (parameter_array_length, # parameters)
     """
+    parameters = {} if parameters is None else parameters
     parameter_array_lengths = set()
     for val in parameters.values():
         if isinstance(val, (float, int)):

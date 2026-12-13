@@ -12,7 +12,8 @@ from numpy.testing import assert_allclose
 from pycalphad.codegen.phase_record_factory import PhaseRecordFactory
 from pycalphad.core.constants import MIN_SITE_FRACTION
 from pycalphad.core.polytope import sample
-from pycalphad.core.utils import instantiate_models
+from pycalphad.core.calculate import _compute_phase_values
+from pycalphad.core.utils import instantiate_models, unpack_species
 from pycalphad import ConditionError
 from pycalphad.tests.fixtures import select_database, load_database
 
@@ -559,3 +560,18 @@ def test_calculate_dof_state_variable_width_matches_phase_record(load_database):
     # Leading dims are the supplied state variables (N, T); trailing dim is 'points'.
     n_statevar_dims = res.GM.values.ndim - 1
     assert n_statevar_dims == prf["LIQUID"].num_statevars == len(prf.state_variables)
+
+
+@select_database("alzn_mey.tdb")
+def test_compute_phase_values_without_parameters(load_database):
+    "_compute_phase_values without parameters gives the energies of the database parameters (gh-284)."
+    dbf = load_database()
+    comps = ['AL', 'ZN', 'VA']
+    models = instantiate_models(dbf, comps, ['LIQUID'])
+    phase_records = PhaseRecordFactory(dbf, comps, {v.P: 101325, v.T: 600}, models)
+    points = np.array([[0.3, 0.7], [0.6, 0.4]])
+    values = _compute_phase_values(unpack_species(dbf, comps), {'P': 101325, 'T': 600}, {}, points,
+                                   phase_records['LIQUID'], 'GM', 2)
+    expected = calculate(dbf, comps, 'LIQUID', P=101325, T=600, points=points)
+    assert_allclose(values.GM, expected.GM.values.reshape(values.GM.shape))
+
