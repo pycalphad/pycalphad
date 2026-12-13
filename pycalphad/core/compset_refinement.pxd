@@ -47,27 +47,30 @@ cdef class CompositionSetWork:
     cdef double[::1, :] restoring_factor
     cdef double[:, ::1] constraint_basis
     cdef double[::1] restoring_multipliers
-    cdef void evaluate_constraints(self, CompositionSet compset, double[::1] x) noexcept
-    cdef void evaluate_constraint_jac(self, CompositionSet compset, double[::1] x) noexcept
+    cdef double[::1] no_statevar_change
+    cdef void evaluate_constraints(self, CompositionSet compset, double[::1] x) noexcept nogil
+    cdef void evaluate_constraint_jac(self, CompositionSet compset, double[::1] x) noexcept nogil
     cdef int independent_constraints(self, int num_dof, bint drop) noexcept nogil
-    cdef void evaluate_energy(self, CompositionSet compset, double[::1] x)
+    cdef void evaluate_energy(self, CompositionSet compset, double[::1] x) noexcept nogil
     cdef void evaluate(self, CompositionSet compset, double[::1] x, double[::1] chemical_potentials,
-                       bint curvature_correction)
+                       bint curvature_correction) noexcept nogil
     cdef void invert_with_lower_limits(self, double[::1] y, int num_constituents, bint curvature_correction) noexcept nogil
-    cdef void newton_step(self, double[::1] chemical_potentials, double[::1] delta_statevars)
+    cdef void newton_step(self, double[::1] chemical_potentials, double[::1] delta_statevars) noexcept nogil
 
 cdef bint step_site_fractions(CompositionSet compset, CompositionSetWork csst, double[::1] x, double step_size,
-                              bint exponential_growth)
-cdef double free_energy(CompositionSetWork csst, double[::1] chemical_potentials, double* resolution)
+                              bint exponential_growth) noexcept nogil
+cdef double free_energy(CompositionSetWork csst, double[::1] chemical_potentials, double* resolution) noexcept nogil
 cdef double free_energy_gradient(CompositionSetWork csst, double[::1] chemical_potentials, int k) noexcept nogil
 cdef double slope_of_step(CompositionSetWork csst, double[::1] chemical_potentials) noexcept nogil
-cdef bint is_vacant_lattice(PhaseRecord phase_record, double[::1] site_fractions) noexcept
-cdef bint unbounded_vacant_lattice(PhaseRecord phase_record, double[::1] x)
+cdef bint is_vacant_lattice(PhaseRecord phase_record, double[::1] site_fractions) noexcept nogil
+cdef bint unbounded_vacant_lattice(PhaseRecord phase_record, double[::1] x) noexcept nogil
 cdef double refine_site_fractions(CompositionSetWork csst, CompositionSet compset, double[::1] x,
                                   double[::1] chemical_potentials, const int[::1] absent_elements,
-                                  bint leave_saddle_points=*)
+                                  bint leave_saddle_points=*) noexcept nogil
 cpdef double refine(CompositionSet compset, EquilibriumProblem problem, double[::1] chemical_potentials,
                     bint leave_saddle_points=*)
+cdef double refine_at(CompositionSet compset, EquilibriumProblem problem, double[::1] internal_potentials,
+                      bint leave_saddle_points=*)
 cdef CompositionSetWork take_work(CompositionSet compset, PhaseConditions phase)
 cdef void release_work(CompositionSetWork work)
 cdef dict pool_of_thread()

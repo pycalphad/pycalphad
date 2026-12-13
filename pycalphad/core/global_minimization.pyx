@@ -11,7 +11,7 @@ cimport cython
 from pycalphad.core.composition_set cimport CompositionSet
 from pycalphad.core.grid cimport Grid
 from pycalphad.core.problem cimport EquilibriumProblem, PhaseConditions
-from pycalphad.core.compset_refinement import refine
+from pycalphad.core.compset_refinement cimport refine, refine_at
 from pycalphad.core.tolerances cimport COMP_DIFFERENCE_TOL, COMPOSITION_RESOLUTION, FICTITIOUS_ENERGY, MIN_DRIVING_FORCE, \
     MIN_PHASE_AMOUNT, NEWTON_RTOL
 from pycalphad.core.hyperplane cimport hyperplane
@@ -146,7 +146,7 @@ cdef void add_minima(str phase_name, list composition_sets, EquilibriumProblem p
         if idx < 0:
             break
         compset = grid_composition_set(grid, idx, 0.0)
-        driving_force = refine(compset, problem, chemical_potentials)
+        driving_force = refine_at(compset, problem, chemical_potentials)
         if same_state(compset, driving_force, composition_sets + minima, chemical_potentials) is not None:
             continue
         minima.append(compset)
