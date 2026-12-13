@@ -135,10 +135,6 @@ cdef class CandidateSearch:
         compset.update(site_fractions, amount, self.grid.state_variables)
         return compset
 
-    cpdef double refine(self, CompositionSet compset, double[::1] chemical_potentials):
-        "Minimize the composition set at the chemical potentials (refine). Returns its driving force."
-        return refine(compset, self.problem, chemical_potentials)
-
     def add_candidates(self, list composition_sets, np.ndarray[ndim=1, dtype=np.float64_t] chemical_potentials):
         """
         Add to composition_sets, with zero amount, the minima of the phases that are below the hyperplane of the
@@ -183,9 +179,8 @@ cdef class CandidateSearch:
             if idx < 0:
                 break
             compset = self.new_composition_set(phase_name, site_fractions[idx, :num_dof], 0.0)
-            driving_force = self.refine(compset, chemical_potentials)
-            if same_state(compset, driving_force, composition_sets, chemical_potentials) is not None or \
-                    same_state(compset, driving_force, minima, chemical_potentials) is not None:
+            driving_force = refine(compset, self.problem, chemical_potentials)
+            if same_state(compset, driving_force, composition_sets + minima, chemical_potentials) is not None:
                 continue
             minima.append(compset)
             if driving_force > MIN_DRIVING_FORCE:
@@ -452,7 +447,7 @@ def starting_composition_sets(EquilibriumProblem problem, Grid grid, dict basis_
         # An amount below MIN_PHASE_AMOUNT is the rounding error of zero, for a grid point on the starting hyperplane
         amount = (0 if amount < MIN_PHASE_AMOUNT else amount) * problem.system_amount
         compset = search.new_composition_set(phase_name, grid.site_fractions[point, :num_dof], amount)
-        other = same_state(compset, search.refine(compset, chemical_potentials), composition_sets, chemical_potentials)
+        other = same_state(compset, refine(compset, problem, chemical_potentials), composition_sets, chemical_potentials)
         if other is None:
             composition_sets.append(compset)
         else:

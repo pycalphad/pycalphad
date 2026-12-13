@@ -62,7 +62,7 @@ cdef bint undetermined_potentials_add_nothing(EquilibriumProblem problem, LocalE
             csst = state.cs_states[cs_idx]
             for k in range(csst.delta_y.shape[0]):
                 y = state.dof[cs_idx, problem.num_statevars + k]
-                if csst.mass_jac[el, problem.num_statevars + k] != 0 and at_lower_limit(y) and not csst.absent[k] and \
+                if csst.mass_jac[el, problem.num_statevars + k] != 0 and at_lower_limit(y) and \
                         not y * fabs(free_energy_gradient(csst, state.chemical_potentials, k)) < ALLOWED_PHASE_RESIDUAL:
                     return False
     return True

@@ -126,6 +126,17 @@ def test_sensitivities_to_conditions_are_central_differences(load_database):
         assert_allclose(delta_amounts, (amounts[0] - amounts[1]) / (2 * step), rtol=1e-4, atol=1e-8)
 
 
+@select_database("alzn_mey.tdb")
+def test_sensitivities_are_of_the_current_state_of_the_equilibrium(load_database):
+    "The kept sensitivities of an equilibrium are computed again after its composition sets change."
+    dbf = load_database()
+    _, result = _solve(dbf, {v.N: 1, v.P: 101325, v.T: 550, v.X("ZN"): 0.6})
+    sensitivities = result.sensitivities()
+    assert result.sensitivities() is sensitivities
+    result.composition_sets[0].NP *= 2
+    assert result.sensitivities() is not sensitivities
+
+
 @select_database("cumg_parameters.tdb")
 def test_sensitivities_to_parameters_are_central_differences(load_database):
     "The sensitivities of the chemical potentials of LAVES_C15 + LIQUID to the parameters are central differences."

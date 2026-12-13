@@ -198,8 +198,11 @@ cdef class Equilibrium:
         self._sensitivities = None
 
     def sensitivities(self):
-        "The EquilibriumSensitivities of the equilibrium, computed once and kept."
-        if self._sensitivities is None:
+        """
+        The EquilibriumSensitivities of the equilibrium, kept until the composition sets, the chemical potentials or the
+        parameters of the phases change.
+        """
+        if self._sensitivities is None or not self._sensitivities.describes(self):
             self._sensitivities = EquilibriumSensitivities(self)
         return self._sensitivities
 
@@ -360,10 +363,8 @@ cdef class LocalEquilibriumState:
         self.statevar_below = np.zeros(problem.num_statevars)
         self.statevar_above = np.zeros(problem.num_statevars)
         self.phase_compositions = np.zeros((len(compsets), problem.num_elements))
-        # A composition set of a phase that the absent elements keep from forming is not part of the equilibrium
         self.set_free_stable_compsets(problem, [idx for idx, compset in enumerate(compsets) if not compset.fixed and
-                                                compset.NP > 0 and
-                                                problem.of_phase(compset.phase_record.phase_name).can_form])
+                                                compset.NP > 0])
         self.system_amount = 0
         self.mole_fractions = np.zeros(problem.num_elements)
         for idx in range(len(compsets)):
@@ -523,8 +524,8 @@ cdef class EquilibriumSensitivities:
     the amounts of the composition sets (moles of atoms) and of their site fractions, with the phases held fixed. Where
     the equilibrium does not determine an unknown, the sensitivities are the least-norm solution, and `null_space` has
     the changes of the unknowns that the equilibrium leaves free (rows). Where the change of a condition has no solution,
-    all sensitivities to it are NaN. Each sensitivity checks that the composition sets and chemical potentials of the
-    equilibrium and the parameters of its phases did not change.
+    all sensitivities to it are NaN. The sensitivities are of the composition sets, chemical potentials and parameters
+    of the decomposition (describes).
     """
     def __init__(self, Equilibrium equilibrium):
         cdef LocalEquilibriumState state
@@ -568,14 +569,13 @@ cdef class EquilibriumSensitivities:
                 [compset.NP for compset in equilibrium.composition_sets], np.array(equilibrium.chemical_potentials),
                 [np.array(compset.phase_record.parameters) for compset in equilibrium.composition_sets])
         
-    def check(self, Equilibrium equilibrium):
-        "Raise a ValueError if the composition sets, chemical potentials or parameters changed since the decomposition."
+    def describes(self, Equilibrium equilibrium):
+        "Whether the composition sets, chemical potentials and parameters are those of the decomposition."
         dofs, amounts, potentials, parameters = self._state(equilibrium)
         old_dofs, old_amounts, old_potentials, old_parameters = self.snapshot
-        if not (all(np.array_equal(a, b) for a, b in zip(dofs, old_dofs)) and amounts == old_amounts and
-                np.array_equal(potentials, old_potentials) and
-                all(np.array_equal(a, b) for a, b in zip(parameters, old_parameters))):
-            raise ValueError('The equilibrium changed since its sensitivities were computed')
+        return all(np.array_equal(a, b) for a, b in zip(dofs, old_dofs)) and amounts == old_amounts and \
+            np.array_equal(potentials, old_potentials) and \
+            all(np.array_equal(a, b) for a, b in zip(parameters, old_parameters))
 
     def of_row(self, int row):
         """
