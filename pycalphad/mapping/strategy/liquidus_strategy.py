@@ -165,8 +165,8 @@ class LiquidusStrategy(MapStrategy):
         this map, so the point is solved at these conditions. A node frees all axis variables, and a point on a line
         keeps its value of the first axis variable. A point on a face of the composition domain moves off the face
         (_off_the_face) and keeps its composition of the component of the face. A solve with all axis variables free can
-        end far from point, for example on a metastable part of a monovariant line outside the axis limits. A point of
-        this map is inside the axis limits and is stable.
+        end far from point, for example on a metastable part of a monovariant line outside the axis limits, so a point of
+        this map is inside the axis limits. The direction test of its exit finds a metastable point.
         """
         num_comp_sets = len(point.stable_composition_sets)
         if self.liquid_phase_name not in point.stable_phases or num_comp_sets not in (len(self.axis_vars), len(self.axis_vars) + 1):
@@ -190,9 +190,8 @@ class LiquidusStrategy(MapStrategy):
         new_point = step_results[0]
         new_point.global_conditions = {key: val for key, val in new_point.global_conditions.items() if key in self.conditions}
         axis_data = {"axis_vars": self.axis_vars, "axis_delta": self.axis_delta, "axis_lims": self.axis_lims}
-        if not zchk._check_axis_values_within_limit({av: new_point.get_property(av) for av in self.axis_vars}, axis_data) or \
-                zeq.find_global_min_point(new_point, self.system_info, self.GLOBAL_MIN_PDENS, self.GLOBAL_MIN_TOL) is not None:
-            _log.info(f"Point {point.stable_phases}, {point.global_conditions} is outside the axis limits or metastable at the conditions of this map")
+        if not zchk._check_axis_values_within_limit({av: new_point.get_property(av) for av in self.axis_vars}, axis_data):
+            _log.info(f"Point {point.stable_phases}, {point.global_conditions} is outside the axis limits of this map")
             return False
         return super()._add_starting_point(new_point, direction, force_add)
 
@@ -273,7 +272,7 @@ class LiquidusStrategy(MapStrategy):
         for d in directions:
             if self._exit_already_mapped(exit_point, axis_var, d):
                 continue
-            delta = self._test_direction(exit_point, axis_var, d, node)
+            delta = self._test_direction(exit_point, axis_var, d)
             if delta is not None:
                 _log.info(f"Found direction: {axis_var, d, delta} for point {exit_point.fixed_phases}, {exit_point.free_phases}, {exit_point.global_conditions}")
                 return exit_point, axis_var, d, delta

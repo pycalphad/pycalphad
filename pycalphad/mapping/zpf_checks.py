@@ -35,6 +35,7 @@ Normal checks
     check_axis_values
     check_similar_phase_composition
     check_degenerate_tieline
+    check_circular_loop
 
     These will check whether the step result is valid or
     if not valid, then will modify the zpf line or create
@@ -133,7 +134,7 @@ def simple_check_global_min(step_results: tuple[Point, list[CompositionSet]], **
     tol = kwargs.get("tol", 1e-4)
     system_info = kwargs.get("system_info", None)
     new_point, orig_cs = step_results
-    global_test_point = zeq.find_global_min_point(new_point, system_info, pdens, tol, kwargs.get("known", ()))
+    global_test_point = zeq.find_global_min_point(new_point, system_info, pdens, tol)
 
     if global_test_point is not None:
         _log.info(f"Point is not global minimum. Current CS: {new_point.stable_phases}, new CS: {global_test_point.stable_phases}")
@@ -183,27 +184,8 @@ def _check_axis_values_within_limit(new_point_vars: dict[v.StateVariable, float]
     """
     Checks that axis values are within the axis limits
 
-    NOTE: I think prev_point_vars (unused) and new_point_vars are called this rather
-          than conditions since they are taken from v.StateVariable.compute_property
-          rather than from the global conditions
-
-    NOTE: There were some issues before with X-C systems where a zpf line containing
-          graphite and another stoichiometric phase would stop midway due to the
-          composition of graphite being at X(C)=1
-
-          Adding an offset to slightly extend the axis limits seems to help this issue.
-          Local tests with the Bengt mpea-05 database on all X-C systems (X = Al, Co, Cr, Fe, Ni, Mn)
-          appears to have to have all zpf lines correctly present
-
-          I will also justify this offset with the following:
-            1) Stepping will automatically step the stepping variable to be within axis limits
-            2) For stoichiometric phases at an endmember, finite precision may cause the composition to be slightly above/below 1 (within numerical precision)
-            3) For non-stoichiometric phases, composition will be limited between 0 and 1 due to the constraints in the minimizer
-
     Parameters
     ----------
-    prev_point_vars : dict[v.StateVariable, float]
-        Conditions of last point in zpf line
     new_point_vars : dict[v.StateVariable, float]
         Conditions of new point
     axis_data : dict
@@ -216,10 +198,7 @@ def _check_axis_values_within_limit(new_point_vars: dict[v.StateVariable, float]
     axis_vars, _, axis_lims = axis_data["axis_vars"], axis_data["axis_delta"], axis_data["axis_lims"]
 
     for av in axis_vars:
-        # Allow some leeway below and above the axis limits. See note in docstring for details
-        offset = 1e-6
-
-        if new_point_vars[av] < min(axis_lims[av]) - offset or new_point_vars[av] > max(axis_lims[av]) + offset:
+        if new_point_vars[av] < min(axis_lims[av]) or new_point_vars[av] > max(axis_lims[av]):
             _log.info(f"New point outside axis limits. {av} = {new_point_vars[av]}. Limits = {axis_lims[av]}")
             return False
     return True
@@ -474,12 +453,8 @@ def check_change_in_phases(zpf_line: ZPFLine, step_results: tuple[Point, list[Co
         # By default, assumed the zpf failed. When we successfully find a new node, then we change this
         zpf_line.status = ZPFState.FAILED
 
-        # Make sure the set of phases only change by one
-        # Since we step along a single axis variable, we can only fix one additional phase to satisfy Gibbs phase rule
-        if num_different_phases > 1:
-            _log.info("Number of phases changes by more than one. Failing ZPF line")
-            return None
-
+        # A node fixes one composition set, so there is no node if the phases change by more than one
+        # (zpf_equilibrium.create_node_from_different_points)
         if do_not_create_node:
             new_node = None
         else:

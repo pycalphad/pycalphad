@@ -172,7 +172,8 @@ class IsoplethStrategy(MapStrategy):
                         cs.fixed = True
                         map_utils.update_cs_phase_frac(cs, 0.0)
 
-                    # Minimum phase amount set to 1e-6 (this is to account for pycalphad ignoring all phases with NP=0 when computing deltas and causing indexing issues)
+                    # The free composition sets of an exit have an amount of at least 1e-6. Exits with no amount lose
+                    # boundaries, for example of the field of three liquids of Fe-Mn-S at X(S) = 0.05.
                     for cs, ph_amt in zip(candidate_point._free_composition_sets, phase_NP):
                         cs.fixed = False
                         map_utils.update_cs_phase_frac(cs, np.amax([ph_amt, 1e-6]))
@@ -276,7 +277,7 @@ class IsoplethStrategy(MapStrategy):
         # Axis variable is determined by dot derivative at the point (unlike binary, we know which composition set to fix based off the exit)
         axis_var = _point_slope(exit_point, self.axis_vars, norm)
         for d in directions:
-            av_delta = self._test_direction(exit_point, axis_var, d, node)
+            av_delta = self._test_direction(exit_point, axis_var, d)
             if av_delta is not None:
                 _log.info(f"Found direction: {axis_var, d, av_delta} for point {exit_point.fixed_phases}, {exit_point.free_phases}, {exit_point.global_conditions}")
                 return exit_point, axis_var, d, av_delta

@@ -116,12 +116,9 @@ def update_equilibrium_with_new_conditions(point: Point, new_conditions: dict[v.
 
     # Keep track of original composition sets (these will be updated with the solver, but the original list will remain even if a phase becomes unstable)
     orig_cs = [cs for cs in comp_sets]
-    try:
-        results = local_equilibrium(comp_sets, equilibrium_problem(new_conditions, comp_sets[0].phase_record))
-        comp_sets = results.composition_sets
-        if not results.converged:
-            return None
-    except Exception:
+    results = local_equilibrium(comp_sets, equilibrium_problem(new_conditions, comp_sets[0].phase_record))
+    comp_sets = results.composition_sets
+    if not results.converged:
         return None
 
     # Restore the conditions on the free variables, at their values in the new point
@@ -141,11 +138,11 @@ def _grid(system_info: dict, pdens: int):
                                             for name in phase_records.keys()})
     return grids[pdens]
 
-def _find_global_min_cs(point: Point, system_info: dict, pdens = None, tol = 1e-5, known = ()):
+def _find_global_min_cs(point: Point, system_info: dict, pdens = None, tol = 1e-5):
     """
     The composition set that an equilibrium calculation would add to the point, if any. The candidates are the grid
     points of each phase with the largest driving forces, minimized at the chemical potentials of the point
-    (find_candidates), and the `known` composition sets, minimized in the same way.
+    (find_candidates).
 
     Parameters
     ----------
@@ -157,8 +154,6 @@ def _find_global_min_cs(point: Point, system_info: dict, pdens = None, tol = 1e-
         Sampling density. By default the sampling density of the starting grid of an equilibrium calculation.
     tol : float
         Tolerance for whether a new CS is considered stable
-    known : [CompositionSet]
-        Composition sets near the point, for example the composition sets of the node at the start of the zpf line of the point
 
     Returns
     -------
@@ -172,17 +167,11 @@ def _find_global_min_cs(point: Point, system_info: dict, pdens = None, tol = 1e-
     chemical_potentials = np.array(np.atleast_1d(np.squeeze(point.chemical_potentials)), dtype=np.float64)
     problem = system_info.get("problem") or equilibrium_problem({}, phase_records)
     state_variables = map_utils.get_statevars_array(point.global_conditions, phase_records.state_variables)
-    refined_known = []
-    for known_cs in known:
-        cs = CompositionSet(known_cs.phase_record)
-        cs.update(known_cs.dof[len(state_variables):], 0.0, state_variables)
-        refine(cs, problem, chemical_potentials)
-        refined_known.append(cs)
     grid = _grid(system_info, STARTING_GRID_DENSITY if pdens is None else pdens).at(state_variables)
-    candidates = find_candidates(list(point.stable_composition_sets) + refined_known, problem, chemical_potentials, grid)
+    candidates = find_candidates(list(point.stable_composition_sets), problem, chemical_potentials, grid)
     cs = None
     dG = 0
-    for test_cs in refined_known + candidates:
+    for test_cs in candidates:
         test_dg = potential_sum(chemical_potentials, test_cs.X) - test_cs.energy
         _log.debug(f"Testing phase {test_cs.phase_record.phase_name} with dG={test_dg} for global min.")
         if test_dg > dG:
@@ -196,16 +185,15 @@ def _find_global_min_cs(point: Point, system_info: dict, pdens = None, tol = 1e-
         map_utils.update_cs_phase_frac(cs, 1.0)
         return cs, dG
     
-def find_global_min_point(point: Point, system_info: dict, pdens = None, tol = 1e-5, known = ()):
+def find_global_min_point(point: Point, system_info: dict, pdens = None, tol = 1e-5):
     """
     Checks global min on current point and attempts to find a new point 
     with a new composition set if current point is not global min
 
-    1. Find potential new composition set for global min
+    1. Find potential new composition set for global min (_find_global_min_cs)
     2. If no composition set is found, then return
     3. If composition set is found, check that the new CS doesn't match
-       with a currently stable CS
-    4. Hope that this works on miscibility gaps
+       with a currently stable CS (_detect_degenerate_phase)
 
     Parameters
     ----------
@@ -217,8 +205,6 @@ def find_global_min_point(point: Point, system_info: dict, pdens = None, tol = 1
         Sampling density
     tol : float
         Tolerance for whether a new CS is considered stable
-    known : [CompositionSet]
-        Composition sets that are candidates in addition to the grid points (_find_global_min_cs)
 
     Returns
     -------
@@ -228,21 +214,18 @@ def find_global_min_point(point: Point, system_info: dict, pdens = None, tol = 1
 
     None : if point is global min or global min was unable to be found
     """
-    min_cs_result = _find_global_min_cs(point, system_info, pdens, tol, known)
+    min_cs_result = _find_global_min_cs(point, system_info, pdens, tol)
     if min_cs_result is None:
         return None
-    else:
-        cs, dG = min_cs_result
-        
-        _log.info(f'Global min potentially detected. {point.stable_phases} + {cs.phase_record.phase_name} ({cs}) with dG = {dG}')
-        if _detect_degenerate_phase(point.stable_composition_sets, cs):
-            new_point = Point(point.global_conditions, point.chemical_potentials, point.fixed_composition_sets, point.free_composition_sets)
-            map_utils.update_cs_phase_frac(cs, 1e-6)
-            new_point._free_composition_sets.append(cs)
-            return new_point
-        else:
-            _log.info('Global min was falsely detected. No global min found')
-            return None
+    cs, dG = min_cs_result
+    _log.info(f'Global min potentially detected. {point.stable_phases} + {cs.phase_record.phase_name} ({cs}) with dG = {dG}')
+    if not _detect_degenerate_phase(point.stable_composition_sets, cs):
+        _log.info('Global min was falsely detected. No global min found')
+        return None
+    new_point = Point(point.global_conditions, point.chemical_potentials, point.fixed_composition_sets, point.free_composition_sets)
+    map_utils.update_cs_phase_frac(cs, 1e-6)
+    new_point._free_composition_sets.append(cs)
+    return new_point
 
 def _detect_degenerate_phase(comp_sets: list[CompositionSet], new_cs: CompositionSet):
     """
@@ -357,13 +340,6 @@ def create_node_from_different_points(new_point: Point, orig_cs: list[Compositio
     fixed_cs.fixed = True
     map_utils.update_cs_phase_frac(fixed_cs, 0.0)
 
-    # Set one free CS to NP=1 if all CS are NP=0
-    if (all(cs.NP == 0.0 for cs in new_cs)):
-        for cs in new_cs:
-            if not cs.fixed:
-                map_utils.update_cs_phase_frac(cs, 1.0)
-                break
-
     # Setup conditions and remove axis variable to free it
     solution_cs = [cs for cs in new_cs]
     new_conditions = copy.deepcopy(new_point.global_conditions)
@@ -371,12 +347,9 @@ def create_node_from_different_points(new_point: Point, orig_cs: list[Compositio
         del new_conditions[av]
 
     # Solve equilibrium with fixed CS
-    try:
-        results = local_equilibrium(solution_cs, equilibrium_problem(new_conditions, solution_cs[0].phase_record))
-        solution_cs = results.composition_sets
-        if not results.converged:
-            return None
-    except Exception:
+    results = local_equilibrium(solution_cs, equilibrium_problem(new_conditions, solution_cs[0].phase_record))
+    solution_cs = results.composition_sets
+    if not results.converged:
         return None
 
     # Where the fixed CS has the configuration of another CS of its phase, the two are one state at the critical point of

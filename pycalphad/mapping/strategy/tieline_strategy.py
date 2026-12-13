@@ -260,8 +260,7 @@ class TielineStrategy(MapStrategy):
             - For stepping in a state variable (T or P), this is all the nodes of the step calc
             - For stepping in composition, this is all the 2 phase regions
 
-        When mapping with only composition axes, this is all 2-phase and 3-phase regions,
-        with a global min check to make sure these phase regions are truly the phases they say they are
+        When mapping with only composition axes, this is all 2-phase and 3-phase regions
         """
         self._mapping_complete = False
         if self.num_potential_condition > 0:
@@ -358,13 +357,9 @@ class TielineStrategy(MapStrategy):
                     _log.info(f"Adding node {new_point.fixed_phases}, {new_point.free_phases}, {new_point.global_conditions}")
 
                     # New point will be make with all composition sets as free, since we set
-                    # which CS to fix when finding an exit
+                    # which CS to fix when finding an exit. A point of a step map is a global minimum.
                     free_point = map_utils._generate_point_with_free_cs(new_point)
-
-                    cs_result = zeq._find_global_min_cs(free_point, system_info=self.system_info, pdens=self.GLOBAL_MIN_PDENS, tol=self.GLOBAL_MIN_TOL)
-                    if cs_result is None:
-                        new_node = self._create_node_from_point(free_point, None, None, None)
-                        self.node_queue.add_node(new_node)
+                    self.node_queue.add_node(self._create_node_from_point(free_point, None, None, None))
 
     def _validate_custom_starting_point(self, point: Point, direction: Direction):
         """
@@ -449,7 +444,7 @@ class TielineStrategy(MapStrategy):
         for d in directions:
             if self._exit_already_mapped(exit_point, axis_var, d):
                 return None
-            av_delta = self._test_direction(exit_point, axis_var, d, node)
+            av_delta = self._test_direction(exit_point, axis_var, d)
             if av_delta is not None:
                 _log.info(f"Found direction: {axis_var, d, av_delta} for point {exit_point.fixed_phases}, {exit_point.free_phases}, {exit_point.global_conditions}")
                 return exit_point, axis_var, d, av_delta
@@ -486,7 +481,7 @@ class TielineStrategy(MapStrategy):
         for d in directions:
             if self._exit_already_mapped(exit_point, axis_var, d):
                 return None
-            av_delta = self._test_direction(exit_point, axis_var, d, node)
+            av_delta = self._test_direction(exit_point, axis_var, d)
             if av_delta is not None:
                 _log.info(f"Found direction: {axis_var, d, av_delta} for point {exit_point.fixed_phases}, {exit_point.free_phases}, {exit_point.global_conditions}")
                 return exit_point, axis_var, d, av_delta
