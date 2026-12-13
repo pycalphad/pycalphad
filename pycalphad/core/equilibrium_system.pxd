@@ -28,6 +28,7 @@ cdef LocalEquilibriumWork take_solve_work(int size)
 cdef void release_solve_work(LocalEquilibriumWork work)
 
 cdef class LocalEquilibriumState:
+    cdef double amounts_residual
     cdef public list compsets
     cdef public list cs_states
     cdef double[:, ::1] dof

@@ -363,6 +363,8 @@ def test_eq_stoichiometric_phase_in_binary(load_database):
     # [-130391.1791948, -57247.63510006] and the Ni-rich side: [-138436.02031521, -52420.73042782]
     assert eq.Phase.values.squeeze().tolist() == ["AL3NI5", "", ""]
     assert_allclose(eq.GM, -84676.46413558903)
+    # The chemical potentials of the stoichiometric phase alone are not unique, but no other phase may be stable
+    assert -138436.021 <= eq.MU.values.squeeze()[0] <= -130391.179
 
 def test_eq_issue62_last_component_not_va():
     """
@@ -1924,3 +1926,105 @@ def test_eq_phase_amounts_add_up_to_the_moles_of_the_system(load_database):
     "The amounts of the phases add up to N to rounding error."
     eq = equilibrium(load_database(), ["AL", "TE", "VA"], ["LIQUID"], {v.T: 1300, v.P: 101325, v.N: 1, v.X("TE"): 0.42})
     assert_allclose(np.nansum(eq.NP.values), 1, rtol=0, atol=4 * np.finfo(float).eps)
+
+
+NBNI_DELTA_NBNI8_TDB = """
+ELEMENT NB BCC_A2 92.906 5220.0 36.27 !
+ELEMENT NI FCC_A1 58.69 4787.0 29.796 !
+ELEMENT VA VACUUM 0.0 0.0 0.0 !
+FUNCTION GHSERNB 298.15 -3.5011E-7*T**3 + 0.000203475*T**2 - 26.4711*T*LN(T) + 142.045475*T - 8519.353 + 93399*T**(-1);
+    2750.0 Y -41.77*T*LN(T) + 271.720843*T - 37669.3 + 1.52824E+32*T**(-9); 6000.0 N !
+FUNCTION GHSERNI 273.0 -0.0048407*T**2 - 22.096*T*LN(T) + 117.854*T - 5179.159;
+    1728.0 Y -43.1*T*LN(T) + 279.135*T - 27840.655 + 1.12754E+31*T**(-9); 6000.0 N !
+TYPE_DEFINITION % SEQ * !
+DEFINE_SYSTEM_DEFAULT ELEMENT 2 !
+DEFAULT_COMMAND DEFINE_SYSTEM_ELEMENT VA !
+PHASE DELTA % 3 1.0 1.0 2.0 !
+CONSTITUENT DELTA :NB,NI:NB,NI:NB,NI: !
+PHASE NBNI8 % 2 1.0 8.0 !
+CONSTITUENT NBNI8 :NB:NI: !
+PARAMETER G(DELTA,NB:NB:NB;0) 298.15 4*GHSERNB# + 75531.9589; 6000.0 N !
+PARAMETER G(DELTA,NI:NI:NI;0) 298.15 4*GHSERNI# + 9108.14077; 6000.0 N !
+PARAMETER G(DELTA,NB:NB:NI;0) 298.15 2*GHSERNB# + 2*GHSERNI# - 51972.3634; 6000.0 N !
+PARAMETER G(DELTA,NB:NI:NB;0) 298.15 3*GHSERNB# + GHSERNI# + 44073.1739; 6000.0 N !
+PARAMETER G(DELTA,NB:NI:NI;0) 298.15 8.15289*T*LN(T) - 47.2511071*T - 111189.0 + GHSERNB# + 3*GHSERNI#; 6000.0 N !
+PARAMETER G(DELTA,NI:NB:NB;0) 298.15 3*GHSERNB# + GHSERNI# + 44215.9711; 6000.0 N !
+PARAMETER G(DELTA,NI:NB:NI;0) 298.15 0.1474*T*LN(T) + 8.8536863815839*T - 129712.630565805 + GHSERNB# + 3*GHSERNI#; 6000.0 N !
+PARAMETER G(DELTA,NI:NI:NB;0) 298.15 2*GHSERNB# + 2*GHSERNI# - 51972.3634; 6000.0 N !
+PARAMETER G(DELTA,NB:NB,NI:NI;0) 298.15 -10000; 6000.0 N !
+PARAMETER G(DELTA,NB,NI:NB:NI;0) 298.15 -10000; 6000.0 N !
+PARAMETER G(DELTA,NB,NI:NI:NI;0) 298.15 -5000; 6000.0 N !
+PARAMETER G(DELTA,NI:NB,NI:NI;0) 298.15 -5000; 6000.0 N !
+PARAMETER G(NBNI8,NB:NI;0) 298.15 23.195821*T - 162557.48 + GHSERNB# + 8*GHSERNI#; 6000.0 N !
+"""
+
+
+@pytest.mark.solver
+def test_eq_issue766_near_stoichiometric_chemical_potentials():
+    "Nb-Ni at the ideal compositions of line compound NbNi8 and near-stoichiometric Ni3Nb (DELTA) (gh-766)."
+    # DELTA and NBNI8 of Sun et al., Calphad 82 (2023) 102563
+    wks = Workspace(Database(NBNI_DELTA_NBNI8_TDB), ["NB", "NI", "VA"], ["DELTA", "NBNI8"],
+                    {v.N: 1, v.P: 101325, v.T: 425, v.X("NB"): [1/9, 0.25]})
+    assert_allclose(wks.get(v.NP("NBNI8")), [1, np.nan])
+    assert_allclose(wks.get(v.NP("DELTA")), [np.nan, 1])
+    assert_allclose(wks.get("GM"), [-30122.569, -44994.236484], atol=1e-3)
+    # The chemical potentials of NBNI8 alone are not determined. Those of DELTA are set by its antisites (~1e-12);
+    # expected values from the analytic dilute antisite equilibrium, in which one antisite (3e-15) is below the 1e-14
+    # site fraction floor, which costs ~15 J/mol
+    assert_allclose([wks.get(v.MU("NB"))[1], wks.get(v.MU("NI"))[1]], [-72186.949, -35929.999], atol=50.0)
+
+
+@pytest.mark.solver
+@select_database("TiO-17Yan.tdb")
+def test_eq_dilute_oxygen_in_bcc_titanium(load_database):
+    "BCC titanium with 5 ppm oxygen at 1273.15 K."
+    wks = Workspace(load_database(), ["O", "TI", "VA"], ["BCC_A2"], {v.N: 1, v.P: 1e5, v.T: 1273.15, v.X("O"): 5e-6})
+    assert_allclose(wks.get("GM"), -64211.338, atol=1e-3)
+
+
+ALFESI_COST507_TDB = """
+ELEMENT VA VACUUM 0 0 0 !
+ELEMENT AL FCC_A1 26.982 4577.3 28.322 !
+ELEMENT FE BCC_A2 55.847 4489 27.28 !
+ELEMENT SI DIAMOND_A4 28.085 3217.5 18.82 !
+FUNCTION GHSERAL 298.15 -7976.15+137.093038*T-24.3671976*T*LOG(T)-1.884662E-3*T**2-0.877664E-6*T**3+74092*T**(-1);
+    700.00 Y -11276.24+223.048446*T-38.5844296*T*LOG(T)+18.531982E-3*T**2-5.764227E-6*T**3+74092*T**(-1);
+    933.47 Y -11278.378+188.684153*T-31.748192*T*LOG(T)-1230.524E25*T**(-9); 2900.00 N !
+FUNCTION GHSERFE 298.15 1225.7+124.134*T-23.5143*T*LOG(T)-4.39752E-3*T**2-0.058927E-6*T**3+77359*T**(-1);
+    1811.00 Y -25383.581+299.31255*T-46*T*LOG(T)+2296.03E28*T**(-9); 6000.00 N !
+FUNCTION GHSERSI 298.15 -8162.609+137.236859*T-22.8317533*T*LOG(T)-1.912904E-3*T**2-0.003552E-6*T**3+176667*T**(-1);
+    1687.00 Y -9457.642+167.281367*T-27.196*T*LOG(T)-420.369E28*T**(-9); 3600.00 N !
+TYPE_DEFINITION % SEQ * !
+TYPE_DEFINITION F GES AMEND_PHASE_DESCRIPTION FCC_A1 MAGNETIC -3 0.280 !
+PHASE FCC_A1 %F 2 1 1 !
+CONSTITUENT FCC_A1 :AL,FE,SI:VA: !
+PHASE DIAMOND_A4 % 1 1 !
+CONSTITUENT DIAMOND_A4 :AL,SI: !
+PHASE ALFESI_BETA % 3 14 3 3 !
+CONSTITUENT ALFESI_BETA :AL:FE:SI: !
+PARAMETER G(FCC_A1,AL:VA;0) 298.15 GHSERAL; 6000 N !
+PARAMETER G(FCC_A1,FE:VA;0) 298.15 -236.7+132.416*T-24.6643*T*LOG(T)-3.75752E-3*T**2-0.058927E-6*T**3+77359*T**(-1);
+    1811.00 Y -27097.396+300.25256*T-46*T*LOG(T)+2788.54E28*T**(-9); 6000.00 N !
+PARAMETER TC(FCC_A1,FE:VA;0) 298.15 -201; 6000 N !
+PARAMETER BMAGN(FCC_A1,FE:VA;0) 298.15 -2.1; 6000 N !
+PARAMETER G(FCC_A1,SI:VA;0) 298.15 51000-21.8*T+GHSERSI; 6000 N !
+PARAMETER G(FCC_A1,AL,FE:VA;0) 298.15 -76066.1+18.6758*T; 6000 N !
+PARAMETER G(FCC_A1,AL,FE:VA;1) 298.15 21167.4+1.3398*T; 6000 N !
+PARAMETER G(FCC_A1,AL,SI:VA;0) 298.15 -3143.78+0.39297*T; 6000 N !
+PARAMETER G(FCC_A1,FE,SI:VA;0) 298.15 -125247.7+41.166*T; 6000 N !
+PARAMETER G(FCC_A1,FE,SI:VA;1) 298.15 -142707.6; 6000 N !
+PARAMETER G(FCC_A1,FE,SI:VA;2) 298.15 89907.3; 6000 N !
+PARAMETER G(DIAMOND_A4,AL;0) 298.15 30*T+GHSERAL; 6000 N !
+PARAMETER G(DIAMOND_A4,SI;0) 298.15 GHSERSI; 6000 N !
+PARAMETER G(DIAMOND_A4,AL,SI;0) 298.15 113246.16-47.55509*T; 6000 N !
+PARAMETER G(ALFESI_BETA,AL:FE:SI;0) 298.15 -391310.9+55.847561*T+14*GHSERAL+3*GHSERFE+3*GHSERSI; 6000 N !
+"""
+
+
+@pytest.mark.solver
+def test_eq_dilute_iron_carried_by_a_line_compound():
+    "Al-Si with dilute Fe, almost all of it in the line compound ALFESI_BETA, at 700 K."
+    # FCC_A1, DIAMOND_A4 and ALFESI_BETA of COST507
+    wks = Workspace(Database(ALFESI_COST507_TDB), ["AL", "FE", "SI", "VA"], ["ALFESI_BETA", "DIAMOND_A4", "FCC_A1"],
+                    {v.N: 1, v.P: 101325, v.T: 700, v.X("SI"): 0.19, v.X("FE"): [1e-4, 1e-5]})
+    assert_allclose(wks.get("GM"), [-23496.0764, -23485.7990], atol=1e-3)

@@ -60,17 +60,33 @@ cdef bint undetermined_potentials_add_nothing(EquilibriumProblem problem, LocalE
     return True
 
 
+cdef bint potentials_converged(EquilibriumProblem problem, LocalEquilibriumState state) noexcept:
+    "Whether the Newton step changes each free chemical potential by at most NEWTON_RTOL of its value."
+    cdef int i, el
+    for i in range(problem.free_chempot_indices.shape[0]):
+        el = problem.free_chempot_indices[i]
+        if not fabs(state.work.step[problem.element_columns[el]]) <= NEWTON_RTOL * fabs(state.chemical_potentials[el]):
+            return False
+    return True
+
+
 cdef bint check_convergence(EquilibriumProblem problem, LocalEquilibriumState state):
     """
     Whether the state meets the prescribed amounts, and each stable composition set is on the hyperplane of the
-    chemical potentials and in internal equilibrium with them, within the tolerances.
+    chemical potentials and in internal equilibrium with them, within the tolerances. While the residual of the amounts
+    still decreases and is above its rounding error (SUM_RTOL), the free chemical potentials must also have converged
+    (potentials_converged). The chemical potentials of a phase near a stoichiometric composition follow from dilute
+    constituents, and a residual of the amounts within NEWTON_RTOL can leave them kJ/mol away (gh-766).
     """
+    cdef double previous_residual = state.amounts_residual
     cdef bint mass_residuals_converged = amounts_met(problem, state)
     cdef bint components_present = undetermined_potentials_add_nothing(problem, state)
+    state.amounts_residual = largest_amounts_residual(problem, state)
     return (
         (state.work.largest_internal_step < NEWTON_RTOL) and
         (state.work.largest_phase_residual < ALLOWED_PHASE_RESIDUAL) and
-        mass_residuals_converged and components_present
+        mass_residuals_converged and components_present and
+        (not SUM_RTOL < state.amounts_residual < previous_residual or potentials_converged(problem, state))
     )
 
 
@@ -550,6 +566,32 @@ cdef bint amounts_met(EquilibriumProblem problem, LocalEquilibriumState state) n
     "Whether the system's amounts and mole fractions (LocalEquilibriumState.sum_amounts) are the prescribed ones."
     return rows_met(problem.amount_coefficients, problem.amount_rhs, state.mole_fractions, state.system_amount) and \
         rows_met(problem.fraction_coefficients, problem.fraction_rhs, state.mole_fractions, 1)
+
+
+cdef double largest_amounts_residual(EquilibriumProblem problem, LocalEquilibriumState state) noexcept:
+    "The largest residual of the rows on the amounts and on the fractions (largest_row_residual)."
+    return fmax(largest_row_residual(problem.amount_coefficients, problem.amount_rhs, state.mole_fractions,
+                                     state.system_amount),
+                largest_row_residual(problem.fraction_coefficients, problem.fraction_rhs, state.mole_fractions, 1))
+
+
+@cython.boundscheck(False)
+cdef double largest_row_residual(double[:, ::1] coefficients, double[::1] rhs, double[::1] mole_fractions,
+                                 double system_amount) noexcept:
+    "The largest residual of coefficients . (system_amount * x) = rhs, relative to the sum of the magnitudes of the terms."
+    cdef int row_idx, comp_idx
+    cdef double residual, scale, term
+    cdef double largest = 0
+    for row_idx in range(rhs.shape[0]):
+        residual = -rhs[row_idx]
+        scale = 0
+        for comp_idx in range(mole_fractions.shape[0]):
+            term = coefficients[row_idx, comp_idx] * mole_fractions[comp_idx] * system_amount
+            residual += term
+            scale += fabs(term)
+        if scale > 0:
+            largest = fmax(largest, fabs(residual) / scale)
+    return largest
 
 
 @cython.boundscheck(False)

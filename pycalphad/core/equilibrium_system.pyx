@@ -348,6 +348,7 @@ cdef class LocalEquilibriumState:
         cdef CompositionSet compset
         cdef CompositionSetWork csst
         cdef int idx, comp_idx
+        self.amounts_residual = INFINITY
         self.compsets = compsets
         self.fixed_stable_compset_indices = np.array([i for i, compset in enumerate(compsets) if compset.fixed],
                                                      dtype=np.int32)
