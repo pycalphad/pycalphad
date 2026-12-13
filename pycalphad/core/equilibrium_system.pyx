@@ -668,8 +668,10 @@ cdef class EquilibriumSensitivities:
             idx = self.stable[i]
             rhs[i] = energy_gradients[idx]
             rhs -= self.configuration_weights[idx] @ moved[idx]
-        solutions = np.stack([self._solve(rhs[:, k]) for k in range(num_parameters)], axis=1)
-        return self._deltas(solutions.reshape(self.matrix.shape[1], num_parameters), moved)
+        solutions = np.empty((self.matrix.shape[1], num_parameters))
+        for k in range(num_parameters):
+            solutions[:, k] = self._solve(rhs[:, k])
+        return self._deltas(solutions, moved)
 
     def of_condition(self, str name):
         "The sensitivities (of_row) to the condition of that name, a fixed fraction, amount or combination of potentials."
