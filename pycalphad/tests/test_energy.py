@@ -1811,6 +1811,46 @@ def test_QKTO_multicomponent_extrapolation(load_database):
     assert np.isclose(float(mod.moles("RU").subs(subs_dict)), 0.400, 1e-5)
     assert np.isclose(float(mod.moles("PD").subs(subs_dict)), 0.075, 1e-5)
 
+
+@select_database("Kaye_Pd-Ru-Tc-Mo.dat")
+def test_QKTO_kohler_extrapolation_at_a_corner(load_database):
+    "Liquid Mo with Pd and Tc at the lower limit has the energy G(LIQN, MO) at 1000 K, also where y(MO) rounds to one."
+    dbf = load_database()
+    mod = Model(dbf, ["MO", "PD", "TC"], "LIQN")
+    subs_dict = {v.Y("LIQN", 0, "MO"): 1.0, v.Y("LIQN", 0, "PD"): 1e-14, v.Y("LIQN", 0, "TC"): 1e-14, v.T: 1000.0}
+    check_energy(mod, subs_dict, -14589.489075, mode="sympy", rtol=0, atol=1e-6)
+
+
+def _qkto_excess_of_one_pair(pair, chemical_groups):
+    "The excess energy of LIQN of Mo, Pd and Tc at 1000 K with the Kohler-Toop parameters of one pair only."
+    # A database of its own, because the parameters and chemical groups change
+    dbf = Database(files(pycalphad.tests.databases).joinpath("Kaye_Pd-Ru-Tc-Mo.dat"))
+    pair = tuple(v.Species(name) for name in pair)
+    dbf._parameters.remove((where("phase_name") == "LIQN") & (where("parameter_type") == "QKT") &
+                           (where("constituent_array") != (pair,)))
+    dbf.phases["LIQN"].model_hints["chemical_groups"].update({v.Species(k): g for k, g in chemical_groups.items()})
+    xs = Model(dbf, ["MO", "PD", "TC"], "LIQN").models["xsmix"]
+    def excess(y_mo, y_pd, y_tc):
+        subs = {v.Y("LIQN", 0, "MO"): y_mo, v.Y("LIQN", 0, "PD"): y_pd, v.Y("LIQN", 0, "TC"): y_tc, v.T: 1000.0}
+        return float(xs.subs(subs))
+    return excess
+
+
+@pytest.mark.parametrize("chemical_groups", [{"TC": 2}, {"PD": 2, "TC": 3}])
+def test_QKTO_kohler_type_species_of_another_chemical_group(chemical_groups):
+    "With Tc in a third chemical group, the Mo-Pd term is the binary term at y(MO)/(y(MO) + y(PD)) times (1 - y(TC))**2."
+    excess = _qkto_excess_of_one_pair(("MO", "PD"), chemical_groups)
+    assert excess(0.4 / 0.7, 0.3 / 0.7, 0) != 0
+    assert np.isclose(excess(0.4, 0.3, 0.3), 0.7**2 * excess(0.4 / 0.7, 0.3 / 0.7, 0), rtol=1e-12)
+
+
+def test_QKTO_toop_type_species_of_the_chemical_group_of_one_species():
+    "With Pd in the group of Mo and Tc in another, the Mo-Tc term is the binary term at y(TC), times y(MO)/(1 - y(TC))."
+    excess = _qkto_excess_of_one_pair(("MO", "TC"), {"TC": 2})
+    assert excess(0.7, 0, 0.3) != 0
+    assert np.isclose(excess(0.4, 0.3, 0.3), 0.4 / 0.7 * excess(0.7, 0, 0.3), rtol=1e-12)
+
+
 def test_higher_order_reciprocal_parameter():
     test_tdb = """
     ELEMENT VA   VACUUM                    0.0000E+00  0.0000E+00  0.0000E+00!
