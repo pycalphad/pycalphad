@@ -138,26 +138,20 @@ cdef int fill_rows_of_fixed_values(double[::1,:] equilibrium_matrix, double[::1]
 
 
 cdef void fill_equilibrium_system(double[::1,:] equilibrium_matrix, double[::1] equilibrium_rhs,
-                                  EquilibriumProblem problem, LocalEquilibriumState state, int[::1] free_stable,
-                                  bint dependent_balance):
+                                  EquilibriumProblem problem, LocalEquilibriumState state, int[::1] free_stable):
     """
     Write the equilibrium system at the state, with the free stable composition sets `free_stable`. Every condition is a
     row, and every chemical potential, amount of a stable composition set and state variable is an unknown
     (equilibrium_system_size). The rows are of the stable composition sets (Eq. 60, Sundman et al 2015), then of the
     fixed mole fractions, amounts and combinations of chemical potentials, then of the fixed chemical potentials of
-    single elements, state variables and amounts of fixed composition sets (fill_rows_of_fixed_values). With
-    dependent_balance, the rows of the mole fractions are those of the Newton steps
-    (EquilibriumProblem.balance_coefficients), else those of EquilibriumProblem.condition_names.
+    single elements, state variables and amounts of fixed composition sets (fill_rows_of_fixed_values).
     """
-    cdef double[:, ::1] mole_fraction_coefficients = problem.balance_coefficients if dependent_balance \
-        else problem.fraction_coefficients
-    cdef double[::1] mole_fraction_rhs = problem.balance_rhs if dependent_balance else problem.fraction_rhs
     cdef int i, idx, comp_idx, cond_idx
     cdef int num_elements = problem.num_elements
     cdef int num_present = problem.present_element_indices.shape[0]
     cdef int num_free = free_stable.shape[0]
     cdef int num_stable = num_free + state.fixed_stable_compset_indices.shape[0]
-    cdef int num_fractions = mole_fraction_rhs.shape[0]
+    cdef int num_fractions = problem.fraction_rhs.shape[0]
     cdef int num_amounts = problem.amount_rhs.shape[0]
     cdef int row = num_stable
     cdef double value
@@ -167,9 +161,9 @@ cdef void fill_equilibrium_system(double[::1,:] equilibrium_matrix, double[::1] 
         for cond_idx in range(num_fractions):
             value = 0
             for comp_idx in range(num_elements):
-                value += mole_fraction_coefficients[cond_idx, comp_idx] * state.mole_fractions[comp_idx]
+                value += problem.fraction_coefficients[cond_idx, comp_idx] * state.mole_fractions[comp_idx]
             write_row_prescribed_moles(equilibrium_matrix[row + cond_idx, :], &equilibrium_rhs[row + cond_idx],
-                                       &mole_fraction_coefficients[cond_idx, 0], value, 1 / state.system_amount, problem,
+                                       &problem.fraction_coefficients[cond_idx, 0], value, 1 / state.system_amount, problem,
                                        state, idx, num_present + i, num_stable)
         for cond_idx in range(num_amounts):
             write_row_prescribed_moles(equilibrium_matrix[row + num_fractions + cond_idx, :],
@@ -178,9 +172,9 @@ cdef void fill_equilibrium_system(double[::1,:] equilibrium_matrix, double[::1] 
                                        num_present + i, num_stable)
     # The right-hand side of each combination is the fixed value minus the current value
     for cond_idx in range(num_fractions):
-        value = -mole_fraction_rhs[cond_idx]
+        value = -problem.fraction_rhs[cond_idx]
         for comp_idx in range(num_elements):
-            value += mole_fraction_coefficients[cond_idx, comp_idx] * state.mole_fractions[comp_idx]
+            value += problem.fraction_coefficients[cond_idx, comp_idx] * state.mole_fractions[comp_idx]
         equilibrium_rhs[row + cond_idx] -= value
     row += num_fractions
     for cond_idx in range(num_amounts):
@@ -481,14 +475,13 @@ cdef int equilibrium_system_size(EquilibriumProblem problem, LocalEquilibriumSta
 
 cpdef construct_equilibrium_system(EquilibriumProblem problem, LocalEquilibriumState state, object free_stable=None):
     """
-    The equilibrium system at the state, with the fixed mole fractions in the order of the conditions. The free stable
-    composition sets are `free_stable`, or those of the state.
+    The equilibrium system at the state. The free stable composition sets are `free_stable`, or those of the state.
     """
     cdef int[::1] free = state.free_stable_compset_indices if free_stable is None else np.asarray(free_stable, dtype=np.int32)
     cdef int size = equilibrium_system_size(problem, state, free.shape[0])
     equilibrium_matrix = np.zeros((size, size), order='F')  # Fortran ordering required by call into lapack
     equilibrium_rhs = np.zeros(size)
-    fill_equilibrium_system(equilibrium_matrix, equilibrium_rhs, problem, state, free, False)
+    fill_equilibrium_system(equilibrium_matrix, equilibrium_rhs, problem, state, free)
     return equilibrium_matrix, equilibrium_rhs
 
 

@@ -15,8 +15,6 @@ cdef class EquilibriumProblem:
     cdef readonly double system_amount
     cdef readonly double[:, ::1] fraction_coefficients, amount_coefficients, chempot_coefficients
     cdef readonly double[::1] fraction_rhs, amount_rhs, chempot_rhs
-    cdef readonly double[:, ::1] balance_coefficients
-    cdef readonly double[::1] balance_rhs
     cdef readonly tuple condition_names
     cdef readonly int[::1] fixed_chempot_indices, free_chempot_indices, absent_element_indices
     cdef readonly int[::1] present_element_indices, element_columns

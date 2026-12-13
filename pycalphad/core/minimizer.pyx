@@ -315,7 +315,7 @@ cdef int write_newton_system(EquilibriumProblem problem, LocalEquilibriumState s
         list(range(num_present, num_present + num_free)) + \
         [num_present + num_stable + problem.free_statevar_indices[i] for i in range(problem.free_statevar_indices.shape[0])]
     cdef int size = len(columns)
-    fill_equilibrium_system(full.matrix, full.rhs, problem, state, state.free_stable_compset_indices, True)
+    fill_equilibrium_system(full.matrix, full.rhs, problem, state, state.free_stable_compset_indices)
     subtract_known_unknowns(problem, state, full.matrix, full.rhs, size, solution)
     if state.work is not None:
         release_solve_work(state.work)

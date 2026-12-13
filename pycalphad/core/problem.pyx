@@ -4,67 +4,9 @@ The equilibrium problem at one point: the conditions written over the elements, 
 import numpy as np
 cimport numpy as np
 cimport cython
-from libc.math cimport INFINITY
 from pycalphad.core.constants import COMPOSITION_RESOLUTION
 
 
-cdef int dependent_element(EquilibriumProblem problem) noexcept:
-    "The one element with a free chemical potential that no fixed mole fraction is of, or -1"
-    cdef int i, row, el
-    cdef int dependent = -1
-    for i in range(problem.free_chempot_indices.shape[0]):
-        el = problem.free_chempot_indices[i]
-        for row in range(problem.fraction_rhs.shape[0]):
-            if problem.fraction_coefficients[row, el] != 0:
-                break
-        else:
-            if dependent >= 0:
-                return -1
-            dependent = el
-    return dependent
-
-
-cdef bint is_mole_fraction(const double[::1] coefficients) noexcept:
-    "Whether a row is the mole fraction of one element, with a largest coefficient of one and a next largest of zero"
-    cdef double largest = -INFINITY
-    cdef double second_largest = -INFINITY
-    cdef int k
-    for k in range(coefficients.shape[0]):
-        if coefficients[k] > largest:
-            second_largest = largest
-            largest = coefficients[k]
-        elif coefficients[k] > second_largest:
-            second_largest = coefficients[k]
-    return largest == 1 and second_largest == 0
-
-
-cdef void use_dependent_balance(EquilibriumProblem problem):
-    """
-    If the mole fractions of all elements but one are fixed, the Newton steps use the balance of that dependent element
-    in place of the balance of the element with the largest fixed fraction. Then the balance of a dilute dependent
-    element has its own relative precision, and the largest fraction follows from the other fractions to the same
-    relative precision. A present element with a fixed chemical potential has a free mole fraction, and then the
-    dependent element does not have 1 - total.
-    """
-    cdef double[::1] rhs = problem.fraction_rhs
-    cdef int dependent = dependent_element(problem)
-    cdef int largest_row = 0
-    cdef int row
-    cdef double total = 0
-    cdef bint mole_fractions = problem.chempot_rhs.shape[0] == 0 and problem.fixed_chempot_indices.shape[0] == 0
-    for row in range(rhs.shape[0]):
-        mole_fractions = mole_fractions and is_mole_fraction(problem.fraction_coefficients[row])
-        total += rhs[row]
-        if rhs[row] > rhs[largest_row]:
-            largest_row = row
-    if 0 < rhs.shape[0] == problem.free_chempot_indices.shape[0] - 1 and dependent >= 0 and mole_fractions \
-            and 1 - total < rhs[largest_row]:
-        problem.balance_coefficients[largest_row, :] = 0
-        problem.balance_coefficients[largest_row, dependent] = 1
-        problem.balance_rhs[largest_row] = 1 - total
-
-
-@cython.boundscheck(False)
 cdef bint holds_absent_element(PhaseRecord phase_record, int i, const int[::1] absent_elements) noexcept:
     cdef int k
     for k in range(absent_elements.shape[0]):
@@ -223,9 +165,6 @@ cdef class EquilibriumProblem:
         self.fixed_statevar_values = fixed_statevar_values
         self.free_statevar_indices = np.setdiff1d(np.arange(num_statevars), fixed_statevar_indices).astype(np.int32)
         self.system_amount = system_amount
-        self.balance_coefficients = np.array(fraction_coefficients)
-        self.balance_rhs = np.array(fraction_rhs)
-        use_dependent_balance(self)
         self.phases = {} if phases is None else phases
 
     def __reduce__(self):
