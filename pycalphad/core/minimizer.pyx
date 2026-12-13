@@ -117,7 +117,7 @@ cpdef bint minimize(EquilibriumProblem problem, LocalEquilibriumState state, int
                 continue
             if not add_metastable_phase(problem, state, True):
                 converged = True
-                release_unneeded_amounts(problem, state)
+                merge_same_compositions(problem, state)
                 scale_to_system_amount(problem, state)
                 break
         elif not (replace_unreachable_phase(problem, state, solution) or remove_depleted_phase(problem, state, solution.x)):
@@ -592,111 +592,40 @@ cpdef bint fractions_met(double[:, ::1] coefficients, double[::1] rhs, double[::
 
 
 @cython.boundscheck(False)
-cdef double condition_term(EquilibriumProblem problem, CompositionSetWork csst, int row) noexcept:
+cdef void merge_same_compositions(EquilibriumProblem problem, LocalEquilibriumState state):
     """
-    The term of one formula unit of a composition set in a prescribed amount (the first rows) or mole fraction. With M
-    the moles of a formula unit, the term of c.n = rhs is c.M, and the term of c.x = rhs is c.M - rhs sum(M), which
-    cancels to rounding error at the prescribed composition.
+    Of two free composition sets with the same mole fractions, the one with the larger amount takes the amount of the
+    other: the conditions do not tell their amounts apart. Mole fractions are the same to NEWTON_RTOL relative to their
+    size, which is the resolution of the conditions, or to COMPOSITION_RESOLUTION. Examples are two orderings of a phase
+    with equivalent sublattices and two phases of a database that describe the same phase.
     """
-    cdef int num_amounts = problem.amount_rhs.shape[0]
-    cdef int comp_idx
-    cdef double moles = 0
-    cdef double term = 0
-    cdef double scale
-    if row < num_amounts:
-        for comp_idx in range(problem.num_elements):
-            term += problem.amount_coefficients[row, comp_idx] * csst.masses[comp_idx]
-        return term
-    for comp_idx in range(problem.num_elements):
-        moles += csst.masses[comp_idx]
-    term = -problem.fraction_rhs[row - num_amounts] * moles
-    scale = fabs(term)
-    for comp_idx in range(problem.num_elements):
-        term += problem.fraction_coefficients[row - num_amounts, comp_idx] * csst.masses[comp_idx]
-        scale += fabs(problem.fraction_coefficients[row - num_amounts, comp_idx] * csst.masses[comp_idx])
-    return 0 if fabs(term) < SUM_RTOL * scale else term
-
-
-@cython.boundscheck(False)
-cdef double condition_scale(EquilibriumProblem problem, LocalEquilibriumState state, int row) noexcept:
-    "The sum of the magnitudes of the terms of a prescribed amount or mole fraction in the system, as in amounts_met"
-    cdef int num_amounts = problem.amount_rhs.shape[0]
-    cdef int comp_idx
-    cdef double scale = 0
-    for comp_idx in range(problem.num_elements):
-        if row < num_amounts:
-            scale += fabs(problem.amount_coefficients[row, comp_idx] * state.mole_fractions[comp_idx])
-        else:
-            scale += fabs(problem.fraction_coefficients[row - num_amounts, comp_idx] * state.mole_fractions[comp_idx])
-    return scale * state.system_amount
-
-
-@cython.boundscheck(False)
-cdef void write_amounts_system(EquilibriumProblem problem, LocalEquilibriumState state, list others, double[::1, :] matrix,
-                               double[::1] amounts):
-    """
-    The prescribed amounts and mole fractions as rows that are linear in the amounts of the composition sets `others`,
-    with the parts of the composition sets with fixed amounts on the right-hand side. Each row is scaled as in
-    amounts_met.
-    """
-    cdef int num_amounts = problem.amount_rhs.shape[0]
-    cdef int row, j, idx
-    cdef double term, scale
-    cdef list columns = others + list(state.fixed_stable_compset_indices)
-    for row in range(matrix.shape[0]):
-        amounts[row] = problem.amount_rhs[row] if row < num_amounts else 0
-        for j, idx in enumerate(columns):
-            term = condition_term(problem, state.cs_states[idx], row)
-            if j < len(others):
-                matrix[row, j] = term
+    cdef CompositionSetWork csst, other
+    cdef int i, j, comp_idx, idx, other_idx
+    cdef double x, other_x, moles, other_moles
+    cdef bint same
+    for i in range(state.free_stable_compset_indices.shape[0]):
+        idx = state.free_stable_compset_indices[i]
+        csst = state.cs_states[idx]
+        for j in range(i + 1, state.free_stable_compset_indices.shape[0]):
+            other_idx = state.free_stable_compset_indices[j]
+            other = state.cs_states[other_idx]
+            same = True
+            for comp_idx in range(problem.num_elements):
+                x = csst.masses[comp_idx] / csst.moles_normalization
+                other_x = other.masses[comp_idx] / other.moles_normalization
+                same = same and (fabs(x - other_x) < COMPOSITION_RESOLUTION or
+                                 fabs(x - other_x) < NEWTON_RTOL * fmax(x, other_x))
+            if not same:
+                continue
+            moles = state.phase_amt[idx] * csst.moles_normalization
+            other_moles = state.phase_amt[other_idx] * other.moles_normalization
+            if moles >= other_moles:
+                state.phase_amt[idx] = (moles + other_moles) / csst.moles_normalization
+                state.phase_amt[other_idx] = 0
             else:
-                amounts[row] -= state.phase_amt[idx] * term
-        scale = condition_scale(problem, state, row)
-        for j in range(len(others) if scale > 0 else 0):
-            matrix[row, j] /= scale
-        if scale > 0:
-            amounts[row] /= scale
-
-
-@cython.boundscheck(False)
-cdef void release_unneeded_amounts(EquilibriumProblem problem, LocalEquilibriumState state):
-    """
-    Composition sets that the conditions do not need get zero amount, and their rows keep the chemical potentials on
-    their hyperplanes. Repeatedly, if the other composition sets meet the prescribed amounts without the composition
-    set with the least amount, the conditions cannot distinguish its amount from zero or do not determine it. Examples
-    are 1e-10 of a neighbour of a stoichiometric phase whose composition is given to ten digits, and two orderings of a
-    phase with equivalent sublattices.
-    """
-    cdef int num_rows = problem.amount_rhs.shape[0] + problem.fraction_rhs.shape[0]
-    cdef int num_stable = state.stable_compset_indices.shape[0]
-    cdef int j, idx, least
-    cdef bint needed
-    cdef list others
-    cdef double[::1] previous = np.array(state.phase_amt)
-    cdef double[::1, :] matrix = np.zeros((num_rows, num_stable), order='F')
-    cdef double[::1] amounts = np.zeros(num_rows + num_stable)
-    while True:
-        others = [idx for idx in state.free_stable_compset_indices if state.phase_amt[idx] > 0]
-        if len(others) < 2:
-            break
-        least = others[0]
-        for idx in others:
-            if state.phase_amt[idx] < state.phase_amt[least]:
-                least = idx
-        others.remove(least)
-        write_amounts_system(problem, state, others, matrix, amounts)
-        lstsq(&matrix[0, 0], num_rows, len(others), &amounts[0], num_rows * DBL_EPSILON, False)
-        needed = False
-        for j, idx in enumerate(others):
-            needed = needed or not amounts[j] >= 0
-            state.phase_amt[idx] = amounts[j]
-        state.phase_amt[least] = 0
-        state.sum_amounts()
-        if needed or not (state.system_amount > 0 and amounts_met(problem, state)):
-            state.phase_amt[:] = previous
-            state.sum_amounts()
-            break
-        previous[:] = state.phase_amt
+                state.phase_amt[other_idx] = (moles + other_moles) / other.moles_normalization
+                state.phase_amt[idx] = 0
+    state.sum_amounts()
 
 
 @cython.boundscheck(False)
