@@ -713,6 +713,22 @@ cdef bint unbounded_vacant_lattice(PhaseRecord phase_record, double[::1] x):
 
 
 @cython.boundscheck(False)
+cdef int trial_step(CompositionSetWork csst, CompositionSet compset, double[::1] x, double[::1] y, double step_size,
+                    bint in_log, double[::1] chemical_potentials, double* trial_energy, double* resolution):
+    """
+    G - mu.N in `trial_energy`, with its resolution, after a step of step_size along csst.delta_y (in ln(y) if in_log)
+    from y into x (step_site_fractions). Returns -1 if the step leaves a vacant lattice with no bound on its energy
+    (unbounded_vacant_lattice), else whether the step is feasible.
+    """
+    cdef bint feasible = step_site_fractions(compset, csst, x, step_size, in_log)
+    if is_vacant_lattice(compset.phase_record, y) and unbounded_vacant_lattice(compset.phase_record, x):
+        return -1
+    csst.evaluate(compset, x, chemical_potentials, True)
+    trial_energy[0] = free_energy(csst, chemical_potentials, resolution)
+    return feasible
+
+
+@cython.boundscheck(False)
 cdef bint newton_line_search(CompositionSetWork csst, CompositionSet compset, double[::1] x, double[::1] y,
                              double[::1] chemical_potentials, double* energy):
     """
@@ -723,14 +739,12 @@ cdef bint newton_line_search(CompositionSetWork csst, CompositionSet compset, do
     cdef double slope = slope_of_step(csst, chemical_potentials)
     cdef double step_size = 1
     cdef double trial_energy, resolution
-    cdef bint feasible
+    cdef int feasible
     cdef double SMALLEST_STEP = 1e-10
     while step_size > SMALLEST_STEP:
-        feasible = step_site_fractions(compset, csst, x, step_size, True)
-        if is_vacant_lattice(compset.phase_record, y) and unbounded_vacant_lattice(compset.phase_record, x):
+        feasible = trial_step(csst, compset, x, y, step_size, True, chemical_potentials, &trial_energy, &resolution)
+        if feasible < 0:
             return False
-        csst.evaluate(compset, x, chemical_potentials, True)
-        trial_energy = free_energy(csst, chemical_potentials, &resolution)
         if feasible and trial_energy <= energy[0] + SUFFICIENT_DECREASE * step_size * slope + resolution:
             energy[0] = trial_energy
             return True
@@ -750,8 +764,7 @@ cdef bint negative_curvature_search(CompositionSetWork csst, CompositionSet comp
     cdef int num_dof = csst.delta_y.shape[0]
     cdef double largest_step = 0
     cdef double step_size, trial_energy, resolution
-    cdef int k, side
-    cdef bint feasible
+    cdef int k, side, feasible
     cdef double NEGATIVE_CURVATURE_STEP = 0.1
     for k in range(num_dof):
         largest_step = fmax(largest_step, fabs(csst.negative_curvature_step[k]))
@@ -759,11 +772,9 @@ cdef bint negative_curvature_search(CompositionSetWork csst, CompositionSet comp
     for side in range(2):
         step_size = NEGATIVE_CURVATURE_STEP / largest_step
         while step_size * largest_step > NEWTON_RTOL:
-            feasible = step_site_fractions(compset, csst, x, step_size, False)
-            if is_vacant_lattice(compset.phase_record, y) and unbounded_vacant_lattice(compset.phase_record, x):
+            feasible = trial_step(csst, compset, x, y, step_size, False, chemical_potentials, &trial_energy, &resolution)
+            if feasible < 0:
                 break
-            csst.evaluate(compset, x, chemical_potentials, True)
-            trial_energy = free_energy(csst, chemical_potentials, &resolution)
             if feasible and trial_energy < energy[0] - resolution:
                 energy[0] = trial_energy
                 return True

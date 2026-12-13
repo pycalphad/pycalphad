@@ -692,6 +692,22 @@ cdef int ratio_test(EquilibriumProblem problem, LocalEquilibriumState state, lis
     return leaving_cs_idx
 
 
+cdef bint enter_composition_set(EquilibriumProblem problem, LocalEquilibriumState state, list stable, int entering_idx,
+                                bint replace):
+    """
+    Make the composition set stable with the free composition sets in `stable`. With `replace`, it takes the place of
+    the composition set that the ratio test selects (ratio_test). Returns False if no composition set can leave.
+    """
+    cdef int leaving_idx
+    if replace:
+        leaving_idx = ratio_test(problem, state, stable, entering_idx)
+        if leaving_idx < 0:
+            return False
+        stable.remove(leaving_idx)
+    state.set_free_stable_compsets(problem, stable + [entering_idx])
+    return True
+
+
 cdef bint replace_unreachable_phase(EquilibriumProblem problem, LocalEquilibriumState state):
     """
     If the solution leaves stable composition sets off the hyperplane, their compositions are linearly dependent and
@@ -699,7 +715,7 @@ cdef bint replace_unreachable_phase(EquilibriumProblem problem, LocalEquilibrium
     phase. The composition set furthest below the hyperplane then enters by the ratio test (ratio_test). Returns whether
     a composition set left.
     """
-    cdef int i, leaving_idx
+    cdef int i
     cdef int lowest = 0
     cdef double largest_distance = 0
     cdef list stable = list(state.free_stable_compset_indices)
@@ -709,13 +725,7 @@ cdef bint replace_unreachable_phase(EquilibriumProblem problem, LocalEquilibrium
             lowest = i
     if largest_distance < ALLOWED_PHASE_RESIDUAL or len(stable) < 2:
         return False
-    entering_idx = stable.pop(lowest)
-    leaving_idx = ratio_test(problem, state, stable, entering_idx)
-    if leaving_idx < 0:
-        return False
-    stable.remove(leaving_idx)
-    state.set_free_stable_compsets(problem, stable + [entering_idx])
-    return True
+    return enter_composition_set(problem, state, stable, stable.pop(lowest), True)
 
 
 cdef bint add_metastable_phase(EquilibriumProblem problem, LocalEquilibriumState state, bint refined):
@@ -728,7 +738,7 @@ cdef bint add_metastable_phase(EquilibriumProblem problem, LocalEquilibriumState
     hyperplane moves above it, because the others possibly cannot meet the conditions without it.
     """
     cdef int MAX_TIMES_COMPSET_ADDED = 4
-    cdef int idx, leaving_idx
+    cdef int idx
     cdef int entering_idx = -1
     cdef double driving_force, resolution
     cdef double largest_driving_force = MIN_DRIVING_FORCE
@@ -754,13 +764,8 @@ cdef bint add_metastable_phase(EquilibriumProblem problem, LocalEquilibriumState
         if driving_force > largest_driving_force:
             largest_driving_force = driving_force
             entering_idx = idx
-    if entering_idx < 0:
+    if entering_idx < 0 or not enter_composition_set(problem, state, stable, entering_idx,
+                                                     len(stable) >= state.max_num_free_stable_phases):
         return False
-    if len(stable) >= state.max_num_free_stable_phases:
-        leaving_idx = ratio_test(problem, state, stable, entering_idx)
-        if leaving_idx < 0:
-            return False
-        stable.remove(leaving_idx)
     state.times_compset_added[entering_idx] += 1
-    state.set_free_stable_compsets(problem, stable + [entering_idx])
     return True
