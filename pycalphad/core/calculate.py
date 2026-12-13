@@ -5,6 +5,7 @@ property surface of a system.
 
 import itertools
 import warnings
+import weakref
 from collections import OrderedDict
 from collections.abc import Mapping
 import numpy as np
@@ -78,17 +79,30 @@ def starting_grids(phase_records, conditions, calc_opts=None):
                                                           STARTING_GRID_LINE_POINTS)
     plc_shape = tuple(len(values) for values in phase_local_conditions.values())
     grids = {}
+    kept = _BASE_GRIDS.get(phase_records, {})
+    arranged = {}
     for plc_index in np.ndindex(plc_shape):
         configurations = {}
         for name, points in phase_points.items():
             points = np.atleast_2d(points)
             configurations[name] = points[plc_index] if points.ndim > 2 else points
-        base = Grid(phase_records, configurations)
+        key = tuple((name, id(points)) for name, points in configurations.items())
+        base = kept.get(key)
+        if base is None or any(base.configurations[name] is not points for name, points in configurations.items()):
+            base = Grid(phase_records, configurations)
+        arranged[key] = base
         statevar_values = [np.atleast_1d(conditions[statevar]) for statevar in state_variables]
         for statevar_index in np.ndindex(tuple(len(values) for values in statevar_values)):
             grids[plc_index + statevar_index] = base.at([values[idx] for idx, values in zip(statevar_index,
                                                                                             statevar_values)])
+    _BASE_GRIDS[phase_records] = arranged
     return grids
+
+
+# The grids of the last starting_grids call of each phase record factory, by the identities of their configuration
+# arrays, which the grids keep. The samples of sampling.sample_phase_record are kept arrays, so a calculation under
+# other state variables or conditions does not arrange the grid again.
+_BASE_GRIDS = weakref.WeakKeyDictionary()
 
 
 def _repeated(array, shape):

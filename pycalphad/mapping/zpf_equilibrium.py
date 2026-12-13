@@ -138,6 +138,17 @@ def _grid(system_info: dict, pdens: int):
                                             for name in phase_records.keys()})
     return grids[pdens]
 
+def _grid_at(system_info: dict, pdens: int, state_variables):
+    """
+    The grid of the global minimum check at the state variables. The grid of the last state variables is kept, because
+    the steps of a map at a fixed temperature, such as an isothermal section, share it.
+    """
+    key = (pdens, tuple(np.asarray(state_variables, dtype=np.float64)))
+    last = system_info.get("grid_at")
+    if last is None or last[0] != key:
+        last = system_info["grid_at"] = (key, _grid(system_info, pdens).at(state_variables))
+    return last[1]
+
 def _find_global_min_cs(point: Point, system_info: dict, pdens = None, tol = 1e-5):
     """
     The composition set that an equilibrium calculation would add to the point, if any. The candidates are the grid
@@ -167,7 +178,7 @@ def _find_global_min_cs(point: Point, system_info: dict, pdens = None, tol = 1e-
     chemical_potentials = np.array(np.atleast_1d(np.squeeze(point.chemical_potentials)), dtype=np.float64)
     problem = system_info.get("problem") or equilibrium_problem({}, phase_records)
     state_variables = map_utils.get_statevars_array(point.global_conditions, phase_records.state_variables)
-    grid = _grid(system_info, STARTING_GRID_DENSITY if pdens is None else pdens).at(state_variables)
+    grid = _grid_at(system_info, STARTING_GRID_DENSITY if pdens is None else pdens, state_variables)
     candidates = find_candidates(list(point.stable_composition_sets), problem, chemical_potentials, grid)
     cs = None
     dG = 0
