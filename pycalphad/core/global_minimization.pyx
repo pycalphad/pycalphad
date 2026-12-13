@@ -283,7 +283,6 @@ cdef bint at_fixed_chemical_potential(list composition_sets, EquilibriumProblem 
     MAX_STEPS = 50
     POTENTIAL_TOLERANCE = 1e-2  # J/mol
     MINIMUM_COMPOSITION = 1e-10
-    cdef CompositionSet compset
     cdef Equilibrium result
     element = problem.fixed_chempot_indices[0]
     target = problem.fixed_chempot_values[0]
@@ -291,10 +290,7 @@ cdef bint at_fixed_chemical_potential(list composition_sets, EquilibriumProblem 
              if sorted(problem.fraction_coefficients[row])[-2:] == [0, 1]]
     cdef double lower = MINIMUM_COMPOSITION
     upper = 1 - MINIMUM_COMPOSITION - sum(problem.fraction_rhs[row] for row in plain)
-    moles = np.zeros(problem.num_elements)
-    for compset in composition_sets:
-        if compset.NP != 0 or compset.fixed:
-            moles += compset.NP * np.asarray(compset.X)
+    moles = sum(compset.NP * np.asarray(compset.X) for compset in composition_sets)
     mole_fraction = max(float(moles[element] / moles.sum()), lower)
     for _ in range(MAX_STEPS):
         result = global_equilibrium_from(composition_sets, closed_problem(problem, element, mole_fraction), grid, {})
