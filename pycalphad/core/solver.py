@@ -1,7 +1,7 @@
 import numpy as np
 from collections import namedtuple
 from pycalphad.core.minimizer import minimize
-from pycalphad.core.equilibrium_system import SystemState
+from pycalphad.core.equilibrium_system import LocalEquilibriumState
 from pycalphad.core.condition_rows import equilibrium_problem, set_phase_local_conditions
 
 SolverResult = namedtuple('SolverResult', ['converged', 'x', 'chemical_potentials'])
@@ -74,9 +74,10 @@ class Solver(SolverBase):
             print(f"Solver: Attempting to solve system at conditions {conditions} with starting point: {composition_sets}")
         problem = self.get_system_spec(composition_sets, conditions)
         num_statevars = len(composition_sets[0].phase_record.state_variables)
-        state = SystemState(problem, composition_sets)
+        state = LocalEquilibriumState(problem, composition_sets)
         converged = minimize(problem, state, self.options.get("max_iterations", 100))
         state.update_composition_sets(problem)
+        state.release()
 
         if self.remove_metastable:
             # A composition set can be in the equilibrium with zero amount, where its row keeps the chemical potentials

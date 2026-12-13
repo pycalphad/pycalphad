@@ -1467,7 +1467,7 @@ def test_eq_charged_phase_negative_phase_amount_zero_division(load_database):
     composition set had a positive amount; once one sat at or slipped below
     MIN_PHASE_AMOUNT the allowable step could go negative, walking phase
     amounts backward and leaving the only stable compset with a tiny negative
-    amount. SystemState.recompute then skipped it (phase_amt > 0), giving
+    amount. LocalEquilibriumState.recompute then skipped it (phase_amt > 0), giving
     system_amount == 0 exactly and nan mole fractions, and
     write_row_fixed_mole_fraction raised ZeroDivisionError dividing by the
     system amount.

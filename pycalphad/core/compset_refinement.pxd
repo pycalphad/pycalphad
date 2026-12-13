@@ -10,7 +10,8 @@ cdef inline bint at_lower_limit(double site_fraction) noexcept nogil:
     return site_fraction - MIN_SITE_FRACTION <= MIN_SITE_FRACTION
 
 
-cdef class CompsetState:
+cdef class CompositionSetWork:
+    cdef readonly tuple shape
     cdef double energy
     cdef double[::1] energy_view
     cdef double[::1] grad
@@ -52,16 +53,18 @@ cdef class CompsetState:
     cdef void invert_with_lower_limits(self, double[::1] y, int num_constituents, bint curvature_correction) noexcept nogil
     cdef void newton_step(self, double[::1] chemical_potentials, double[::1] delta_statevars)
 
-cdef bint step_site_fractions(CompositionSet compset, CompsetState csst, double[::1] x, double step_size,
+cdef bint step_site_fractions(CompositionSet compset, CompositionSetWork csst, double[::1] x, double step_size,
                               bint exponential_growth)
-cdef double free_energy(CompsetState csst, double[::1] chemical_potentials, double* resolution)
-cdef double free_energy_gradient(CompsetState csst, double[::1] chemical_potentials, int k) noexcept nogil
-cdef double slope_of_step(CompsetState csst, double[::1] chemical_potentials) noexcept nogil
+cdef double free_energy(CompositionSetWork csst, double[::1] chemical_potentials, double* resolution)
+cdef double free_energy_gradient(CompositionSetWork csst, double[::1] chemical_potentials, int k) noexcept nogil
+cdef double slope_of_step(CompositionSetWork csst, double[::1] chemical_potentials) noexcept nogil
 cdef bint is_vacant_lattice(PhaseRecord phase_record, double[::1] site_fractions) noexcept
 cdef bint unbounded_vacant_lattice(PhaseRecord phase_record, double[::1] x)
-cdef double refine_site_fractions(CompsetState csst, CompositionSet compset, double[::1] x,
+cdef double refine_site_fractions(CompositionSetWork csst, CompositionSet compset, double[::1] x,
                                   double[::1] chemical_potentials, const int[::1] fixed_constituents,
                                   const int[::1] absent_elements)
-cpdef double refine(CompositionSet compset, double[::1] chemical_potentials, const int[::1] absent_elements,
-                    CompsetState work=*)
-cdef double largest_relative_step(CompsetState csst, double[::1] y) noexcept nogil
+cpdef double refine(CompositionSet compset, double[::1] chemical_potentials, const int[::1] absent_elements)
+cdef CompositionSetWork take_work(CompositionSet compset)
+cdef void release_work(CompositionSetWork work)
+cdef dict pool_of_thread()
+cdef double largest_relative_step(CompositionSetWork csst, double[::1] y) noexcept nogil

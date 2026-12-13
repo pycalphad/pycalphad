@@ -1,5 +1,6 @@
 "One composition set at fixed chemical potentials: its phase matrix, Newton steps and minimization (refine)."
 cimport cython
+import threading
 import numpy as np
 cimport numpy as np
 from pycalphad.core.composition_set cimport CompositionSet
@@ -123,7 +124,7 @@ cdef void compute_phase_matrix(double[:, ::1] phase_matrix, double[:, ::1] hess,
 
 
 @cython.boundscheck(False)
-cdef void compute_free_mass_jac(CompsetState csst, int num_statevars) noexcept nogil:
+cdef void compute_free_mass_jac(CompositionSetWork csst, int num_statevars) noexcept nogil:
     "The moles that each constituent adds, without the part along the constraints, which no step of the site fractions has."
     cdef int comp_idx, i, j
     cdef int num_dof = csst.free_mass_jac.shape[1]
@@ -140,7 +141,7 @@ cdef void compute_free_mass_jac(CompsetState csst, int num_statevars) noexcept n
 
 
 @cython.boundscheck(False)
-cdef void compute_gradient(CompsetState csst, int num_statevars, double[::1] chemical_potentials) noexcept nogil:
+cdef void compute_gradient(CompositionSetWork csst, int num_statevars, double[::1] chemical_potentials) noexcept nogil:
     "The gradient of G - mu.N in the site fractions in c_G, and the sum of the magnitudes of its terms in gradient_scale."
     cdef int comp_idx, i
     for i in range(csst.c_G.shape[0]):
@@ -152,7 +153,7 @@ cdef void compute_gradient(CompsetState csst, int num_statevars, double[::1] che
 
 
 @cython.boundscheck(False)
-cdef void compute_responses(CompsetState csst, int num_statevars) noexcept nogil:
+cdef void compute_responses(CompositionSetWork csst, int num_statevars) noexcept nogil:
     "The terms of the site fraction step of Eq. 43, Sundman 2015, from the inverse phase matrix, and the moles."
     cdef int num_dof = csst.c_G.shape[0]
     cdef int comp_idx, i, j, statevar_idx
@@ -179,7 +180,7 @@ cdef void compute_responses(CompsetState csst, int num_statevars) noexcept nogil
 
 
 @cython.boundscheck(False)
-cdef void keep_at_lower_limit(CompsetState csst, double[::1] y, double[::1] chemical_potentials) noexcept nogil:
+cdef void keep_at_lower_limit(CompositionSetWork csst, double[::1] y, double[::1] chemical_potentials) noexcept nogil:
     """
     A site fraction at its lower limit keeps only its response to a change of the chemical potentials if it is held
     (invert_with_lower_limits) or if the step would lower it.
@@ -199,7 +200,7 @@ cdef void keep_at_lower_limit(CompsetState csst, double[::1] y, double[::1] chem
 
 
 @cython.boundscheck(False)
-cdef int without_absent_constituents(CompsetState csst, PhaseRecord phase_record,
+cdef int without_absent_constituents(CompositionSetWork csst, PhaseRecord phase_record,
                                      const int[::1] fixed_constituents) noexcept nogil:
     """
     The phase matrix without the constituents that the conditions fix at the lower limit (csst.absent), which then do
@@ -219,7 +220,7 @@ cdef int without_absent_constituents(CompsetState csst, PhaseRecord phase_record
 
 
 @cython.boundscheck(False)
-cdef void absent_constituents_to_limit(CompsetState csst, double[::1] y) noexcept nogil:
+cdef void absent_constituents_to_limit(CompositionSetWork csst, double[::1] y) noexcept nogil:
     """
     The steps that take the absent constituents (csst.absent) to the lower limit, at any chemical potentials. A
     decrease of a site fraction is y * exp(delta_y / y) (step_site_fractions), so the full step
@@ -234,7 +235,7 @@ cdef void absent_constituents_to_limit(CompsetState csst, double[::1] y) noexcep
 
 
 @cython.boundscheck(False)
-cdef void compute_limit_step(CompsetState csst) noexcept nogil:
+cdef void compute_limit_step(CompositionSetWork csst) noexcept nogil:
     "The step at the chemical potentials of c_G, and the multipliers of the constraints for that step"
     cdef int num_dof = csst.delta_y.shape[0]
     cdef int size = csst.phase_matrix.shape[0]
@@ -248,7 +249,7 @@ cdef void compute_limit_step(CompsetState csst) noexcept nogil:
 
 
 @cython.boundscheck(False)
-cdef bint hold_constituents(CompsetState csst, double[::1] y) noexcept nogil:
+cdef bint hold_constituents(CompositionSetWork csst, double[::1] y) noexcept nogil:
     "Hold the constituents at the lower limit that limit_step would take below it. Returns whether one is new."
     cdef int k
     cdef bint changed = False
@@ -260,7 +261,7 @@ cdef bint hold_constituents(CompsetState csst, double[::1] y) noexcept nogil:
 
 
 @cython.boundscheck(False)
-cdef bint cannot_increase(CompsetState csst, int k) noexcept nogil:
+cdef bint cannot_increase(CompositionSetWork csst, int k) noexcept nogil:
     """
     Whether a constraint of the held constituent k has only held constituents, with coefficients of one sign. Then no
     step that keeps the constraint increases k, because the other constituents of the constraint cannot decrease. An
@@ -283,7 +284,7 @@ cdef bint cannot_increase(CompsetState csst, int k) noexcept nogil:
 
 
 @cython.boundscheck(False)
-cdef bint release_constituents(CompsetState csst) noexcept nogil:
+cdef bint release_constituents(CompositionSetWork csst) noexcept nogil:
     """
     Release the held constituent whose gradient, with the curvature and the multipliers of limit_step, is the most
     negative, unless no step can increase it (cannot_increase). One at a time, because the multipliers change with each
@@ -311,7 +312,7 @@ cdef bint release_constituents(CompsetState csst) noexcept nogil:
 
 
 @cython.boundscheck(False)
-cdef int without_held_constituents(CompsetState csst) noexcept nogil:
+cdef int without_held_constituents(CompositionSetWork csst) noexcept nogil:
     "The phase matrix and c_G without the coupling of the held constituents. Returns the number of held constituents."
     cdef int k
     cdef int num_held = 0
@@ -327,18 +328,53 @@ cdef int without_held_constituents(CompsetState csst) noexcept nogil:
     return num_held
 
 
-cdef class CompsetState:
+cdef tuple work_shape(CompositionSet compset):
+    "The sizes of the work arrays of a composition set"
+    cdef PhaseRecord phase_record = compset.phase_record
+    return (phase_record.num_statevars, len(phase_record.nonvacant_elements), phase_record.phase_dof,
+            phase_record.num_internal_cons + compset.num_phase_local_conditions, phase_record.linear_moles)
+
+
+cdef object thread_pool = threading.local()
+
+
+cdef dict pool_of_thread():
+    "The work of composition sets that this thread does not use, by work_shape"
+    try:
+        return thread_pool.works
+    except AttributeError:
+        thread_pool.works = {}
+        return thread_pool.works
+
+
+cdef CompositionSetWork take_work(CompositionSet compset):
+    """
+    Work arrays for a composition set from the pool of this thread. The work holds only scratch values, which a
+    refinement or a solve writes before it reads them.
+    """
+    cdef tuple shape = work_shape(compset)
+    cdef list free = pool_of_thread().get(shape)
+    if free:
+        return free.pop()
+    return CompositionSetWork(compset, shape)
+
+
+cdef void release_work(CompositionSetWork work):
+    "Give the work back to the pool of this thread."
+    pool_of_thread().setdefault(work.shape, []).append(work)
+
+
+cdef class CompositionSetWork:
     "Energy, moles, their derivatives and the inverse phase matrix of a composition set, with work arrays for its steps."
 
     def __cinit__(self, *args, **kwargs):
         self.energy_view = <double[:1]>&self.energy
 
-    def __init__(self, CompositionSet compset):
-        cdef int num_statevars = compset.phase_record.num_statevars
-        cdef int num_components = len(compset.phase_record.nonvacant_elements)
-        cdef int num_dof = compset.phase_record.phase_dof
-        cdef int num_internal_cons = compset.phase_record.num_internal_cons
-        cdef int num_cons = num_internal_cons + compset.num_phase_local_conditions
+    def __init__(self, CompositionSet compset, tuple shape):
+        cdef int num_statevars, num_components, num_dof, num_cons
+        cdef bint linear_moles
+        num_statevars, num_components, num_dof, num_cons, linear_moles = shape
+        self.shape = shape
         self.energy = 0
         self.grad = np.zeros(num_statevars + num_dof)
         self.hess = np.zeros((num_statevars + num_dof, num_statevars + num_dof))
@@ -362,7 +398,7 @@ cdef class CompsetState:
         self.limit_step = np.zeros(num_dof + num_cons)
         self.free_phase_matrix = np.zeros((num_dof + num_cons, num_dof + num_cons))
         self.constraint_jac = np.zeros((num_cons, num_statevars + num_dof))
-        self.mass_hess_tmp = np.zeros((0 if compset.phase_record.linear_moles else num_components,
+        self.mass_hess_tmp = np.zeros((0 if linear_moles else num_components,
                                        num_statevars + num_dof, num_statevars + num_dof))
         self.previous_y = np.zeros(num_dof)
         self.negative_curvature_step = np.zeros(num_dof)
@@ -371,18 +407,6 @@ cdef class CompsetState:
         self.restoring_factor = np.zeros((num_cons, num_cons), order='F')
         self.constraint_basis = np.zeros((num_cons, num_dof))
         self.restoring_multipliers = np.zeros(num_cons)
-
-    def __getstate__(self):
-        return (self.energy, np.array(self.grad), np.array(self.hess),
-                np.array(self.phase_matrix), np.array(self.full_e_matrix),
-                np.array(self.masses), np.array(self.mass_jac), np.array(self.c_G), np.array(self.c_statevars),
-                np.array(self.c_component), self.moles_normalization, np.array(self.constraints), np.array(self.moles_normalization_grad),
-                np.array(self.ipiv, dtype=np.int32), np.array(self.free_mass_jac))
-    def __setstate__(self, state):
-        (self.energy, self.grad, self.hess, self.phase_matrix, self.full_e_matrix,
-         self.masses, self.mass_jac, self.c_G, self.c_statevars,
-         self.c_component, self.moles_normalization, self.constraints, self.moles_normalization_grad,
-         self.ipiv, self.free_mass_jac) = state
 
     @cython.boundscheck(False)
     cdef void evaluate_constraints(self, CompositionSet compset, double[::1] x):
@@ -536,7 +560,7 @@ cdef class CompsetState:
 
 
 @cython.boundscheck(False)
-cdef bint step_site_fractions(CompositionSet compset, CompsetState csst, double[::1] x, double step_size,
+cdef bint step_site_fractions(CompositionSet compset, CompositionSetWork csst, double[::1] x, double step_size,
                               bint exponential_growth):
     """
     Move the site fractions in x from csst.previous_y along step_size * csst.delta_y, and restore the constraints.
@@ -559,7 +583,7 @@ cdef bint step_site_fractions(CompositionSet compset, CompsetState csst, double[
 
 
 @cython.boundscheck(False)
-cdef bint restore_constraints(CompositionSet compset, CompsetState csst, double[::1] x, double[::1] y):
+cdef bint restore_constraints(CompositionSet compset, CompositionSetWork csst, double[::1] x, double[::1] y):
     """
     Gauss-Newton steps in the metric of the site fractions y (the end of x) onto the constraints, which are linear in
     the site fractions. For a site fraction balance, such a step divides the site fractions of the sublattice by their
@@ -597,7 +621,7 @@ cdef bint restore_constraints(CompositionSet compset, CompsetState csst, double[
 
 
 @cython.boundscheck(False)
-cdef double free_energy(CompsetState csst, double[::1] chemical_potentials, double* resolution):
+cdef double free_energy(CompositionSetWork csst, double[::1] chemical_potentials, double* resolution):
     """
     G - mu.N per formula unit, which is negative below the hyperplane of the chemical potentials. `resolution` receives
     the rounding error of the difference.
@@ -613,7 +637,7 @@ cdef double free_energy(CompsetState csst, double[::1] chemical_potentials, doub
 
 
 @cython.boundscheck(False)
-cdef double free_energy_gradient(CompsetState csst, double[::1] chemical_potentials, int k) noexcept nogil:
+cdef double free_energy_gradient(CompositionSetWork csst, double[::1] chemical_potentials, int k) noexcept nogil:
     "Derivative of G - mu.N in site fraction k."
     cdef int num_statevars = csst.grad.shape[0] - csst.delta_y.shape[0]
     cdef int comp_idx
@@ -624,7 +648,7 @@ cdef double free_energy_gradient(CompsetState csst, double[::1] chemical_potenti
 
 
 @cython.boundscheck(False)
-cdef double slope_of_step(CompsetState csst, double[::1] chemical_potentials) noexcept nogil:
+cdef double slope_of_step(CompositionSetWork csst, double[::1] chemical_potentials) noexcept nogil:
     "Derivative of G - mu.N along the site fraction step csst.delta_y."
     cdef int k
     cdef double slope = 0
@@ -665,7 +689,7 @@ cdef bint unbounded_vacant_lattice(PhaseRecord phase_record, double[::1] x):
 
 
 @cython.boundscheck(False)
-cdef bint newton_line_search(CompsetState csst, CompositionSet compset, double[::1] x, double[::1] y,
+cdef bint newton_line_search(CompositionSetWork csst, CompositionSet compset, double[::1] x, double[::1] y,
                              double[::1] chemical_potentials, const int[::1] fixed_constituents, double* energy):
     """
     Backtracking line search along the Newton step in ln(y). Near the minimum, the decrease of a step can be smaller
@@ -691,7 +715,7 @@ cdef bint newton_line_search(CompsetState csst, CompositionSet compset, double[:
 
 
 @cython.boundscheck(False)
-cdef bint negative_curvature_search(CompsetState csst, CompositionSet compset, double[::1] x, double[::1] y,
+cdef bint negative_curvature_search(CompositionSetWork csst, CompositionSet compset, double[::1] x, double[::1] y,
                                     double[::1] chemical_potentials, const int[::1] fixed_constituents,
                                     double* energy):
     """
@@ -728,7 +752,7 @@ cdef bint negative_curvature_search(CompsetState csst, CompositionSet compset, d
 
 
 @cython.boundscheck(False)
-cdef double refine_site_fractions(CompsetState csst, CompositionSet compset, double[::1] x,
+cdef double refine_site_fractions(CompositionSetWork csst, CompositionSet compset, double[::1] x,
                                   double[::1] chemical_potentials, const int[::1] fixed_constituents,
                                   const int[::1] absent_elements):
     """
@@ -765,28 +789,26 @@ cdef double refine_site_fractions(CompsetState csst, CompositionSet compset, dou
     return -free_energy(csst, chemical_potentials, &resolution) / csst.moles_normalization
 
 
-cpdef double refine(CompositionSet compset, double[::1] chemical_potentials, const int[::1] absent_elements,
-                    CompsetState work=None):
+cpdef double refine(CompositionSet compset, double[::1] chemical_potentials, const int[::1] absent_elements):
     """
     Minimize the Gibbs energy of a composition set over its site fractions at fixed chemical potentials and state
     variables (refine_site_fractions), and return the driving force per mole of atoms, which is positive below the
-    hyperplane. The function changes the composition set. `work` can be used again for other composition sets of the
-    phase.
+    hyperplane. The function changes the composition set.
     """
     cdef int num_statevars = compset.phase_record.num_statevars
     cdef double[::1] x = compset.dof
     cdef double driving_force
     cdef const int[::1] fixed_constituents = absent_constituents(compset.phase_record, absent_elements) \
         if absent_elements.shape[0] > 0 else NO_FIXED_CONSTITUENTS
-    if work is None:
-        work = CompsetState(compset)
+    cdef CompositionSetWork work = take_work(compset)
     driving_force = refine_site_fractions(work, compset, x, chemical_potentials, fixed_constituents, absent_elements)
+    release_work(work)
     compset.update(x[num_statevars:], compset.NP, x[:num_statevars])
     return driving_force
 
 
 @cython.boundscheck(False)
-cdef double largest_relative_step(CompsetState csst, double[::1] y) noexcept nogil:
+cdef double largest_relative_step(CompositionSetWork csst, double[::1] y) noexcept nogil:
     """
     Largest step of a site fraction (csst.delta_y) relative to the site fraction. The relative steps count down to the
     resolution of the constraints (MIN_SITE_FRACTION), so the noise of a dilute constituent that balances charge or mass

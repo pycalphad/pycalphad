@@ -1,4 +1,4 @@
 from pycalphad.core.problem cimport EquilibriumProblem
-from pycalphad.core.equilibrium_system cimport SystemState
+from pycalphad.core.equilibrium_system cimport LocalEquilibriumState
 
-cpdef bint minimize(EquilibriumProblem problem, SystemState state, int max_iterations)
+cpdef bint minimize(EquilibriumProblem problem, LocalEquilibriumState state, int max_iterations)

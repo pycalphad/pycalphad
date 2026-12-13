@@ -11,7 +11,7 @@ cimport cython
 from libc.math cimport INFINITY
 from pycalphad.core.composition_set cimport CompositionSet
 from pycalphad.core.grid cimport Grid
-from pycalphad.core.compset_refinement import CompsetState, refine
+from pycalphad.core.compset_refinement import refine
 from pycalphad.core.conditions import Conditions
 from pycalphad.core.condition_rows import equilibrium_problem
 from pycalphad.core.tolerances cimport COMP_DIFFERENCE_TOL, COMPOSITION_RESOLUTION, FICTITIOUS_ENERGY, MIN_DRIVING_FORCE, \
@@ -112,8 +112,7 @@ cdef CompositionSet same_state(CompositionSet compset, double driving_force, lis
 cdef class CandidateSearch:
     """
     The composition sets that the grid gives at one point of the conditions, which are the minima of the phases at the
-    chemical potentials of a solve (add_candidates). The searches of all points share `work`, one CompsetState for each
-    phase.
+    chemical potentials of a solve (add_candidates).
 
     Parameters
     ----------
@@ -127,8 +126,6 @@ cdef class CandidateSearch:
         The conditions of the point. Only the phase-local conditions apply to a new composition set.
     absent_elements : ndarray of int
         The absent elements of the conditions (EquilibriumProblem.absent_element_indices)
-    work : dict
-        Phase name to the CompsetState of the phase. The search adds to it.
     grid_at_state_variables : bool
         True if the energies of the grid are at the state variables of the point. False if a state variable is free.
         Then the grid points do not have a lower convex hull at the conditions.
@@ -137,10 +134,10 @@ cdef class CandidateSearch:
     cdef readonly Grid grid
     cdef readonly double[::1] state_variables
     cdef readonly const int[::1] absent_elements
-    cdef readonly dict phase_local_conditions, work, last_searches
+    cdef readonly dict phase_local_conditions, last_searches
     cdef readonly bint grid_at_state_variables, verbose
 
-    def __init__(self, phase_records, grid, state_variables, conditions, absent_elements, work,
+    def __init__(self, phase_records, grid, state_variables, conditions, absent_elements,
                  grid_at_state_variables=True, verbose=False):
         self.phase_records = phase_records
         self.grid = grid
@@ -148,7 +145,6 @@ cdef class CandidateSearch:
         self.phase_local_conditions = {key: value for key, value in conditions.items()
                                        if getattr(key, 'phase_name', None) is not None}
         self.absent_elements = absent_elements
-        self.work = work
         self.grid_at_state_variables = grid_at_state_variables
         self.verbose = verbose
         # Phase name to the largest driving force and the chemical potentials of its last search
@@ -161,14 +157,11 @@ cdef class CandidateSearch:
         if len(local) > 0:
             compset.set_local_conditions(local)
         compset.update(site_fractions, amount, self.state_variables)
-        if phase_name not in self.work:
-            self.work[phase_name] = CompsetState(compset)
         return compset
 
     cpdef double refine(self, CompositionSet compset, double[::1] chemical_potentials):
         "Minimize the composition set at the chemical potentials (refine). Returns its driving force."
-        return refine(compset, chemical_potentials, self.absent_elements,
-                      self.work[compset.phase_record.phase_name])
+        return refine(compset, chemical_potentials, self.absent_elements)
 
     def add_candidates(self, list composition_sets, np.ndarray[ndim=1, dtype=np.float64_t] chemical_potentials):
         """
@@ -292,7 +285,7 @@ cdef class CandidateSearch:
                 num_dof = self.phase_records[phase_name].phase_dof
                 compset = self.new_composition_set(phase_name, self.grid.site_fractions[idx, :num_dof],
                                                    system_amount * fraction)
-                refine(compset, chemical_potentials, rows.absent_element_indices, self.work[phase_name])
+                refine(compset, chemical_potentials, rows.absent_element_indices)
                 composition_sets.append(compset)
         return True
 
@@ -456,7 +449,6 @@ def _solve_eq_at_conditions(properties, phase_records, grids, conds_keys, state_
     str_state_variables = [str(k) for k in state_variables if k in conds_keys]
     grid_at_state_variables = len(str_state_variables) == len(state_variables)
     it = np.nditer(properties.GM, flags=['multi_index'])
-    work = {}  # phase name -> CompsetState, reused for every refinement of the phase
     while not it.finished:
         # A lot of this code relies on cur_conds being ordered!
         cur_conds = OrderedDict(zip(conds_keys,
@@ -471,7 +463,7 @@ def _solve_eq_at_conditions(properties, phase_records, grids, conds_keys, state_
         rows = equilibrium_problem(cur_conds, phase_records)
         chemical_potentials[np.asarray(rows.fixed_chempot_indices)] = rows.fixed_chempot_values
         search = CandidateSearch(phase_records, grids[tuple(grid_index)], state_variable_values, cur_conds,
-                                 rows.absent_element_indices, work, grid_at_state_variables, verbose)
+                                 rows.absent_element_indices, grid_at_state_variables, verbose)
         composition_sets = starting_composition_sets(properties, it.multi_index, search, chemical_potentials, cur_conds,
                                                      not iter_solver.ignore_convergence)
         converged = iter_solver.ignore_convergence

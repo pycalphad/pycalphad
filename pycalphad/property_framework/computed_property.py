@@ -369,6 +369,7 @@ class JanssonDerivative:
         state = state_at_solution(compsets, problem, np.asarray(chemical_potentials, dtype=float))
         delta_chemical_potentials, delta_statevars, delta_phase_amounts, delta_sitefracs = \
             _differentials(problem, state, self.denominator)
+        state.release()
         deltas = JanssonDerivativeDeltas(delta_chemical_potentials=delta_chemical_potentials,
                                          delta_statevars=delta_statevars, delta_phase_amounts=delta_phase_amounts,
                                          delta_sitefracs=delta_sitefracs, delta_parameters=None)

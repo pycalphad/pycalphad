@@ -1,5 +1,5 @@
 """
-The equilibrium system of Sundman et al. (2015): the state of the iterations (SystemState) under the conditions of an
+The equilibrium system of Sundman et al. (2015): the state of the iterations (LocalEquilibriumState) under the conditions of an
 EquilibriumProblem, the rows of the system, and the differentials of an equilibrium.
 """
 cimport cython
@@ -10,18 +10,19 @@ from scipy.linalg import block_diag
 from libc.math cimport sqrt, fabs, INFINITY
 from libc.float cimport DBL_EPSILON
 from pycalphad.core.linalg cimport lstsq, lstsq_check_infeasible
-from pycalphad.core.compset_refinement cimport CompsetState, at_lower_limit
+from pycalphad.core.compset_refinement cimport CompositionSetWork, at_lower_limit, take_work, release_work, \
+    pool_of_thread
 from pycalphad.core.tolerances cimport MIN_SITE_FRACTION, SUM_RTOL
 from pycalphad.core.problem cimport EquilibriumProblem
 
 
-cdef inline int stable_compset(SystemState state, int[::1] free_stable, int i) noexcept:
+cdef inline int stable_compset(LocalEquilibriumState state, int[::1] free_stable, int i) noexcept:
     "The ith stable composition set, where the free composition sets come before those with a fixed amount"
     return free_stable[i] if i < free_stable.shape[0] else state.fixed_stable_compset_indices[i - free_stable.shape[0]]
 
 
-cdef void write_row_stable_phase(double[:] out_row, double* out_rhs, EquilibriumProblem problem, SystemState state,
-                                 CompsetState csst):
+cdef void write_row_stable_phase(double[:] out_row, double* out_rhs, EquilibriumProblem problem, LocalEquilibriumState state,
+                                 CompositionSetWork csst):
     "The row of a stable composition set, which is on the hyperplane of the chemical potentials"
     cdef int first_statevar = out_row.shape[0] - problem.free_statevar_indices.shape[0]
     cdef int i, comp_idx
@@ -36,7 +37,7 @@ cdef void write_row_stable_phase(double[:] out_row, double* out_rhs, Equilibrium
 
 
 @cython.boundscheck(False)
-cdef bint configuration_matters(CompsetState csst, double* coefficients, double value, int num_statevars) noexcept nogil:
+cdef bint configuration_matters(CompositionSetWork csst, double* coefficients, double value, int num_statevars) noexcept nogil:
     """
     Whether a step of the site fractions that keeps the constraints (free_mass_jac) changes (coefficients - value) . n
     by more than the rounding error of the sum. For example, no such step changes the mole fraction of the element
@@ -57,7 +58,7 @@ cdef bint configuration_matters(CompsetState csst, double* coefficients, double 
 
 @cython.boundscheck(False)
 cdef void write_row_prescribed_moles(double[:] out_row, double* out_rhs, double* coefficients, double value,
-                                     double per_amount, EquilibriumProblem problem, SystemState state, int idx,
+                                     double per_amount, EquilibriumProblem problem, LocalEquilibriumState state, int idx,
                                      int column):
     """
     Add the terms of composition set `idx` to the row of a prescribed combination of the moles of the components,
@@ -66,7 +67,7 @@ cdef void write_row_prescribed_moles(double[:] out_row, double* out_rhs, double*
     composition set, else -1. A term that cancels to its rounding error is zero, because the solve (lstsq) would scale
     a row of such terms up to an equation.
     """
-    cdef CompsetState csst = state.cs_states[idx]
+    cdef CompositionSetWork csst = state.cs_states[idx]
     cdef int num_statevars = problem.num_statevars
     cdef int num_chempots = problem.free_chempot_indices.shape[0]
     cdef int first_statevar = out_row.shape[0] - problem.free_statevar_indices.shape[0]
@@ -98,7 +99,7 @@ cdef void write_row_prescribed_moles(double[:] out_row, double* out_rhs, double*
 
 
 cdef void write_rows_prescribed_potentials(double[::1,:] equilibrium_matrix, double[::1] equilibrium_rhs, int row,
-                                           EquilibriumProblem problem, SystemState state):
+                                           EquilibriumProblem problem, LocalEquilibriumState state):
     "The rows of the prescribed combinations of chemical potentials, of the components of several elements"
     cdef int cond_idx, i, comp_idx
     for cond_idx in range(problem.chempot_rhs.shape[0]):
@@ -111,7 +112,7 @@ cdef void write_rows_prescribed_potentials(double[::1,:] equilibrium_matrix, dou
 
 
 cdef void fill_equilibrium_system(double[::1,:] equilibrium_matrix, double[::1] equilibrium_rhs,
-                                  EquilibriumProblem problem, SystemState state, int[::1] free_stable,
+                                  EquilibriumProblem problem, LocalEquilibriumState state, int[::1] free_stable,
                                   bint dependent_balance):
     """
     Write the equilibrium system at the state, with the free stable composition sets `free_stable`. The rows are of the
@@ -161,6 +162,32 @@ cdef void fill_equilibrium_system(double[::1,:] equilibrium_matrix, double[::1] 
     write_rows_prescribed_potentials(equilibrium_matrix, equilibrium_rhs, row + num_amounts, problem, state)
 
 
+cdef class LocalEquilibriumWork:
+    "The equilibrium system of a Newton step, its solution and a copy of the rows of the stable composition sets."
+    def __init__(self, int size):
+        self.size = size
+        self.matrix = np.zeros((size, size), order='F')  # Fortran ordering required by call into lapack
+        self.rhs = np.zeros(size)
+        self.phase_rows = np.zeros((size, size))
+
+
+cdef LocalEquilibriumWork take_solve_work(int size):
+    "Work for an equilibrium system of the size from the pool of this thread, with a zero matrix and right-hand side."
+    cdef LocalEquilibriumWork work
+    cdef list free = pool_of_thread().get(size)
+    if not free:
+        return LocalEquilibriumWork(size)
+    work = free.pop()
+    work.matrix[:, :] = 0
+    work.rhs[:] = 0
+    return work
+
+
+cdef void release_solve_work(LocalEquilibriumWork work):
+    "Give the work back to the pool of this thread."
+    pool_of_thread().setdefault(work.size, []).append(work)
+
+
 cdef double[:, ::1] starting_dof(EquilibriumProblem problem, list compsets):
     """
     The state variables and site fractions of the composition sets. The conditions give the fixed state variables, and
@@ -183,14 +210,14 @@ cdef double[:, ::1] starting_dof(EquilibriumProblem problem, list compsets):
     return dof
 
 
-cdef void start_on_hyperplane(SystemState state, EquilibriumProblem problem):
+cdef void start_on_hyperplane(LocalEquilibriumState state, EquilibriumProblem problem):
     """
     Start from the hyperplane through the composition sets. The solver changes the chemical potentials only as much as
     the equilibrium needs, so a chemical potential that it leaves undetermined stays near this start. A component that
     is dilute in each composition set does not tilt the hyperplane.
     """
     cdef CompositionSet compset
-    cdef CompsetState csst
+    cdef CompositionSetWork csst
     cdef int num_free = problem.free_chempot_indices.shape[0]
     cdef int num_rows = max(len(state.compsets), num_free)
     cdef double[::1, :] compositions = np.zeros((num_rows, num_free), order='F')
@@ -222,7 +249,7 @@ cdef void start_on_hyperplane(SystemState state, EquilibriumProblem problem):
         tangent_hyperplane(state, problem, points, rank)
 
 
-cdef void tangent_hyperplane(SystemState state, EquilibriumProblem problem, object points, int rank):
+cdef void tangent_hyperplane(LocalEquilibriumState state, EquilibriumProblem problem, object points, int rank):
     """
     The chemical potentials where the composition sets are too few for one hyperplane through them. `points` has the
     compositions in the free chemical potentials, of rank `rank`, and chemical_potentials has the hyperplane of least
@@ -232,7 +259,7 @@ cdef void tangent_hyperplane(SystemState state, EquilibriumProblem problem, obje
     equilibrium, that hyperplane has its chemical potentials.
     """
     cdef CompositionSet compset
-    cdef CompsetState csst
+    cdef CompositionSetWork csst
     cdef double[::1] x
     cdef int idx, i
     cdef int num_statevars = problem.num_statevars
@@ -261,10 +288,10 @@ cdef void tangent_hyperplane(SystemState state, EquilibriumProblem problem, obje
         state.chemical_potentials[free[i]] += change[i]
 
 
-cdef class SystemState:
+cdef class LocalEquilibriumState:
     def __init__(self, EquilibriumProblem problem, list compsets):
         cdef CompositionSet compset
-        cdef CompsetState csst
+        cdef CompositionSetWork csst
         cdef int idx, comp_idx
         self.compsets = compsets
         self.fixed_stable_compset_indices = np.array([i for i, compset in enumerate(compsets) if compset.fixed],
@@ -273,7 +300,8 @@ cdef class SystemState:
         self.max_num_free_stable_phases = problem.free_chempot_indices.shape[0] + \
             problem.free_statevar_indices.shape[0] - self.fixed_stable_compset_indices.shape[0] - \
             problem.chempot_rhs.shape[0]
-        self.cs_states = [CompsetState(compset) for compset in compsets]
+        self.cs_states = [take_work(compset) for compset in compsets]
+        self.work = None
         self.dof = starting_dof(problem, compsets)
         self.iteration = 0
         self.times_compset_added = np.zeros(len(compsets), dtype=np.int32)
@@ -293,6 +321,7 @@ cdef class SystemState:
             csst = self.cs_states[idx]
             # The driving force of a composition set outside the equilibrium needs its energy
             csst.evaluate_energy(compset, self.dof[idx, :compset.dof.shape[0]])
+            csst.moles_normalization = 0
             for comp_idx in range(problem.num_elements):
                 self.phase_compositions[idx, comp_idx] = csst.masses[comp_idx]
                 csst.moles_normalization += csst.masses[comp_idx]
@@ -300,21 +329,15 @@ cdef class SystemState:
             self.phase_amt[idx] /= csst.moles_normalization
         start_on_hyperplane(self, problem)
 
-    def __getstate__(self):
-        return (self.compsets, self.cs_states, np.asarray(self.dof), self.iteration, np.array(self.times_compset_added),
-                np.array(self.phase_amt), np.array(self.chemical_potentials), np.array(self.phase_compositions),
-                np.array(self.free_stable_compset_indices),
-                np.array(self.stable_compset_indices), self.system_amount, np.array(self.mole_fractions))
-    def __setstate__(self, state):
-        (self.compsets, self.cs_states, self.dof, self.iteration, self.times_compset_added,
-         self.phase_amt, self.chemical_potentials, self.phase_compositions,
-         self.free_stable_compset_indices,
-         self.stable_compset_indices, self.system_amount, self.mole_fractions) = state
-        self.delta_statevars = np.zeros(self.compsets[0].phase_record.num_statevars)
-        self.last_statevar_step = np.zeros_like(self.delta_statevars)
-        self.statevar_below = np.full_like(self.delta_statevars, -np.inf)
-        self.statevar_above = np.full_like(self.delta_statevars, np.inf)
-        self.next_chemical_potentials = np.zeros_like(self.chemical_potentials)
+    def release(self):
+        "Give the work of the composition sets and of the solve back to the pool of this thread."
+        cdef CompositionSetWork csst
+        for csst in self.cs_states:
+            release_work(csst)
+        self.cs_states = []
+        if self.work is not None:
+            release_solve_work(self.work)
+            self.work = None
 
     cdef void set_free_stable_compsets(self, EquilibriumProblem problem, object indices):
         "Set the composition sets in the equilibrium whose amounts are free. The others, unless fixed, have no amount."
@@ -332,11 +355,11 @@ cdef class SystemState:
     @cython.boundscheck(False)
     cpdef void recompute(self, EquilibriumProblem problem, bint curvature_correction=False):
         """
-        Evaluate the composition sets in the equilibrium (CompsetState.evaluate) and the system's amount and mole
+        Evaluate the composition sets in the equilibrium (CompositionSetWork.evaluate) and the system's amount and mole
         fractions. Metastable composition sets are not part of the equilibrium system.
         """
         cdef CompositionSet compset
-        cdef CompsetState csst
+        cdef CompositionSetWork csst
         cdef double[::1] x
         cdef int i, idx, comp_idx
         for i in range(self.stable_compset_indices.shape[0]):
@@ -354,7 +377,7 @@ cdef class SystemState:
     cpdef void update_composition_sets(self, EquilibriumProblem problem):
         "Write the state variables, site fractions and amounts of the state to its composition sets."
         cdef CompositionSet compset
-        cdef CompsetState csst
+        cdef CompositionSetWork csst
         cdef double[::1] x
         cdef double moles
         cdef int idx, comp_idx
@@ -371,7 +394,7 @@ cdef class SystemState:
     @cython.boundscheck(False)
     cdef void sum_amounts(self):
         "The system's amount and mole fractions, from the amounts of the composition sets in the equilibrium."
-        cdef CompsetState csst
+        cdef CompositionSetWork csst
         cdef int i, idx, comp_idx
         self.mole_fractions[:] = 0
         self.system_amount = 0
@@ -384,7 +407,7 @@ cdef class SystemState:
         for comp_idx in range(self.mole_fractions.shape[0]):
             self.mole_fractions[comp_idx] /= self.system_amount
 
-cdef int equilibrium_system_size(EquilibriumProblem problem, SystemState state, int num_free_stable,
+cdef int equilibrium_system_size(EquilibriumProblem problem, LocalEquilibriumState state, int num_free_stable,
                                  int num_reserved_rows) except -1:
     "The size of the equilibrium system with num_free_stable free stable composition sets."
     cdef int num_free_variables = problem.free_chempot_indices.shape[0] + num_free_stable + \
@@ -396,7 +419,7 @@ cdef int equilibrium_system_size(EquilibriumProblem problem, SystemState state, 
     return num_free_variables
 
 
-cpdef construct_equilibrium_system(EquilibriumProblem problem, SystemState state, int num_reserved_rows,
+cpdef construct_equilibrium_system(EquilibriumProblem problem, LocalEquilibriumState state, int num_reserved_rows,
                                    object free_stable=None):
     """
     The equilibrium system at the state, with the prescribed mole fractions in the order of the conditions, and
@@ -410,11 +433,11 @@ cpdef construct_equilibrium_system(EquilibriumProblem problem, SystemState state
     return equilibrium_matrix, equilibrium_rhs
 
 
-cdef void phase_amount_differentials_to_atoms(EquilibriumProblem problem, SystemState state,
+cdef void phase_amount_differentials_to_atoms(EquilibriumProblem problem, LocalEquilibriumState state,
                                                double[::1] delta_chemical_potentials,
                                                double[::1] delta_statevars, double[::1] delta_phase_amounts):
     "The changes of the amounts in formula units to changes of NP = phase_amt * M, with M the moles per formula unit"
-    cdef CompsetState csst
+    cdef CompositionSetWork csst
     cdef double[::1] delta_y
     cdef double delta_moles
     cdef int idx, i
@@ -447,7 +470,7 @@ cdef EquilibriumProblem releasing(EquilibriumProblem problem, int statevar_idx, 
     return released
 
 
-cdef tuple unit_change_differentials(EquilibriumProblem problem, SystemState state, double[::1, :] equilibrium_matrix,
+cdef tuple unit_change_differentials(EquilibriumProblem problem, LocalEquilibriumState state, double[::1, :] equilibrium_matrix,
                                      double[::1] equilibrium_rhs):
     """
     Solve the equilibrium system for the unit change of a condition in its right-hand side. Returns the changes of the
@@ -470,7 +493,7 @@ cdef tuple unit_change_differentials(EquilibriumProblem problem, SystemState sta
     return np.asarray(delta_chemical_potentials), np.asarray(delta_statevars), np.asarray(delta_phase_amounts)
 
 
-cpdef state_variable_differential(EquilibriumProblem problem, SystemState state, int target_statevar_index):
+cpdef state_variable_differential(EquilibriumProblem problem, LocalEquilibriumState state, int target_statevar_index):
     "Differentials for a unit change of a fixed state variable (Sundman et al 2015, Eq. 74)."
     cdef EquilibriumProblem released = releasing(problem, target_statevar_index, -1)
     equilibrium_matrix, equilibrium_rhs = construct_equilibrium_system(released, state, 1)
@@ -481,7 +504,7 @@ cpdef state_variable_differential(EquilibriumProblem problem, SystemState state,
     return unit_change_differentials(released, state, equilibrium_matrix, equilibrium_rhs)
 
 
-cpdef fixed_condition_row_differential(EquilibriumProblem problem, SystemState state, int target_row_index):
+cpdef fixed_condition_row_differential(EquilibriumProblem problem, LocalEquilibriumState state, int target_row_index):
     """
     Differentials for a unit change of the right-hand side of a condition row, which is a prescribed combination of
     mole fractions, of moles or of chemical potentials. target_row_index is the row of the condition in
@@ -501,7 +524,7 @@ cpdef fixed_condition_row_differential(EquilibriumProblem problem, SystemState s
     return unit_change_differentials(problem, state, equilibrium_matrix, equilibrium_rhs)
 
 
-cpdef chemical_potential_differential(EquilibriumProblem problem, SystemState state, int target_component_index):
+cpdef chemical_potential_differential(EquilibriumProblem problem, LocalEquilibriumState state, int target_component_index):
     "Differentials for a unit change of a fixed chemical potential (Sundman et al 2015, Eq. 74)."
     if target_component_index not in np.asarray(problem.fixed_chempot_indices):
         raise ValueError('Target chemical potential was not fixed in the present calculation')
@@ -514,7 +537,7 @@ cpdef chemical_potential_differential(EquilibriumProblem problem, SystemState st
     return unit_change_differentials(released, state, equilibrium_matrix, equilibrium_rhs)
 
 
-cpdef site_fraction_differential(CompsetState csst, double[::1] delta_chempots, double[::1] delta_statevars):
+cpdef site_fraction_differential(CompositionSetWork csst, double[::1] delta_chempots, double[::1] delta_statevars):
     "Sundman et al 2015, Eq. 78"
     cdef double[::1] delta_y = np.zeros(csst.delta_y.shape[0])
     cdef int i, chempot_idx, statevar_idx
@@ -528,7 +551,7 @@ cpdef site_fraction_differential(CompsetState csst, double[::1] delta_chempots, 
 
 def state_at_solution(list compsets, EquilibriumProblem problem, double[::1] chemical_potentials):
     "The evaluated state of an equilibrium of the problem: its composition sets and chemical potentials."
-    state = SystemState(problem, compsets)
+    state = LocalEquilibriumState(problem, compsets)
     state.chemical_potentials[:] = chemical_potentials
     state.recompute(problem)
     return state

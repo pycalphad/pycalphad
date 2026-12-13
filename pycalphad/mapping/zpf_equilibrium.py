@@ -10,7 +10,7 @@ from pycalphad.core.utils import point_sample
 from pycalphad.core.solver import Solver
 from pycalphad.core.composition_set import CompositionSet
 from pycalphad.core.global_minimization import CandidateSearch
-from pycalphad.core.compset_refinement import refine, CompsetState
+from pycalphad.core.compset_refinement import refine
 from pycalphad.core.constants import STARTING_GRID_DENSITY, STARTING_GRID_LINE_POINTS
 from pycalphad.core.constants import COMP_DIFFERENCE_TOL, MIN_DRIVING_FORCE
 from pycalphad.property_framework.computed_property import JanssonDerivative
@@ -20,14 +20,14 @@ import pycalphad.mapping.utils as map_utils
 
 _log = logging.getLogger(__name__)
 
-def _refined_copy(cs: CompositionSet, chemical_potentials, state_variables, absent_elements, work: CompsetState = None):
+def _refined_copy(cs: CompositionSet, chemical_potentials, state_variables, absent_elements):
     """
     Copy of the composition set at the state variables, at the minimum of G - mu.N that refine finds from its site
     fractions, and the driving force of that minimum
     """
     copy_cs = CompositionSet(cs.phase_record)
     copy_cs.update(cs.dof[cs.phase_record.num_statevars:], cs.NP, state_variables)
-    return copy_cs, refine(copy_cs, np.asarray(chemical_potentials, dtype=np.float64), np.asarray(absent_elements, dtype=np.int32), work)
+    return copy_cs, refine(copy_cs, np.asarray(chemical_potentials, dtype=np.float64), np.asarray(absent_elements, dtype=np.int32))
 
 def _leave_saddle_points(comp_sets: list[CompositionSet], chemical_potentials, absent_elements):
     """
@@ -45,19 +45,16 @@ def _leave_saddle_points(comp_sets: list[CompositionSet], chemical_potentials, a
             changed = True
     return changed
 
-def _continues(cs: CompositionSet, point: Point, absent_elements, works: dict):
+def _continues(cs: CompositionSet, point: Point, absent_elements):
     """
     Whether the state of the composition set continues at the point. Refined at the chemical potentials and state
     variables of the point, the composition set has the composition and the driving force of a composition set of the
     point (as in CandidateSearch), or is below the hyperplane of the point, where the global minimum check finds it.
-    `works` has one CompsetState for each phase (refine).
     """
     phase_record = cs.phase_record
-    if phase_record not in works:
-        works[phase_record] = CompsetState(cs)
     chemical_potentials = np.atleast_1d(np.squeeze(point.chemical_potentials))
     state_variables = point.stable_composition_sets[0].dof[:phase_record.num_statevars]
-    moved, driving_force = _refined_copy(cs, chemical_potentials, state_variables, absent_elements, works[phase_record])
+    moved, driving_force = _refined_copy(cs, chemical_potentials, state_variables, absent_elements)
     if driving_force > MIN_DRIVING_FORCE:
         return True
     for other in point.stable_composition_sets:
@@ -77,12 +74,11 @@ def changed_state(last_point: Point, new_point: Point, absent_elements = ()):
     take a composition set over such a change with no change in the phases. Two composition sets of one phase that
     change places, as past a critical point, keep their states.
     """
-    works = {}
     for i, (before, after) in enumerate(zip(last_point.stable_composition_sets, new_point.stable_composition_sets)):
         # A phase with fixed site fractions has one state
         if before.phase_record.phase_dof == before.phase_record.num_internal_cons:
             continue
-        if not (_continues(before, new_point, absent_elements, works) and _continues(after, last_point, absent_elements, works)):
+        if not (_continues(before, new_point, absent_elements) and _continues(after, last_point, absent_elements)):
             return i
     return None
 
@@ -197,8 +193,8 @@ def _find_global_min_cs(point: Point, system_info: dict, pdens = None, tol = 1e-
         refine(cs, chemical_potentials, absent_elements)
         composition_sets.append(cs)
     grid = _grid(system_info, STARTING_GRID_DENSITY if pdens is None else pdens).at(state_variables)
-    CandidateSearch(phase_records, grid, state_variables, {}, absent_elements, {}).add_candidates(composition_sets,
-                                                                                                chemical_potentials)
+    CandidateSearch(phase_records, grid, state_variables, {}, absent_elements).add_candidates(composition_sets,
+                                                                                            chemical_potentials)
     cs = None
     dG = 0
     for test_cs in composition_sets[len(point.stable_composition_sets):]:

@@ -1,7 +1,16 @@
-from pycalphad.core.compset_refinement cimport CompsetState
+from pycalphad.core.compset_refinement cimport CompositionSetWork
 from pycalphad.core.problem cimport EquilibriumProblem
 
-cdef class SystemState:
+cdef class LocalEquilibriumWork:
+    cdef int size
+    cdef double[::1, :] matrix
+    cdef double[::1] rhs
+    cdef double[:, ::1] phase_rows
+
+cdef LocalEquilibriumWork take_solve_work(int size)
+cdef void release_solve_work(LocalEquilibriumWork work)
+
+cdef class LocalEquilibriumState:
     cdef public list compsets
     cdef public list cs_states
     cdef double[:, ::1] dof
@@ -18,19 +27,16 @@ cdef class SystemState:
     cdef int max_num_free_stable_phases
     cdef double system_amount
     cdef double[::1] mole_fractions
-    cdef double[:, ::1] _phase_rows
-    cdef double[::1, :] _equilibrium_matrix
-    cdef double[::1] _equilibrium_rhs
-    cdef int _equilibrium_size
+    cdef LocalEquilibriumWork work
     cdef void set_free_stable_compsets(self, EquilibriumProblem problem, object indices)
     cdef void sum_amounts(self)
     cpdef void recompute(self, EquilibriumProblem problem, bint curvature_correction=*)
     cpdef void update_composition_sets(self, EquilibriumProblem problem)
 
 cdef void fill_equilibrium_system(double[::1,:] equilibrium_matrix, double[::1] equilibrium_rhs,
-                                  EquilibriumProblem problem, SystemState state, int[::1] free_stable,
+                                  EquilibriumProblem problem, LocalEquilibriumState state, int[::1] free_stable,
                                   bint dependent_balance)
-cdef int equilibrium_system_size(EquilibriumProblem problem, SystemState state, int num_free_stable,
+cdef int equilibrium_system_size(EquilibriumProblem problem, LocalEquilibriumState state, int num_free_stable,
                                  int num_reserved_rows) except -1
-cpdef construct_equilibrium_system(EquilibriumProblem problem, SystemState state, int num_reserved_rows,
+cpdef construct_equilibrium_system(EquilibriumProblem problem, LocalEquilibriumState state, int num_reserved_rows,
                                    object free_stable=*)

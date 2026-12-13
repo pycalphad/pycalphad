@@ -4,7 +4,7 @@ import numpy as np
 import pycalphad.tests.databases
 from pycalphad.io.database import Database
 from pycalphad.core.solver import Solver, SolverResult
-from pycalphad.core.equilibrium_system import SystemState
+from pycalphad.core.equilibrium_system import LocalEquilibriumState
 
 @pytest.fixture(scope="session")
 def load_database(request):
@@ -35,5 +35,5 @@ class ConvergenceFailureSolver(Solver):
     """Solver that is guaranteed to produce a convergence failure for any composition sets or conditions passed"""
     def solve(self, composition_sets, conditions):
         spec = self.get_system_spec(composition_sets, conditions)
-        state = SystemState(spec, composition_sets)
+        state = LocalEquilibriumState(spec, composition_sets)
         return SolverResult(converged=False, x=composition_sets[0].dof, chemical_potentials=np.full_like(state.chemical_potentials, 1e10))
