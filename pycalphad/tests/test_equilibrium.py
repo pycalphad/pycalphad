@@ -1585,12 +1585,15 @@ def test_eq_oxide_melt_flat_cation_sublattice_converges(load_database):
 @pytest.mark.solver
 @select_database("cumg.tdb")
 def test_eq_stoichiometric_phase_at_a_composition_given_to_ten_digits(load_database):
-    "CuMg2 at X(CU) = 0.3333333333 is CuMg2 alone, not with 1e-10 of the neighbour that the rounding points to."
+    """
+    CuMg2 at X(CU) = 0.3333333333 is CuMg2 alone, not with 1e-10 of the neighbour that the rounding points to, also
+    at 780 K, where the neighbour is the liquid.
+    """
     dbf = load_database()
-    conds = {v.T: 400, v.P: 101325, v.N: 1, v.X("CU"): 0.3333333333}
+    conds = {v.T: [400, 780], v.P: 101325, v.N: 1, v.X("CU"): 0.3333333333}
     eq = equilibrium(dbf, ["CU", "MG", "VA"], list(dbf.phases.keys()), conds)
     assert set(np.unique(eq.Phase.values.squeeze())) - {""} == {"CUMG2"}
-    assert_allclose(eq.NP.values.squeeze()[0], 1.0, atol=1e-9)
+    assert_allclose(eq.NP.values.squeeze()[:, 0], 1.0, atol=1e-9)
 
 
 @pytest.mark.solver

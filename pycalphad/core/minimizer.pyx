@@ -118,6 +118,7 @@ cpdef bint minimize(EquilibriumProblem problem, LocalEquilibriumState state, int
             if not add_metastable_phase(problem, state, True):
                 converged = True
                 merge_same_compositions(problem, state)
+                release_negligible_amounts(problem, state)
                 scale_to_system_amount(problem, state)
                 break
         elif not (replace_unreachable_phase(problem, state, solution) or remove_depleted_phase(problem, state, solution.x)):
@@ -620,6 +621,33 @@ cdef void merge_same_compositions(EquilibriumProblem problem, LocalEquilibriumSt
             else:
                 state.phase_amt[other_idx] = (moles + other_moles) / other.moles_normalization
                 state.phase_amt[idx] = 0
+    state.sum_amounts()
+
+
+@cython.boundscheck(False)
+cdef void release_negligible_amounts(EquilibriumProblem problem, LocalEquilibriumState state):
+    """
+    The free composition sets that together hold no more of each element than NEWTON_RTOL times the moles of that
+    element in the system, or COMPOSITION_RESOLUTION of the system, get zero amount: the conditions, which are met to
+    NEWTON_RTOL, do not need them. An example is 1e-10 of the neighbour of a stoichiometric phase at the composition of
+    the phase given to ten digits. Each element counts on its own, so a composition set that holds most of a trace
+    element stays.
+    """
+    cdef CompositionSetWork csst
+    cdef int i, idx, comp_idx
+    cdef bint negligible
+    cdef double[::1] released = np.zeros(problem.num_elements)
+    for i in range(state.free_stable_compset_indices.shape[0]):
+        idx = state.free_stable_compset_indices[i]
+        csst = state.cs_states[idx]
+        negligible = True
+        for comp_idx in range(problem.num_elements):
+            negligible = negligible and released[comp_idx] + state.phase_amt[idx] * csst.masses[comp_idx] <= \
+                fmax(NEWTON_RTOL * state.mole_fractions[comp_idx], COMPOSITION_RESOLUTION) * state.system_amount
+        if negligible:
+            for comp_idx in range(problem.num_elements):
+                released[comp_idx] += state.phase_amt[idx] * csst.masses[comp_idx]
+            state.phase_amt[idx] = 0
     state.sum_amounts()
 
 
