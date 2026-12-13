@@ -284,10 +284,8 @@ def equilibrate(list composition_sets, EquilibriumProblem problem, CandidateSear
     for round_idx in range(MAX_ROUNDS):
         result = local_equilibrium(composition_sets, problem)
         composition_sets[:] = result.composition_sets
-        chemical_potentials = problem.internal_potentials(result.chemical_potentials)
-        # Composition sets that cannot reach an equilibrium miss a composition set too
-        if not (np.all(np.isfinite(chemical_potentials)) and
-                search.add_candidates(composition_sets, chemical_potentials)):
+        # The chemical potentials of composition sets that cannot reach an equilibrium are NaN, which no candidate is below
+        if not search.add_candidates(composition_sets, problem.internal_potentials(result.chemical_potentials)):
             return result, result.converged
         if search.grid_at_state_variables and not potential_conditions:
             search.lower_hull(composition_sets, problem)
@@ -341,9 +339,6 @@ def at_fixed_chemical_potential(list composition_sets, EquilibriumProblem proble
     for _ in range(MAX_STEPS):
         closed = closed_problem(problem, element, mole_fraction)
         closed_search = CandidateSearch(search.grid, closed)
-        if closed_search.grid_at_state_variables:
-            # The composition sets were found at another composition
-            closed_search.lower_hull(composition_sets, closed)
         result, converged = equilibrate(composition_sets, closed, closed_search)
         residual = target - result.chemical_potentials[element]
         if not converged or abs(residual) < POTENTIAL_TOLERANCE:
