@@ -7,11 +7,9 @@ join the composition sets, and the local equilibrium runs again, until no minimu
 import numpy as np
 cimport numpy as np
 cimport cython
-from libc.math cimport INFINITY
 from pycalphad.core.composition_set cimport CompositionSet
 from pycalphad.core.grid cimport Grid
 from pycalphad.core.problem cimport EquilibriumProblem, PhaseConditions
-from pycalphad.core.problem import phase_absence
 from pycalphad.core.compset_refinement import refine
 from pycalphad.core.tolerances cimport COMP_DIFFERENCE_TOL, COMPOSITION_RESOLUTION, FICTITIOUS_ENERGY, MIN_DRIVING_FORCE, \
     MIN_PHASE_AMOUNT, NEWTON_RTOL
@@ -110,7 +108,7 @@ cdef CompositionSet same_state(CompositionSet compset, double driving_force, lis
 cdef class CandidateSearch:
     """
     The composition sets that the grid gives at one point of the conditions, which are the minima of the phases at the
-    chemical potentials of a solve (add_candidates). The search remembers its last search of each phase.
+    chemical potentials of a solve (add_candidates).
 
     Parameters
     ----------
@@ -122,7 +120,6 @@ cdef class CandidateSearch:
     """
     cdef readonly Grid grid
     cdef readonly EquilibriumProblem problem
-    cdef readonly dict last_searches
     cdef readonly bint grid_at_state_variables
 
     def __init__(self, grid, problem):
@@ -131,8 +128,6 @@ cdef class CandidateSearch:
         # With a free state variable, the energies of the grid are at other state variables than those of the solve, and
         # the grid points do not have a lower convex hull at the conditions
         self.grid_at_state_variables = problem.free_statevar_indices.shape[0] == 0
-        # Phase name to the largest driving force and the chemical potentials of its last search
-        self.last_searches = {}
 
     cpdef CompositionSet new_composition_set(self, str phase_name, const double[::1] site_fractions, double amount):
         "A composition set of the phase at the state variables of the grid."
@@ -148,27 +143,15 @@ cdef class CandidateSearch:
         """
         Add to composition_sets, with zero amount, the minima of the phases that are below the hyperplane of the
         chemical potentials (add_minima). Returns whether the function added a composition set.
-
-        The driving force of a configuration, mu.x - G, increases by no more than the largest increase of a chemical
-        potential. A phase is searched again only if the largest driving force of its last search plus the largest
-        increase of a chemical potential since that search is at least MIN_DRIVING_FORCE.
         """
         cdef const double[:, ::1] compositions = self.grid.compositions
         cdef const double[:, ::1] site_fractions = self.grid.site_fractions
         cdef double[::1] driving_forces = np.dot(compositions, chemical_potentials) - candidate_energies(
             np.asarray(compositions), self.grid.energies, np.asarray(self.problem.absent_element_indices))
-        cdef double largest
         cdef bint added = False
-        cdef dict rises = {}
         for phase_name in self.grid.phase_names:
             if not self.problem.of_phase(phase_name).can_form:
                 continue
-            if phase_name in self.last_searches:
-                largest, potentials = self.last_searches[phase_name]
-                if id(potentials) not in rises:
-                    rises[id(potentials)] = np.max(chemical_potentials - potentials)
-                if largest + rises[id(potentials)] < MIN_DRIVING_FORCE:
-                    continue
             added = self.add_minima(phase_name, composition_sets, chemical_potentials, driving_forces, site_fractions,
                                     compositions) or added
         return added
@@ -186,7 +169,6 @@ cdef class CandidateSearch:
         cdef int idx
         cdef int num_dof = self.grid.phase_records[phase_name].phase_dof
         cdef double driving_force
-        cdef double largest = -INFINITY
         cdef list taken = []
         cdef list minima = []
         cdef bint added = False
@@ -202,8 +184,6 @@ cdef class CandidateSearch:
                 break
             compset = self.new_composition_set(phase_name, site_fractions[idx, :num_dof], 0.0)
             driving_force = self.refine(compset, chemical_potentials)
-            if driving_force > largest:
-                largest = driving_force
             if same_state(compset, driving_force, composition_sets, chemical_potentials) is not None or \
                     same_state(compset, driving_force, minima, chemical_potentials) is not None:
                 continue
@@ -211,8 +191,6 @@ cdef class CandidateSearch:
             if driving_force > MIN_DRIVING_FORCE:
                 composition_sets.append(compset)
                 added = True
-        if largest > -INFINITY:
-            self.last_searches[phase_name] = (largest, chemical_potentials)
         return added
 
     def lower_hull(self, composition_sets, EquilibriumProblem rows, with_grid=True):
@@ -315,35 +293,21 @@ def equilibrate(list composition_sets, EquilibriumProblem problem, CandidateSear
     return result, False
 
 
-cdef EquilibriumProblem closed_problem(EquilibriumProblem problem, int element, double mole_fraction, Grid grid):
-    """
-    The problem with the mole fraction of the element in place of its fixed chemical potential. At a mole fraction of
-    zero, the element is absent, with the constituents that hold it fixed in each phase of the grid.
-    """
+cdef EquilibriumProblem closed_problem(EquilibriumProblem problem, int element, double mole_fraction):
+    "The problem with the mole fraction of the element in place of its fixed chemical potential."
     cdef int k
     num_fractions = problem.fraction_rhs.shape[0]
-    fractions, rhs, names = np.array(problem.fraction_coefficients), np.array(problem.fraction_rhs), problem.condition_names
     fixed = [k for k in range(problem.fixed_chempot_indices.shape[0]) if problem.fixed_chempot_indices[k] != element]
-    fixed_indices = np.asarray(problem.fixed_chempot_indices)[fixed].astype(np.int32)
-    fixed_values = np.asarray(problem.fixed_chempot_values)[fixed].astype(np.float64)
-    absent = np.array(problem.absent_element_indices)
-    phases = problem.phases
-    if mole_fraction == 0:
-        absent = np.append(absent, element).astype(np.int32)
-        # The phase-local conditions of a phase are the first rows of its moles, and the rows of the absence follow
-        phases = {name: phase_absence(phase_record, absent, problem.of_phase(name).moles_coefficients,
-                                      problem.of_phase(name).site_fraction_indices,
-                                      problem.of_phase(name).site_fraction_values)
-                  for name, phase_record in grid.phase_records.items()}
-    else:
-        fractions = np.concatenate([fractions, np.eye(problem.num_elements)[element:element + 1]])
-        rhs = np.append(rhs, mole_fraction)
-        names = names[:num_fractions] + (f'X_{element}',) + names[num_fractions:]
-    return EquilibriumProblem(problem.num_statevars, fractions, rhs, np.array(problem.amount_coefficients),
+    return EquilibriumProblem(problem.num_statevars,
+                              np.concatenate([problem.fraction_coefficients, np.eye(problem.num_elements)[element:element + 1]]),
+                              np.append(problem.fraction_rhs, mole_fraction), np.array(problem.amount_coefficients),
                               np.array(problem.amount_rhs), np.array(problem.chempot_coefficients),
-                              np.array(problem.chempot_rhs), names, fixed_indices, fixed_values, absent,
-                              np.array(problem.fixed_statevar_indices), np.array(problem.fixed_statevar_values),
-                              problem.system_amount, phases)
+                              np.array(problem.chempot_rhs),
+                              problem.condition_names[:num_fractions] + (f'X_{element}',) + problem.condition_names[num_fractions:],
+                              np.asarray(problem.fixed_chempot_indices)[fixed].astype(np.int32),
+                              np.asarray(problem.fixed_chempot_values)[fixed].astype(np.float64),
+                              np.array(problem.absent_element_indices), np.array(problem.fixed_statevar_indices),
+                              np.array(problem.fixed_statevar_values), problem.system_amount, problem.phases)
 
 
 def at_fixed_chemical_potential(list composition_sets, EquilibriumProblem problem, CandidateSearch search):
@@ -369,10 +333,9 @@ def at_fixed_chemical_potential(list composition_sets, EquilibriumProblem proble
     for compset in composition_sets:
         if compset.NP != 0 or compset.fixed:
             moles += compset.NP * np.asarray(compset.X)
-    mole_fraction = float(np.eye(problem.num_elements)[element] @ moles / (np.ones(problem.num_elements) @ moles))
+    mole_fraction = max(float(moles[element] / moles.sum()), lower)
     for _ in range(MAX_STEPS):
-        closed = closed_problem(problem, element, mole_fraction, search.grid)
-        # The candidates are minima under the conditions of the closed problem, which can make the element absent
+        closed = closed_problem(problem, element, mole_fraction)
         closed_search = CandidateSearch(search.grid, closed)
         if closed_search.grid_at_state_variables:
             # The composition sets were found at another composition
@@ -385,8 +348,7 @@ def at_fixed_chemical_potential(list composition_sets, EquilibriumProblem proble
             lower = mole_fraction
         else:
             upper = mole_fraction
-        step = mole_fraction + residual / result.sensitivities().of_condition(f'X_{element}')[0][element] \
-            if mole_fraction > 0 else lower
+        step = mole_fraction + residual / result.sensitivities().of_condition(f'X_{element}')[0][element]
         mole_fraction = step if lower < step < upper else 0.5 * (lower + upper)
     return False
 
