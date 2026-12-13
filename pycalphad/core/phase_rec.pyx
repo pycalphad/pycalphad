@@ -243,3 +243,10 @@ cdef class PhaseRecord:
 
     def formulamole_grad(self, double[::1] out, const double[::1] dof, int comp_idx):
         self._element(self._moles_jacobian, out, dof, comp_idx, self.num_statevars + self.phase_dof)
+
+    def formulamole_hess(self, double[:, ::1] out, const double[::1] dof, int comp_idx):
+        cdef int num_dof = self.num_statevars + self.phase_dof
+        if self.linear_moles:
+            out[:, :] = 0
+        else:
+            self._element(self._moles_hessian, np.asarray(out).reshape(-1), dof, comp_idx, num_dof ** 2)
