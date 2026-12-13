@@ -6,7 +6,7 @@ import itertools
 import operator
 import numpy as np
 from pycalphad.core.constants import MIN_SITE_FRACTION, ALLOWED_NET_CHARGE, MAX_ENDMEMBER_PAIRS, MAX_EXTRA_POINTS, \
-    STARTING_GRID_DENSITY
+    STARTING_GRID_DENSITY, STARTING_GRID_LINE_POINTS
 from pycalphad.core.halton import halton
 from pycalphad.core.polytope import sample
 
@@ -221,11 +221,11 @@ def _sublattice_tables(constituent_sublattice, constituent_is_vacancy):
     return sublattice_dof, vacancy_indices
 
 
-def sample_phase_record(phase_record, phase_conditions=None, sampler=point_sample, fixed_grid=True,
+def sample_phase_record(phase_record, phase_conditions=None, sampler=point_sample, fixed_grid=STARTING_GRID_LINE_POINTS,
                         pdens=STARTING_GRID_DENSITY):
     """
     Sample the configurations of a phase from its phase record (sample_constitution), under its phase-local conditions
-    (PhaseConditions). The internal constraints and the phase-local conditions are linear in the site fractions, so
+    (PhaseConditions). With the defaults, the configurations are those of the starting grid of an equilibrium. The internal constraints and the phase-local conditions are linear in the site fractions, so
     their rows are the Jacobian at any configuration. The internal constraints beyond the site fraction balances are of
     the charge. A phase with charged constituents and no such row has a charge balance that the site fraction balances
     imply, so that each endmember is neutral. The moles of an ionic liquid are not linear in its site fractions, and its
