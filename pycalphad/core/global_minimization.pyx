@@ -399,6 +399,8 @@ cdef Equilibrium global_equilibrium_from(list composition_sets, EquilibriumProbl
     for round_idx in range(MAX_ROUNDS):
         result = local_equilibrium(composition_sets, problem)
         composition_sets[:] = result.composition_sets
+        if problem.free_statevar_indices.shape[0] > 0 and len(composition_sets) > 0:
+            grid = grid.at(composition_sets[0].dof[:problem.num_statevars])
         # The chemical potentials of composition sets that cannot reach an equilibrium are NaN, which no candidate is
         # below
         candidates = find_candidates(composition_sets, problem, result.chemical_potentials, grid)

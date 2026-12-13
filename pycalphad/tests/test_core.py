@@ -110,6 +110,28 @@ def test_find_candidates_finds_nothing_at_a_global_equilibrium(load_database):
 
 
 @select_database("alzn_mey.tdb")
+def test_global_equilibrium_with_a_free_temperature_finds_candidates_at_the_solved_temperature(load_database):
+    """
+    The solidus of Al-30Zn (a fixed LIQUID with no amount and a free temperature) from a grid at 1000 K: the candidates
+    are found at the solved temperature, so none is left there.
+    """
+    dbf = load_database()
+    prf = PhaseRecordFactory(dbf, ["AL", "ZN", "VA"], {v.N, v.P, v.T}, instantiate_models(dbf, ["AL", "ZN", "VA"],
+                                                                                         ["FCC_A1", "LIQUID"]))
+    grid = Grid(prf, {name: sample_phase_record(prf[name]) for name in prf.keys()}).at([101325.0, 1000.0])
+    liquid, fcc = CompositionSet(prf["LIQUID"]), CompositionSet(prf["FCC_A1"])
+    liquid.update(np.array([0.7, 0.3]), 0.0, np.array([101325.0, 1000.0]))
+    liquid.fixed = True
+    fcc.update(np.array([0.7, 0.3, 1.0]), 1.0, np.array([101325.0, 1000.0]))
+    problem = equilibrium_problem({v.N: 1, v.P: 101325, v.X("ZN"): 0.3}, prf)
+    result = global_equilibrium([liquid, fcc], problem, grid)
+    assert result.converged
+    assert [compset.phase_record.phase_name for compset in result.composition_sets] == ["LIQUID", "FCC_A1"]
+    solved = result.composition_sets[0].dof[:2]
+    assert find_candidates(result.composition_sets, problem, result.chemical_potentials, grid.at(solved)) == []
+
+
+@select_database("alzn_mey.tdb")
 def test_sensitivities_to_conditions_are_central_differences(load_database):
     "The sensitivities of a two-phase equilibrium to T and X(ZN) are the central differences of the equilibria."
     dbf = load_database()
