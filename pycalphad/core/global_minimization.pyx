@@ -12,7 +12,7 @@ from libc.math cimport INFINITY
 from pycalphad.core.composition_set cimport CompositionSet
 from pycalphad.core.compset_refinement import CompsetState, refine
 from pycalphad.core.conditions import Conditions
-from pycalphad.core.condition_rows import condition_rows
+from pycalphad.core.condition_rows import equilibrium_problem
 from pycalphad.core.tolerances cimport COMP_DIFFERENCE_TOL, COMPOSITION_RESOLUTION, FICTITIOUS_ENERGY, MIN_DRIVING_FORCE, \
     MIN_PHASE_AMOUNT, NEWTON_RTOL
 from pycalphad.core.hyperplane import hyperplane
@@ -126,7 +126,7 @@ cdef class CandidateSearch:
     conditions : dict
         The conditions of the point. Only the phase-local conditions apply to a new composition set.
     absent_elements : ndarray of int
-        The absent elements of the conditions (ConditionRows.absent_element_indices)
+        The absent elements of the conditions (EquilibriumProblem.absent_element_indices)
     work : dict
         Phase name to the CompsetState of the phase. The search adds to it.
     grid_at_state_variables : bool
@@ -256,7 +256,7 @@ cdef class CandidateSearch:
             return True
         chemical_potentials = rows.chemical_potentials()
         coefficients, rhs = rows.of_mole_fractions()
-        fixed_chempot_indices = rows.fixed_chempot_indices.astype(np.uintp)
+        fixed_chempot_indices = np.asarray(rows.fixed_chempot_indices).astype(np.uintp)
         # As in the grid, the first points are one fictitious point for each pure component, and these points are the
         # first simplex
         other_points = [(np.eye(num_comps), np.full(num_comps, FICTITIOUS_ENERGY))]
@@ -268,7 +268,7 @@ cdef class CandidateSearch:
             simplex = np.zeros(num_comps + 1, dtype=np.int32)
             compositions = np.concatenate([compositions, [np.asarray(compset.X) for compset in composition_sets]])
             energies = np.concatenate([energies, [compset.energy for compset in composition_sets]])
-            hyperplane(compositions, candidate_energies(compositions, energies, rows.absent_element_indices),
+            hyperplane(compositions, candidate_energies(compositions, energies, np.asarray(rows.absent_element_indices)),
                        chemical_potentials, fixed_chempot_indices, coefficients, rhs, fractions, simplex)
             simplex = simplex[:num_comps - len(fixed_chempot_indices)]
             fractions = fractions[:len(simplex)]
@@ -348,7 +348,7 @@ def at_prescribed_potential(list composition_sets, object conditions, object pot
     mole_fraction = float(MoleFraction(potential.species).compute_property(composition_sets, conditions, None)[0])
     for _ in range(MAX_STEPS):
         closed[MoleFraction(potential.species)] = mole_fraction
-        closed_rows = condition_rows(closed, search.phase_records)
+        closed_rows = equilibrium_problem(closed, search.phase_records)
         if search.grid_at_state_variables:
             # The composition sets were found at another composition
             search.lower_hull(composition_sets, closed, closed_rows)
@@ -469,8 +469,8 @@ def _solve_eq_at_conditions(properties, phase_records, grid, conds_keys, state_v
         state_variable_values = np.array([cur_conds[state_variables[str_state_variables.index(key)]]
                                           for key in str_state_variables])
         chemical_potentials = properties.MU[it.multi_index]
-        rows = condition_rows(cur_conds, phase_records)
-        chemical_potentials[rows.fixed_chempot_indices] = rows.fixed_chempot_values
+        rows = equilibrium_problem(cur_conds, phase_records)
+        chemical_potentials[np.asarray(rows.fixed_chempot_indices)] = rows.fixed_chempot_values
         search = CandidateSearch(phase_records, grid, grid_index, state_variable_values, cur_conds,
                                  rows.absent_element_indices, work, grid_at_state_variables, verbose)
         composition_sets = starting_composition_sets(properties, it.multi_index, search, chemical_potentials, cur_conds,

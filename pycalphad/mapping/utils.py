@@ -4,7 +4,7 @@ import numpy as np
 
 from pycalphad import variables as v
 from pycalphad.core.composition_set import CompositionSet
-from pycalphad.core.condition_rows import condition_rows, fixed_composition_is_negative
+from pycalphad.core.condition_rows import equilibrium_problem, fixed_composition_is_negative
 from pycalphad.core.constants import COMPOSITION_RESOLUTION
 from pycalphad.core.errors import ConditionError
 
@@ -13,7 +13,7 @@ from pycalphad.mapping.primitives import Point, Node, MIN_COMPOSITION
 def is_composition(conditions: dict, phase_records) -> bool:
     "Whether a composition of the elements meets the conditions on the fractions and amounts."
     try:
-        rows = condition_rows(conditions, phase_records)
+        rows = equilibrium_problem(conditions, phase_records)
     except ConditionError:
         return False
     return not fixed_composition_is_negative(*rows.of_mole_fractions())

@@ -1,7 +1,7 @@
 from typing import Dict, List, Optional, Tuple, Union, TYPE_CHECKING
 import numpy.typing as npt
 from pycalphad.core.compset_refinement import refine
-from pycalphad.core.condition_rows import condition_rows
+from pycalphad.core.condition_rows import equilibrium_problem
 from pycalphad.core.composition_set import CompositionSet
 from pycalphad.core.solver import Solver
 if TYPE_CHECKING:
@@ -151,8 +151,8 @@ class DormantPhase:
                 self._compset.update(self._compset.dof[num_statevars:], self._compset.NP,
                                      equilibrium_compsets[0].dof[:num_statevars])
                 chemical_potentials = np.array(chemical_potentials, dtype=np.float64)
-                rows = condition_rows(cur_conds, self._compset.phase_record)
-                chemical_potentials[rows.fixed_chempot_indices] = rows.fixed_chempot_values
+                rows = equilibrium_problem(cur_conds, self._compset.phase_record)
+                chemical_potentials[np.asarray(rows.fixed_chempot_indices)] = rows.fixed_chempot_values
                 refine(self._compset, chemical_potentials, rows.absent_element_indices)
                 return prop.compute_property([self._compset], cur_conds, chemical_potentials)
             __str__ = lambda _: f'{prop.__str__()} [Dormant({self._compset.phase_record.phase_name if self._compset is not None else None})]'

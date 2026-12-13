@@ -2,7 +2,8 @@
 The lower_convex_hull module handles geometric calculations associated with
 equilibrium calculation.
 """
-from pycalphad.core.condition_rows import ConditionRows, condition_rows, fixed_composition_is_negative
+from pycalphad.core.condition_rows import equilibrium_problem, fixed_composition_is_negative
+from pycalphad.core.problem import EquilibriumProblem
 from pycalphad.core.errors import ConditionError
 from pycalphad.core.constants import COMPOSITION_RESOLUTION
 from .hyperplane import hyperplane
@@ -13,7 +14,7 @@ def candidate_energies(compositions: np.ndarray, energies: np.ndarray,
                        absent_element_indices: np.ndarray) -> np.ndarray:
     """
     The energies of the points for hyperplane(). The energy is infinite where a point holds an absent element
-    (ConditionRows.absent_element_indices). The fixed chemical potential ABSENT_POTENTIAL of an absent element alone
+    (EquilibriumProblem.absent_element_indices). The fixed chemical potential ABSENT_POTENTIAL of an absent element alone
     does not keep such a point out of a search that starts from fictitious points with an energy a thousand times
     larger. The first points are the fictitious points.
     """
@@ -24,19 +25,19 @@ def candidate_energies(compositions: np.ndarray, energies: np.ndarray,
     return np.where(holds_absent, np.inf, energies)
 
 
-def potential_basis(rows: ConditionRows, chemical_potentials: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def potential_basis(rows: EquilibriumProblem, chemical_potentials: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
     A basis of the composition space, with its rows over the elements, in which each prescribed chemical potential of
-    the ConditionRows is the chemical potential of a basis vector. Each prescribed combination of chemical potentials
+    the EquilibriumProblem is the chemical potential of a basis vector. Each prescribed combination of chemical potentials
     replaces an element that is in the combination and whose own chemical potential is not prescribed. Returns the
     basis, the chemical potentials in the basis (only the prescribed chemical potentials are set) and the indices of the
     prescribed chemical potentials.
     """
-    num_elements = rows.chempot_coefficients.shape[1]
+    num_elements = rows.num_elements
     basis = np.eye(num_elements)
     potentials = np.array(chemical_potentials, dtype=np.float64)
     fixed = [int(idx) for idx in rows.fixed_chempot_indices]
-    for coefficients, rhs in zip(rows.chempot_coefficients, rows.chempot_rhs):
+    for coefficients, rhs in zip(np.asarray(rows.chempot_coefficients), np.asarray(rows.chempot_rhs)):
         coordinates = coefficients @ np.linalg.inv(basis)
         free = [idx for idx in range(num_elements) if idx not in fixed]
         idx = max(free, key=lambda i: abs(coordinates[i]), default=None)
@@ -123,7 +124,7 @@ def lower_convex_hull(global_grid, state_variables, conds_keys, phase_record_fac
         idx_result_array_MU_values = result_array_MU_values[it.multi_index]
         point_conds = {conds_keys[str_conds_keys.index(str_cond_key)]: result_array.coords[str_cond_key][primary_index[coord_idx]]
                        for coord_idx, str_cond_key in enumerate(sorted(result_array.coords.keys())) if str_cond_key in str_conds_keys}
-        rows = condition_rows(point_conds, phase_record_factory)
+        rows = equilibrium_problem(point_conds, phase_record_factory)
         idx_result_array_MU_values[:] = rows.chemical_potentials()
         idx_fixed_lincomb_molefrac_coefs, idx_fixed_lincomb_molefrac_rhs = rows.of_mole_fractions()
         if fixed_composition_is_negative(idx_fixed_lincomb_molefrac_coefs, idx_fixed_lincomb_molefrac_rhs):
@@ -134,9 +135,9 @@ def lower_convex_hull(global_grid, state_variables, conds_keys, phase_record_fac
             result_array_Phase_values[it.multi_index] = ''
             it.iternext()
             continue
-        idx_fixed_chempot_indices = rows.fixed_chempot_indices.astype(np.uintp)
+        idx_fixed_chempot_indices = np.asarray(rows.fixed_chempot_indices).astype(np.uintp)
         idx_energies = candidate_energies(idx_global_grid_X_values, idx_global_grid_GM_values,
-                                          rows.absent_element_indices)
+                                          np.asarray(rows.absent_element_indices))
 
         idx_result_array_NP_values = result_array_NP_values[it.multi_index]
         idx_result_array_points_values = result_array_points_values[it.multi_index]

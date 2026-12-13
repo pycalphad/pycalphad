@@ -4,7 +4,7 @@ from pycalphad import Database, Workspace, variables as v
 from pycalphad.core.conditions import ConditionError
 from pycalphad.core.composition_set import CompositionSet
 from pycalphad.core.global_minimization import CandidateSearch
-from pycalphad.core.condition_rows import condition_rows
+from pycalphad.core.condition_rows import equilibrium_problem
 from pycalphad.core.solver import Solver
 from pycalphad.property_framework import as_property, ComputableProperty, JanssonDerivative, T0, IsolatedPhase, DormantPhase
 from pycalphad.property_framework.units import Q_, unit_conversion_context
@@ -700,7 +700,7 @@ def test_starting_amounts_add_up_to_the_moles_of_the_system(load_database):
     amounts = [compset.NP for compset in compsets]
     for compset in compsets:
         compset.NP = 0.5
-    rows = condition_rows(conds, wks.phase_record_factory)
+    rows = equilibrium_problem(conds, wks.phase_record_factory)
     search = CandidateSearch(wks.phase_record_factory, None, (), np.array([1e5, 600.0]), conds, rows.absent_element_indices, {})
     assert search.lower_hull(compsets, conds, rows, with_grid=False)
     assert_allclose([compset.NP for compset in compsets], amounts)

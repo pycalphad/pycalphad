@@ -48,7 +48,7 @@ cdef class CompsetState:
     cdef int independent_constraints(self, int num_dof, bint drop) noexcept nogil
     cdef void evaluate_energy(self, CompositionSet compset, double[::1] x)
     cdef void evaluate(self, CompositionSet compset, double[::1] x, double[::1] chemical_potentials,
-                       const int[::1] absent_elements, bint curvature_correction)
+                       const int[::1] fixed_constituents, bint curvature_correction)
     cdef void invert_with_lower_limits(self, double[::1] y, int num_constituents, bint curvature_correction) noexcept nogil
     cdef void newton_step(self, double[::1] chemical_potentials, double[::1] delta_statevars)
 
@@ -60,7 +60,8 @@ cdef double slope_of_step(CompsetState csst, double[::1] chemical_potentials) no
 cdef bint is_vacant_lattice(PhaseRecord phase_record, double[::1] site_fractions) noexcept
 cdef bint unbounded_vacant_lattice(PhaseRecord phase_record, double[::1] x)
 cdef double refine_site_fractions(CompsetState csst, CompositionSet compset, double[::1] x,
-                                  double[::1] chemical_potentials, const int[::1] absent_elements)
+                                  double[::1] chemical_potentials, const int[::1] fixed_constituents,
+                                  const int[::1] absent_elements)
 cpdef double refine(CompositionSet compset, double[::1] chemical_potentials, const int[::1] absent_elements,
                     CompsetState work=*)
 cdef double largest_relative_step(CompsetState csst, double[::1] y) noexcept nogil

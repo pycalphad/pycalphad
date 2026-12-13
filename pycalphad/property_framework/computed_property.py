@@ -4,7 +4,9 @@ from typing import Dict, Union, List, Optional
 from symengine import Basic, Mul, Pow, S
 import pycalphad.variables as v
 from pycalphad.core.composition_set import CompositionSet
-from pycalphad.core.equilibrium_system import state_at_solution, differentials
+from pycalphad.core.condition_rows import equilibrium_problem, set_phase_local_conditions
+from pycalphad.core.equilibrium_system import state_at_solution, state_variable_differential, \
+    fixed_condition_row_differential, chemical_potential_differential, site_fraction_differential
 from pycalphad.property_framework.types import ComputableProperty, JanssonDerivativeDeltas, \
     DifferentiableComputableProperty, ConditionableComputableProperty
 from pycalphad.property_framework import units
@@ -277,6 +279,41 @@ def as_property(inp: Union[str, Basic, ComputableProperty]) -> ComputablePropert
         prop_instance = prop
     return prop_instance
 
+def _differentials(problem, state, condition):
+    """
+    The changes of the chemical potentials, of the state variables, of the amounts of the composition sets (moles of
+    atoms) and of the site fractions of each composition set for a unit change of `condition`, one of the conditions of
+    the problem (Sundman et al., 2015, Eqs. 73, 74 and 78).
+    """
+    if isinstance(condition, v.ChemicalPotential):
+        factory = state.compsets[0].phase_record.phase_record_factory
+        row = factory.component_basis[factory.basis_component_index[str(condition.species)]]
+        if np.count_nonzero(row) > 1:
+            deltas = fixed_condition_row_differential(problem, state, problem.condition_names.index(str(condition)))
+        else:
+            # The chemical potential of a component of one element, for example O2, fixes the chemical potential of
+            # the element
+            el = int(np.flatnonzero(row)[0])
+            deltas = tuple(delta / row[el] for delta in chemical_potential_differential(problem, state, el))
+    elif isinstance(condition, v.MolesRatio):
+        _, denominator = condition.coefficients(state.compsets[0].phase_record)
+        row_index = problem.condition_names.index(str(condition)) if str(condition) in problem.condition_names else -1
+        deltas = fixed_condition_row_differential(problem, state, row_index)
+        if denominator is not None:
+            # The row of the fraction is (numerator - value * denominator) . x. A unit change of the value changes the
+            # row by denominator . x. The row of an amount is numerator . n = value.
+            moles = sum(compset.NP * np.asarray(compset.X) for compset in state.compsets)
+            scale = denominator @ moles / moles.sum()
+            deltas = tuple(scale * delta for delta in deltas)
+    else:
+        state_variables = state.compsets[0].phase_record.state_variables
+        deltas = state_variable_differential(problem, state, sorted(state_variables, key=str).index(condition))
+    delta_chemical_potentials, delta_statevars, delta_phase_amounts = deltas
+    delta_site_fractions = [site_fraction_differential(csst, delta_chemical_potentials, delta_statevars)
+                            for csst in state.cs_states]
+    return delta_chemical_potentials, delta_statevars, delta_phase_amounts, delta_site_fractions
+
+
 class JanssonDerivative:
     def __init__(self, numerator: DifferentiableComputableProperty, denominator: ConditionableComputableProperty):
         self.numerator = as_property(numerator)
@@ -327,9 +364,11 @@ class JanssonDerivative:
     def compute_property(self, compsets, cur_conds, chemical_potentials):
         if len(compsets) == 0:
             return np.nan
-        spec, state = state_at_solution(compsets, cur_conds, np.asarray(chemical_potentials, dtype=float))
+        set_phase_local_conditions(compsets, cur_conds)
+        problem = equilibrium_problem(cur_conds, compsets[0].phase_record)
+        state = state_at_solution(compsets, problem, np.asarray(chemical_potentials, dtype=float))
         delta_chemical_potentials, delta_statevars, delta_phase_amounts, delta_sitefracs = \
-            differentials(spec, state, self.denominator)
+            _differentials(problem, state, self.denominator)
         deltas = JanssonDerivativeDeltas(delta_chemical_potentials=delta_chemical_potentials,
                                          delta_statevars=delta_statevars, delta_phase_amounts=delta_phase_amounts,
                                          delta_sitefracs=delta_sitefracs, delta_parameters=None)

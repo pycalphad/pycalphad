@@ -8,9 +8,13 @@ cimport scipy.linalg.cython_lapack as cython_lapack
 from libc.stdlib cimport malloc, free
 from libc.math cimport isnan, sqrt, fabs, fmax, fmin, exp, log, INFINITY
 from libc.float cimport DBL_EPSILON
+from pycalphad.core.problem cimport absent_constituents
 from pycalphad.core.linalg cimport lstsq, solve_positive_definite, num_negative_eigenvalues, reflect_negative_curvature
 from pycalphad.core.tolerances cimport MIN_SITE_FRACTION, NEWTON_RTOL, BACKTRACKING_FACTOR, SUFFICIENT_DECREASE, \
     COMPOSITION_RESOLUTION
+
+
+cdef int[::1] NO_FIXED_CONSTITUENTS = np.zeros(0, dtype=np.int32)
 
 
 @cython.boundscheck(False)
@@ -195,43 +199,16 @@ cdef void keep_at_lower_limit(CompsetState csst, double[::1] y, double[::1] chem
 
 
 @cython.boundscheck(False)
-cdef bint holds_absent_element(PhaseRecord phase_record, int i, const int[::1] absent_elements) noexcept nogil:
-    cdef int k
-    for k in range(absent_elements.shape[0]):
-        if phase_record.constituent_holds_element[i, absent_elements[k]]:
-            return True
-    return False
-
-
-@cython.boundscheck(False)
-cdef bint is_absent_constituent(PhaseRecord phase_record, int i, const int[::1] absent_elements) noexcept nogil:
-    """
-    Whether constituent i holds an absent element and another constituent of its sublattice holds no absent element, so
-    that constituent i goes to the lower limit. If every constituent of a sublattice holds an absent element, either a
-    site ratio of zero removes the absent elements from the phase (the cations of an ionic liquid of neutral species),
-    or every configuration of the phase holds an absent element.
-    """
-    cdef int j
-    if not holds_absent_element(phase_record, i, absent_elements):
-        return False
-    for j in range(phase_record.phase_dof):
-        if phase_record.constituent_sublattice[j] == phase_record.constituent_sublattice[i] and \
-                not holds_absent_element(phase_record, j, absent_elements):
-            return True
-    return False
-
-
-@cython.boundscheck(False)
 cdef int without_absent_constituents(CompsetState csst, PhaseRecord phase_record,
-                                     const int[::1] absent_elements) noexcept nogil:
+                                     const int[::1] fixed_constituents) noexcept nogil:
     """
-    The phase matrix without the absent constituents (is_absent_constituent, csst.absent), which then do not change the
-    steps of the other constituents. Returns the number of the other constituents.
+    The phase matrix without the constituents that the conditions fix at the lower limit (csst.absent), which then do
+    not change the steps of the other constituents. Returns the number of the other constituents.
     """
     cdef int i
     cdef int num_constituents = phase_record.phase_dof
     for i in range(phase_record.phase_dof):
-        csst.absent[i] = is_absent_constituent(phase_record, i, absent_elements)
+        csst.absent[i] = fixed_constituents.shape[0] > 0 and fixed_constituents[i]
         if csst.absent[i]:
             csst.phase_matrix[i, :] = 0
             csst.phase_matrix[:, i] = 0
@@ -471,10 +448,10 @@ cdef class CompsetState:
 
     @cython.boundscheck(False)
     cdef void evaluate(self, CompositionSet compset, double[::1] x, double[::1] chemical_potentials,
-                       const int[::1] absent_elements, bint curvature_correction):
+                       const int[::1] fixed_constituents, bint curvature_correction):
         """
         Compute the energy, moles, derivatives and inverse phase matrix at x (state variables, then site fractions).
-        The constituents of the absent_elements go to the lower limit. Newton steps need curvature_correction
+        The fixed_constituents (EquilibriumProblem.fixed_constituents) go to the lower limit. Newton steps need curvature_correction
         (invert_phase_matrix), and derivatives at a solution need the exact inverse.
         """
         cdef PhaseRecord phase_record = compset.phase_record
@@ -497,7 +474,7 @@ cdef class CompsetState:
         self.independent_constraints(phase_record.phase_dof, False)
         compute_free_mass_jac(self, num_statevars)
         compute_gradient(self, num_statevars, chemical_potentials)
-        num_constituents = without_absent_constituents(self, phase_record, absent_elements)
+        num_constituents = without_absent_constituents(self, phase_record, fixed_constituents)
         self.invert_with_lower_limits(x[num_statevars:], num_constituents, curvature_correction)
         compute_responses(self, num_statevars)
         absent_constituents_to_limit(self, x[num_statevars:])
@@ -689,7 +666,7 @@ cdef bint unbounded_vacant_lattice(PhaseRecord phase_record, double[::1] x):
 
 @cython.boundscheck(False)
 cdef bint newton_line_search(CompsetState csst, CompositionSet compset, double[::1] x, double[::1] y,
-                             double[::1] chemical_potentials, const int[::1] absent_elements, double* energy):
+                             double[::1] chemical_potentials, const int[::1] fixed_constituents, double* energy):
     """
     Backtracking line search along the Newton step in ln(y). Near the minimum, the decrease of a step can be smaller
     than the resolution of the energy, so a step within that resolution is accepted. Returns whether a step was
@@ -704,7 +681,7 @@ cdef bint newton_line_search(CompsetState csst, CompositionSet compset, double[:
         feasible = step_site_fractions(compset, csst, x, step_size, True)
         if is_vacant_lattice(compset.phase_record, y) and unbounded_vacant_lattice(compset.phase_record, x):
             return False
-        csst.evaluate(compset, x, chemical_potentials, absent_elements, True)
+        csst.evaluate(compset, x, chemical_potentials, fixed_constituents, True)
         trial_energy = free_energy(csst, chemical_potentials, &resolution)
         if feasible and trial_energy <= energy[0] + SUFFICIENT_DECREASE * step_size * slope + resolution:
             energy[0] = trial_energy
@@ -715,7 +692,8 @@ cdef bint newton_line_search(CompsetState csst, CompositionSet compset, double[:
 
 @cython.boundscheck(False)
 cdef bint negative_curvature_search(CompsetState csst, CompositionSet compset, double[::1] x, double[::1] y,
-                                    double[::1] chemical_potentials, const int[::1] absent_elements, double* energy):
+                                    double[::1] chemical_potentials, const int[::1] fixed_constituents,
+                                    double* energy):
     """
     Backtracking line search either way along the direction of most negative curvature, which leaves a stationary
     point such as the disordered state of an ordered phase. The first step changes a site fraction by
@@ -737,7 +715,7 @@ cdef bint negative_curvature_search(CompsetState csst, CompositionSet compset, d
             feasible = step_site_fractions(compset, csst, x, step_size, False)
             if is_vacant_lattice(compset.phase_record, y) and unbounded_vacant_lattice(compset.phase_record, x):
                 break
-            csst.evaluate(compset, x, chemical_potentials, absent_elements, True)
+            csst.evaluate(compset, x, chemical_potentials, fixed_constituents, True)
             trial_energy = free_energy(csst, chemical_potentials, &resolution)
             if feasible and trial_energy < energy[0] - resolution:
                 energy[0] = trial_energy
@@ -751,11 +729,11 @@ cdef bint negative_curvature_search(CompsetState csst, CompositionSet compset, d
 
 @cython.boundscheck(False)
 cdef double refine_site_fractions(CompsetState csst, CompositionSet compset, double[::1] x,
-                                  double[::1] chemical_potentials, const int[::1] absent_elements):
+                                  double[::1] chemical_potentials, const int[::1] fixed_constituents,
+                                  const int[::1] absent_elements):
     """
     Minimize G - mu.N of a composition set over its site fractions at fixed chemical potentials and state variables.
-    x has the state variables, then the site fractions. The constituents of the absent_elements stay at the lower
-    limit. Returns the driving force per mole of atoms at the minimum, or -inf if the minimum holds more of an absent
+    x has the state variables, then the site fractions. The fixed_constituents stay at the lower limit. Returns the driving force per mole of atoms at the minimum, or -inf if the minimum holds more of an absent
     element than COMPOSITION_RESOLUTION, because the potential of an absent element is not determined. Where GM has no
     lower bound in the vacant lattice (unbounded_vacant_lattice), a step into the vacant lattice ends the minimization,
     because the phase has no minimum that holds atoms in the vacant lattice.
@@ -767,19 +745,19 @@ cdef double refine_site_fractions(CompsetState csst, CompositionSet compset, dou
     cdef double[::1] y = x[num_statevars:]
     cdef double[::1] no_statevar_change = np.zeros(num_statevars)
     cdef int MAX_ITERATIONS = 50
-    csst.evaluate(compset, x, chemical_potentials, absent_elements, True)
+    csst.evaluate(compset, x, chemical_potentials, fixed_constituents, True)
     energy = free_energy(csst, chemical_potentials, &resolution)
     for iteration in range(MAX_ITERATIONS):
         csst.newton_step(chemical_potentials, no_statevar_change)
         csst.previous_y[:] = y
         if largest_relative_step(csst, y) > NEWTON_RTOL:
-            descended = newton_line_search(csst, compset, x, y, chemical_potentials, absent_elements, &energy)
+            descended = newton_line_search(csst, compset, x, y, chemical_potentials, fixed_constituents, &energy)
         else:
             descended = csst.has_negative_curvature and \
-                negative_curvature_search(csst, compset, x, y, chemical_potentials, absent_elements, &energy)
+                negative_curvature_search(csst, compset, x, y, chemical_potentials, fixed_constituents, &energy)
         if not descended:
             y[:] = csst.previous_y
-            csst.evaluate(compset, x, chemical_potentials, absent_elements, True)
+            csst.evaluate(compset, x, chemical_potentials, fixed_constituents, True)
             break
     for k in range(absent_elements.shape[0]):
         if csst.masses[absent_elements[k]] > COMPOSITION_RESOLUTION * csst.moles_normalization:
@@ -798,9 +776,11 @@ cpdef double refine(CompositionSet compset, double[::1] chemical_potentials, con
     cdef int num_statevars = compset.phase_record.num_statevars
     cdef double[::1] x = compset.dof
     cdef double driving_force
+    cdef const int[::1] fixed_constituents = absent_constituents(compset.phase_record, absent_elements) \
+        if absent_elements.shape[0] > 0 else NO_FIXED_CONSTITUENTS
     if work is None:
         work = CompsetState(compset)
-    driving_force = refine_site_fractions(work, compset, x, chemical_potentials, absent_elements)
+    driving_force = refine_site_fractions(work, compset, x, chemical_potentials, fixed_constituents, absent_elements)
     compset.update(x[num_statevars:], compset.NP, x[:num_statevars])
     return driving_force
 

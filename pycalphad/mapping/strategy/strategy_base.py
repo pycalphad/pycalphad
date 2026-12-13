@@ -8,7 +8,7 @@ from pycalphad import Database, variables as v
 from pycalphad.codegen.phase_record_factory import PhaseRecordFactory
 from pycalphad.core.utils import instantiate_models, filter_phases, unpack_species, get_pure_elements, get_state_variables
 from pycalphad.core.composition_set import CompositionSet
-from pycalphad.core.condition_rows import condition_rows
+from pycalphad.core.condition_rows import equilibrium_problem
 
 
 from pycalphad.property_framework.units import to_display_units
@@ -116,10 +116,10 @@ class MapStrategy:
         self.phase_records = kwargs.get('phase_record_factory') or PhaseRecordFactory(self.dbf, self.components, state_vars, self.models)
 
         fixed_conditions = {key: value for key, value in self.conditions.items() if key not in self.axis_vars}
-        fixed_rows = condition_rows(fixed_conditions, self.phase_records)
+        fixed_rows = equilibrium_problem(fixed_conditions, self.phase_records)
         self.num_components = len(self.phase_records.nonvacant_elements) - len(fixed_rows.absent_element_indices)
         # Prescribed fractions take the tie-lines out of the plane of the axes
-        self.fixed_fractions = fixed_rows.fraction_names
+        self.fixed_fractions = fixed_rows.condition_names[:len(fixed_rows.fraction_rhs)]
 
         # In case we need to call pycalphad functions outside this class
         self.system_info = {
@@ -128,7 +128,7 @@ class MapStrategy:
             "phases": self.phases,
             "models": self.models,
             "phase_records": self.phase_records,
-            "absent_elements": fixed_rows.absent_element_indices,
+            "absent_elements": np.asarray(fixed_rows.absent_element_indices),
         }
 
         self.zpf_lines: list[ZPFLine] = []
