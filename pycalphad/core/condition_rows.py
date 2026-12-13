@@ -71,7 +71,7 @@ def _absent_elements(phase_records: "PhaseRecordFactory", absent: list[str]) -> 
 
 
 def _named_condition(key):
-    "The property of a condition that a Solver can be given by its name ('N', 'N_AL', 'MU_AL')"
+    "The property of a condition that the conditions can give by its name ('N', 'N_AL', 'MU_AL')"
     if not isinstance(key, str):
         return key
     return v.N if key == 'N' else v.Moles(key[2:]) if key.startswith('N_') else v.MU(key[3:]) if key.startswith('MU_') else key

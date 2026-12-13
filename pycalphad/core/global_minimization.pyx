@@ -1,8 +1,8 @@
 # distutils: language = c++
 """
-Equilibrium at each point of the conditions. The solver (Solver) takes the composition sets of the starting point to an
-equilibrium. The minima of the phases below the hyperplane of that equilibrium (CandidateSearch) join the composition
-sets, and the solver runs again, until no minimum is below the hyperplane.
+Equilibrium at each point of the conditions. The local equilibrium (minimizer.minimize) takes the composition sets of the
+starting point to an equilibrium. The minima of the phases below the hyperplane of that equilibrium (CandidateSearch)
+join the composition sets, and the local equilibrium runs again, until no minimum is below the hyperplane.
 """
 import numpy as np
 cimport numpy as np
