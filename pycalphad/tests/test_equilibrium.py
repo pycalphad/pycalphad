@@ -1556,7 +1556,6 @@ def test_eq_two_models_of_one_phase_at_one_composition(load_database):
     assert not np.any(np.isnan(eq.GM.values))
 
 
-
 @pytest.mark.solver
 @select_database("femns.tdb")
 def test_eq_ionic_liquid_with_few_cations_converges(load_database):
@@ -2048,3 +2047,104 @@ def test_eq_dilute_iron_carried_by_a_line_compound():
     wks = Workspace(Database(ALFESI_COST507_TDB), ["AL", "FE", "SI", "VA"], ["ALFESI_BETA", "DIAMOND_A4", "FCC_A1"],
                     {v.N: 1, v.P: 101325, v.T: 700, v.X("SI"): 0.19, v.X("FE"): [1e-4, 1e-5]})
     assert_allclose(wks.get("GM"), [-23496.0764, -23485.7990], atol=1e-3)
+
+
+@select_database("COST507.tdb")
+def test_eq_cost507_quinary_five_phase_equilibrium(load_database):
+    "Al-Cu-Mg-Si-Zn at 550 K: five-phase equilibrium, where the first solve from the starting point does not converge."
+    dbf = load_database()
+    phases = ["ALCU_DELTA", "ALCU_ZETA", "BCC_B2", "DIAMOND_A4", "GAMMA_D83", "HCP_A3", "MG2SI"]
+    conds = {v.N: 1, v.P: 101325, v.T: 550.0, v.X("CU"): 0.30127131394180595, v.X("MG"): 0.1670765134883564,
+             v.X("SI"): 0.2630414006900153, v.X("ZN"): 0.06069273405911062}
+    eq = equilibrium(dbf, ["AL", "CU", "MG", "SI", "ZN", "VA"], phases, conds)
+    assert set(np.unique(eq.Phase.values.squeeze())) - {""} == {"ALCU_DELTA", "ALCU_ZETA", "DIAMOND_A4", "HCP_A3", "MG2SI"}
+    assert_allclose(eq.GM.values.squeeze(), -34101.0872, atol=1e-3)
+    # component order: AL, CU, MG, SI, ZN; no phase of the database has a positive driving force against these
+    assert_allclose(eq.MU.values.squeeze(), [-32676.447, -45418.318, -50329.821, -12176.942, -33148.237], rtol=1e-5)
+
+
+@pytest.mark.solver
+
+
+@select_database("TaNbTi-ion.tdb")
+def test_eq_ionic_liquid_dilute_cation_solid_liquid_two_phase(load_database):
+    "BCC + ionic liquid in Ta-Nb-Ti with the TaO-22Geb Ta description: TA+5 in ION is ~1e-8 in the metallic liquid."
+    dbf = load_database()
+    eq = equilibrium(dbf, ["NB", "TA", "TI", "VA"], ["BCC_A2", "ION"],
+                     {v.T: 2300, v.P: 101325, v.N: 1, v.X("NB"): 0.2, v.X("TI"): 0.6})
+    # Expected values from the same database without TA+5 in ION
+    assert set(np.unique(eq.Phase.values.squeeze())) - {""} == {"BCC_A2", "ION"}
+    assert_allclose(eq.GM.values.squeeze(), -172623.6158, atol=1e-2)
+    amounts = {str(p): float(n) for p, n in zip(eq.Phase.values.squeeze(), eq.NP.values.squeeze()) if p}
+    assert_allclose([amounts["BCC_A2"], amounts["ION"]], [0.19581, 0.80419], atol=1e-4)
+    # component order: NB, TA, TI
+    assert_allclose(eq.MU.values.squeeze(), [-179676.07, -190160.362, -164427.216], rtol=1e-5)
+
+
+# Reference values: global minimum checked against every ordering arrangement (A1, L12, L10, B2, A2) of every phase,
+# relaxed at fixed composition. The invariants are B2_BCC+LIQUID+L12 at 1645.6 K and LIQUID+L12+A1 at 1647.3 K.
+
+@pytest.mark.solver
+@select_database("AlNi-22Yan.tdb")
+def test_eq_alni_ordered_and_disordered_fcc_between_invariants(load_database):
+    "Al-Ni between the B2_BCC+LIQUID+L12 and LIQUID+L12+A1 invariants: ordered (L12) + disordered (A1) FCC_4SL (gh-762)."
+    dbf = load_database()
+    wks = Workspace(dbf, ['AL', 'NI', 'VA'], ['B2_BCC', 'FCC_4SL', 'LIQUID'],
+                    {v.N: 1, v.P: 101325, v.T: 1646.5, v.X('NI'): 0.765})
+    assert_allclose(wks.get('GM'), -123984.8372, atol=0.05)
+    assert_allclose([wks.get(v.MU('AL')), wks.get(v.MU('NI'))], [-199439.1875, -100806.0498], atol=0.1)
+    assert_allclose([wks.get(v.NP('B2_BCC')), wks.get(v.NP('LIQUID'))], np.nan)
+    # one entry per FCC_4SL composition set, compared in order of increasing X(NI): L12, then A1
+    x_ni = np.ravel(wks.get(v.X('FCC_4SL', 'NI')))
+    order = np.argsort(x_ni)
+    assert_allclose(np.ravel(wks.get(v.NP('FCC_4SL')))[order], [0.845269, 0.154731], atol=1e-4)
+    assert_allclose(x_ni[order], [0.761402, 0.784653], atol=1e-4)
+    # sorted Ni site fractions of the four sublattices: L12 has one Al-rich sublattice, A1 none
+    y_ni = np.array([np.ravel(wks.get(v.Y('FCC_4SL', s, 'NI'))) for s in range(4)]).T[order]
+    assert_allclose(np.sort(y_ni, axis=1), [[0.142064, 0.967849, 0.967849, 0.967849], [0.784653] * 4], atol=1e-4)
+
+
+@pytest.mark.solver
+@select_database("AlNi-22Yan.tdb")
+def test_eq_alni_b2_and_ordered_fcc_below_invariants(load_database):
+    "Al-Ni below the B2_BCC+LIQUID+L12 invariant: B2_BCC + ordered (L12) FCC_4SL (gh-762)."
+    dbf = load_database()
+    wks = Workspace(dbf, ['AL', 'NI', 'VA'], ['B2_BCC', 'FCC_4SL', 'LIQUID'],
+                    {v.N: 1, v.P: 101325, v.T: 1640, v.X('NI'): 0.735})
+    assert_allclose(wks.get('GM'), -126354.1293, atol=0.05)
+    assert_allclose([wks.get(v.MU('AL')), wks.get(v.MU('NI'))], [-196028.1238, -101233.5733], atol=0.1)
+    assert_allclose(wks.get(v.NP('LIQUID')), np.nan)
+    assert_allclose([wks.get(v.NP('B2_BCC')), wks.get(v.NP('FCC_4SL'))], [0.501801, 0.498199], atol=1e-4)
+    assert_allclose([wks.get(v.X('B2_BCC', 'NI')), wks.get(v.X('FCC_4SL', 'NI'))], [0.716620, 0.753513], atol=1e-4)
+    # sorted Ni site fractions: B2 has a Ni-rich and an Al-rich sublattice, L12 one Al-rich sublattice
+    assert_allclose(np.sort([wks.get(v.Y('B2_BCC', s, 'NI')) for s in range(2)]), [0.435702, 0.997516], atol=1e-4)
+    assert_allclose(np.sort([wks.get(v.Y('FCC_4SL', s, 'NI')) for s in range(4)]),
+                    [0.110135, 0.967973, 0.967973, 0.967973], atol=1e-4)
+
+
+@pytest.mark.solver
+
+
+@pytest.mark.solver
+@select_database("TiO-17Yan.tdb")
+def test_eq_oxygen_bisection_from_bcc_titanium(load_database):
+    "Bisection on oxygen from BCC titanium at 1273.15 K: HCP_A3 is the first other phase, at X(O)=0.019505."
+    wks = Workspace(load_database(), ["O", "TI", "VA"], ["BCC_A2", "HCP_A3", "TIO_ALPHA", "TI3O2"],
+                    {v.N: 1, v.P: 1e5, v.T: 1273.15, v.X("O"): 0})
+
+    def phases_other_than_bcc(x_o):
+        wks.conditions[v.X("O")] = x_o
+        phases = {str(p) for p in np.ravel(wks.eq.Phase) if p}
+        assert len(phases) > 0
+        return phases - {"BCC_A2"}
+
+    assert phases_other_than_bcc(0) == set()
+    lo, hi = 0, 0.3
+    while hi - lo > 1e-5:
+        if phases_other_than_bcc((lo + hi) / 2):
+            hi = (lo + hi) / 2
+        else:
+            lo = (lo + hi) / 2
+    assert phases_other_than_bcc(hi) == {"HCP_A3"}
+    # boundary from the driving force of HCP_A3 against BCC_A2 alone
+    assert_allclose(hi, 0.019505, atol=2e-5)

@@ -365,3 +365,15 @@ def test_isolated_phase_heat_capacity_inside_composition_spinodal(load_database)
     # BCC_B2 has negative curvature at fixed chemical potentials here. Newton steps need the curvature correction, and
     # derivatives need the exact phase matrix.
     np.testing.assert_allclose(cpm[1], (hm[2] - hm[0]) / 0.2, rtol=1e-4)
+
+
+@select_database("NiTi-22Sun.tdb")
+def test_isolated_phase_from_the_disordered_configuration(load_database):
+    "IsolatedPhase BCC_B2 from the disordered configuration below its ordering temperature is ordered (gh-670)."
+    dbf = load_database()
+    wks = Workspace(dbf, ["NI", "TI", "VA"], ["BCC_B2"], {v.N: 1, v.P: 101325, v.T: 300, v.X("NI"): 0.51})
+    compset = CompositionSet(wks.phase_record_factory["BCC_B2"])
+    # The disordered configuration is a saddle point of G at fixed composition, where the Newton step is zero
+    compset.update(np.array([0.51, 0.49, 0.51, 0.49, 1.0]), 1.0, np.array([101325.0, 300.0]))
+    numpy.testing.assert_allclose(wks.get(IsolatedPhase(compset, wks)("GM(BCC_B2)")), -43131.3475, atol=1e-2)
+
