@@ -350,7 +350,7 @@ class Workspace:
         unitless_conds = OrderedDict((key, as_quantity(key, value).to(key.implementation_units).magnitude) for key, value in self.conditions.items())
         state_variables = self.phase_record_factory.state_variables
         self.phase_record_factory.update_parameters(self.parameters.unwrap())
-        grids = starting_grids(self.models.unwrap(), self.phase_record_factory, unitless_conds, self.calc_opts.unwrap())
+        grids = starting_grids(self.phase_record_factory, unitless_conds, self.calc_opts.unwrap())
         properties = starting_point(unitless_conds, state_variables, self.phase_record_factory, grids)
         return _solve_eq_at_conditions(properties, self.phase_record_factory, grids,
                                        list(unitless_conds.keys()), state_variables,

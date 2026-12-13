@@ -60,7 +60,7 @@ def starting_point(conditions, state_variables, phase_records, grids):
     # Ensure that '_FAKE_' will fit in the phase name array
     max_phase_name_len = max(max([len(x) for x in active_phases]), 6)
     maximum_internal_dof = max(prx.phase_dof for prx in phase_records.values())
-    nonvacant_elements = phase_records[active_phases[0]].nonvacant_elements
+    nonvacant_elements = list(phase_records[active_phases[0]].nonvacant_elements)
     coord_dict = OrderedDict([(str(key), value) for key, value in conditions.items()])
     grid_shape = tuple(len(x) for x in coord_dict.values())
     coord_dict['vertex'] = np.arange(

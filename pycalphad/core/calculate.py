@@ -14,14 +14,13 @@ from pycalphad import ConditionError
 from pycalphad.codegen.phase_record_factory import PhaseRecordFactory
 from pycalphad.core.cache import lru_cache
 from pycalphad.core.light_dataset import LightDataset
-from pycalphad.core.constraints import phase_local_constraints
-from pycalphad.core.polytope import sample
+from pycalphad.core.condition_rows import phase_conditions
+from pycalphad.core.sampling import sample_constitution, sample_phase_record
 from pycalphad.model import Model
-from pycalphad.core.utils import endmember_matrix, extract_parameters, \
+from pycalphad.core.utils import extract_parameters, \
     get_pure_elements, filter_phases, instantiate_models, point_sample, \
     unpack_species, unpack_condition, unpack_kwarg
-from pycalphad.core.constants import MIN_SITE_FRACTION, MAX_ENDMEMBER_PAIRS, MAX_EXTRA_POINTS, ALLOWED_NET_CHARGE, \
-    FICTITIOUS_ENERGY, STARTING_GRID_DENSITY, STARTING_GRID_LINE_POINTS
+from pycalphad.core.constants import FICTITIOUS_ENERGY, STARTING_GRID_DENSITY, STARTING_GRID_LINE_POINTS
 from pycalphad.core.grid import Grid
 
 
@@ -53,16 +52,10 @@ def _jacobian_from_constraints(constraints, variables):
             raise ValueError('Constraint Jacobian is non-linear')
     return constraint_jac, constraint_rhs
 
-def _line_positions(num_points, with_endmembers):
-    if with_endmembers:
-        return np.linspace(0, 1, num_points)
-    return np.linspace(0, 1, num_points + 2)[1:-1]
-
-
 @lru_cache(maxsize=1024)
 def _sample_phase_constitution(model, sampler, fixed_grid, pdens, phase_local_conditions):
     """
-    Sample the internal degrees of freedom of a phase.
+    Sample the internal degrees of freedom of a phase (sampling.sample_constitution).
 
     Parameters
     ----------
@@ -76,22 +69,15 @@ def _sample_phase_constitution(model, sampler, fixed_grid, pdens, phase_local_co
         Number of points to sample in each sampled dimension
     phase_local_conditions : Mapping
         The phase-local conditions of the phase, each to the expression in the site fractions that is zero where the
-        condition holds (constraints.phase_local_constraints)
+        condition holds
 
     Returns
     -------
     ndarray of points
     """
-    # Eliminate pure vacancy endmembers from the calculation
-    vacancy_indices = []
-    for sublattice in model.constituents:
-        subl_va_indices = [idx for idx, spec in enumerate(sorted(set(sublattice))) if spec.number_of_atoms == 0]
-        vacancy_indices.append(subl_va_indices)
-    if len(vacancy_indices) != len(model.constituents):
-        vacancy_indices = None
     sublattice_dof = [len(subl) for subl in model.constituents]
-    # Add all endmembers to guarantee their presence
-    points = endmember_matrix(sublattice_dof, vacancy_indices=vacancy_indices)
+    vacancy_indices = [[idx for idx, spec in enumerate(sorted(set(sublattice))) if spec.number_of_atoms == 0]
+                       for sublattice in model.constituents]
     site_ratios = model.site_ratios
     constant_site_ratios = True
     # The only implementation with variable site ratios is the two-sublattice ionic liquid.
@@ -101,120 +87,37 @@ def _sample_phase_constitution(model, sampler, fixed_grid, pdens, phase_local_co
             float(sr)
         except (TypeError, RuntimeError):
             constant_site_ratios = False
-    species_charge = []
-    for sublattice in range(len(model.constituents)):
-        for species in sorted(model.constituents[sublattice]):
-            species_charge.append(species.charge*site_ratios[sublattice])
-    species_charge = np.array(species_charge)
-    charge_constrained_space = constant_site_ratios and np.any(species_charge != 0)
-    # We differentiate between (specifically) charge balance and general linear constraints for future use
-    # This simplifies adding future constraints, such as disordered configuration sampling, or site fraction conditions
-    # Note that if a phase only consists of site fraction balance constraints,
-    # we do not consider that 'linearly constrained' for the purposes of sampling,
-    # since the default sampler handles that case with an efficient method.
-    linearly_constrained_space = charge_constrained_space or (len(phase_local_conditions.keys()) > 0)
-
-    if charge_constrained_space:
-        endmembers = points
-        Q = np.dot(endmembers, species_charge)
-        # Sort endmembers by their charge
-        charge_neutral_endmember_idxs = []
-        charge_positive_endmember_idxs = []
-        charge_negative_endmember_idxs = []
-        for em_idx in range(endmembers.shape[0]):
-            if Q[em_idx] > ALLOWED_NET_CHARGE:
-                charge_positive_endmember_idxs.append(em_idx)
-            elif Q[em_idx] < -ALLOWED_NET_CHARGE:
-                charge_negative_endmember_idxs.append(em_idx)
-            else:
-                charge_neutral_endmember_idxs.append(em_idx)
-
-        # Find all endmember pairs between the
-        em_pts = [endmembers[em_idx] for em_idx in charge_neutral_endmember_idxs]
-        for pos_em_idx, neg_em_idx in itertools.product(charge_positive_endmember_idxs, charge_negative_endmember_idxs):
-            # Solve equation: Q_{pos}*x + Q_{neg}(1-x) = 0
-            x = - Q[neg_em_idx] / (Q[pos_em_idx] - Q[neg_em_idx])
-            em_pts.append(endmembers[pos_em_idx] * x + endmembers[neg_em_idx] * (1-x))
-
-        if len(em_pts) == 0:
-            # There are no endmembers of linear combination endmembers pairs that can charge balance.
-            # This phase cannot form. Return a size zero array of the correct shape
-            return np.full((0, sum(sublattice_dof)), np.nan)
-
-        # Charge neutral endmembers and mixed pseudo-endmembers
-        points = np.asarray(em_pts)
-
-    line_points = pdens if fixed_grid is True else int(fixed_grid)
-    if line_points > 0 and not linearly_constrained_space:
-        # Sample along the edges of the endmembers
-        # These constitution space edges are often the equilibrium points!
-        em_pairs = list(itertools.combinations(points, 2))[:MAX_ENDMEMBER_PAIRS]
-        if len(em_pairs) > 0:
-            lingrid = _line_positions(int(min(line_points, MAX_EXTRA_POINTS/len(em_pairs))), fixed_grid is True)
-            extra_points = [first_em * lingrid[np.newaxis].T +
-                            second_em * lingrid[::-1][np.newaxis].T
-                            for first_em, second_em in em_pairs]
-            points = np.concatenate(list(itertools.chain([points], extra_points)))
-    # Sample composition space for more points
-    if sum(sublattice_dof) > len(sublattice_dof):
-        if linearly_constrained_space:
-            model_constraints = model.get_internal_constraints()
-            constraint_jac, constraint_rhs = _jacobian_from_constraints(
-                model_constraints + list(phase_local_conditions.values()), model.site_fractions)
-            num_points = (pdens ** 2) * (constraint_jac.shape[1] - constraint_jac.shape[0])
-            num_points = min(num_points, MAX_EXTRA_POINTS)
-            try:
-                extra_points = sample(num_points, np.full(constraint_jac.shape[1], MIN_SITE_FRACTION),
-                                      np.ones(constraint_jac.shape[1]), A2=constraint_jac, b2=constraint_rhs)
-            except ValueError:
-                return np.full((num_points, constraint_jac.shape[1]), np.nan)
-            if (len(phase_local_conditions.keys()) > 0):
-                points = extra_points
-            else:
-                # Avoid adding redundant points for the charge-constrained case
-                if charge_constrained_space and extra_points.shape[-2] == 1:
-                    # Zero degrees of freedom in the sampler, this is probably a redundant point
-                    pass
-                else:
-                    points = np.concatenate((points, extra_points))
-            if points.shape[0] > 0:
-                assert np.max(np.abs(constraint_jac.dot(points.T).T - constraint_rhs)) < 1e-6
-            else:
-                # No feasible points; return array of nan to preserve shape
-                return np.full((num_points, constraint_jac.shape[1]), np.nan)
-        else:
-            points = np.concatenate((points, sampler(sublattice_dof, pdof=pdens)))
-
-    # Filter out nan's that may have slipped in if we sampled too high a vacancy concentration
-    # Issues with this appear to be platform-dependent
-    points = points[~np.isnan(points).any(axis=-1)]
-    # Ensure that points has the correct dimensions and dtype
-    points = np.atleast_2d(np.asarray(points, dtype=np.float64))
-    return points
+    species_charge = np.array([species.charge*site_ratios[sublattice] for sublattice in range(len(model.constituents))
+                               for species in sorted(model.constituents[sublattice])])
+    species_charge = species_charge if constant_site_ratios and np.any(species_charge != 0) else None
+    constraint_jac = constraint_rhs = None
+    if species_charge is not None or len(phase_local_conditions) > 0:
+        constraint_jac, constraint_rhs = _jacobian_from_constraints(
+            model.get_internal_constraints() + list(phase_local_conditions.values()), model.site_fractions)
+    return sample_constitution(sublattice_dof, vacancy_indices, species_charge, constraint_jac, constraint_rhs,
+                               len(phase_local_conditions), sampler, fixed_grid, pdens)
 
 
-def _phase_points(mod, phase_records, phase_local_conditions, sampler, fixed_grid, pdens):
+def _phase_points(phase_records, phase_name, phase_local_conditions, sampler, fixed_grid, pdens):
     """
-    Site fractions of the configurations of a phase (_sample_phase_constitution), with leading dimensions for the values
-    of the phase-local conditions, a dict of each condition to its values.
+    Site fractions of the configurations of a phase (sampling.sample_phase_record), with leading dimensions for the
+    values of the phase-local conditions, a dict of each condition to its values.
     """
     plc_shape = tuple(len(values) for values in phase_local_conditions.values())
     collected_points_arrays = []
     for index in np.ndindex(plc_shape):
-        if len(index) == 0:
-            break
-        # The values of the phase-local conditions of this phase at the index
-        cur_phase_local_conditions = {key: values[idx] for idx, (key, values) in zip(index, phase_local_conditions.items())
-                                      if key.phase_name == mod.phase_name}
-        constraints = phase_local_constraints(mod, cur_phase_local_conditions, phase_records)
-        collected_points_arrays.append(_sample_phase_constitution(mod, sampler, fixed_grid, pdens, constraints))
-    if len(collected_points_arrays) == 0:
-        return _sample_phase_constitution(mod, sampler, fixed_grid, pdens, {})
+        local = {key: values[idx] for idx, (key, values) in zip(index, phase_local_conditions.items())
+                 if key.phase_name == phase_name}
+        phase = phase_conditions(local, phase_records).get(phase_name)
+        collected_points_arrays.append(sample_phase_record(phase_records[phase_name], phase, sampler, fixed_grid,
+                                                           pdens))
+    if len(plc_shape) == 0:
+        return collected_points_arrays[0]
     # Assumes all points arrays for this phase will be the same shape (no zero-solutions)
     return np.array(collected_points_arrays).reshape(plc_shape + collected_points_arrays[0].shape)
 
 
-def starting_grids(models, phase_records, conditions, calc_opts=None):
+def starting_grids(phase_records, conditions, calc_opts=None):
     """
     The grids of the starting points of an equilibrium calculation under the conditions, a dict of each condition to its
     values. The grids are by the index of the values of the phase-local conditions, then of the state variables, each in
@@ -236,8 +139,8 @@ def starting_grids(models, phase_records, conditions, calc_opts=None):
         raise ConditionError('None of the phases of the calculation are active')
     plc_shape = tuple(len(values) for values in phase_local_conditions.values())
     phase_points = {name: points_dict[name] if points_dict[name] is not None else
-                    _phase_points(models[name], phase_records, phase_local_conditions,
-                                  sampler_dict[name] or point_sample, fixedgrid_dict[name], pdens_dict[name])
+                    _phase_points(phase_records, name, phase_local_conditions, sampler_dict[name] or point_sample,
+                                  fixedgrid_dict[name], pdens_dict[name])
                     for name in sorted(phase_records.keys())}
     grids = {}
     for plc_index in np.ndindex(plc_shape):
@@ -555,8 +458,9 @@ def calculate(dbf, comps, phases, mode=None, output='GM', fake_points=False, bro
         phase_record = phase_records[phase_name]
         points = points_dict[phase_name]
         if points is None:
-            points = _phase_points(mod, phase_records, phase_local_conditions, sampler_dict[phase_name] or point_sample,
-                                   fixedgrid_dict[phase_name], pdens_dict[phase_name])
+            points = _phase_points(phase_records, phase_name, phase_local_conditions,
+                                   sampler_dict[phase_name] or point_sample, fixedgrid_dict[phase_name],
+                                   pdens_dict[phase_name])
         points = np.atleast_2d(points)
 
         fp = fake_points and (phase_name == sorted(active_phases)[0])

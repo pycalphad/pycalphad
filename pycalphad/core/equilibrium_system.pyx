@@ -270,8 +270,8 @@ cdef void tangent_hyperplane(LocalEquilibriumState state, EquilibriumProblem pro
         compset = state.compsets[idx]
         csst = state.cs_states[idx]
         x = state.dof[idx, :compset.dof.shape[0]]
-        compset.phase_record.formulagrad(csst.grad, x)
-        compset.phase_record.formulamoles_jac(csst.mass_jac, x)
+        compset.phase_record.energy_gradient(&csst.grad[0], &x[0])
+        compset.phase_record.moles_jacobian(&csst.mass_jac[0, 0], &x[0])
         csst.evaluate_constraint_jac(compset, x)
         y = np.asarray(x)[num_statevars:]
         metric = np.array([0.0 if at_lower_limit(value) else sqrt(value) for value in y])[:, np.newaxis]
@@ -300,7 +300,7 @@ cdef class LocalEquilibriumState:
         self.max_num_free_stable_phases = problem.free_chempot_indices.shape[0] + \
             problem.free_statevar_indices.shape[0] - self.fixed_stable_compset_indices.shape[0] - \
             problem.chempot_rhs.shape[0]
-        self.cs_states = [take_work(compset) for compset in compsets]
+        self.cs_states = [take_work(compset, problem.of_phase(compset.phase_record.phase_name)) for compset in compsets]
         self.work = None
         self.dof = starting_dof(problem, compsets)
         self.iteration = 0
@@ -367,8 +367,7 @@ cdef class LocalEquilibriumState:
             compset = self.compsets[idx]
             csst = self.cs_states[idx]
             x = self.dof[idx, :compset.dof.shape[0]]
-            csst.evaluate(compset, x, self.chemical_potentials, problem.constituents_fixed_in(compset.phase_record.phase_name),
-                          curvature_correction)
+            csst.evaluate(compset, x, self.chemical_potentials, curvature_correction)
             for comp_idx in range(problem.num_elements):
                 self.phase_compositions[idx, comp_idx] = csst.masses[comp_idx]
         self.sum_amounts()

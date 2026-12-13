@@ -183,7 +183,7 @@ class LiquidusStrategy(MapStrategy):
         else:
             liquid_point = self._off_the_face(liquid_point, conds, face)
             free_vars = [av for av in self.axis_vars if av != face]
-        step_results = None if liquid_point is None else zeq.update_equilibrium_with_new_conditions(liquid_point, conds, free_vars, self.system_info["absent_elements"])
+        step_results = None if liquid_point is None else zeq.update_equilibrium_with_new_conditions(liquid_point, conds, free_vars, self.system_info["problem"])
         if step_results is None or len(step_results[0].stable_composition_sets) != num_comp_sets:
             _log.info(f"Point {point.stable_phases}, {point.global_conditions} has no equilibrium at the conditions of this map")
             return False
@@ -220,7 +220,7 @@ class LiquidusStrategy(MapStrategy):
                 conds[av] *= 1 - MIN_COMPOSITION
         conds[face] = MIN_COMPOSITION
         liquid = Point.with_copy(point.global_conditions, point.chemical_potentials, [], point.free_composition_sets)
-        step_results = zeq.update_equilibrium_with_new_conditions(liquid, {key: val for key, val in conds.items() if key in self.conditions}, (), self.system_info["absent_elements"])
+        step_results = zeq.update_equilibrium_with_new_conditions(liquid, {key: val for key, val in conds.items() if key in self.conditions}, (), self.system_info["problem"])
         if step_results is None:
             return None
         return Point(point.global_conditions, step_results[0].chemical_potentials, point.fixed_composition_sets, step_results[0].free_composition_sets)

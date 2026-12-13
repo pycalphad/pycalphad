@@ -4,11 +4,12 @@ import logging
 import numpy as np
 
 from pycalphad import variables as v
-from pycalphad.core.calculate import _sample_phase_constitution
 from pycalphad.core.grid import Grid
-from pycalphad.core.utils import point_sample
+from pycalphad.core.sampling import point_sample, sample_phase_record
 from pycalphad.core.solver import Solver
 from pycalphad.core.composition_set import CompositionSet
+from pycalphad.core.condition_rows import equilibrium_problem
+from pycalphad.core.problem import EquilibriumProblem
 from pycalphad.core.global_minimization import CandidateSearch
 from pycalphad.core.compset_refinement import refine
 from pycalphad.core.constants import STARTING_GRID_DENSITY, STARTING_GRID_LINE_POINTS
@@ -20,16 +21,17 @@ import pycalphad.mapping.utils as map_utils
 
 _log = logging.getLogger(__name__)
 
-def _refined_copy(cs: CompositionSet, chemical_potentials, state_variables, absent_elements):
+def _refined_copy(cs: CompositionSet, chemical_potentials, state_variables, problem: EquilibriumProblem = None):
     """
     Copy of the composition set at the state variables, at the minimum of G - mu.N that refine finds from its site
     fractions, and the driving force of that minimum
     """
     copy_cs = CompositionSet(cs.phase_record)
     copy_cs.update(cs.dof[cs.phase_record.num_statevars:], cs.NP, state_variables)
-    return copy_cs, refine(copy_cs, np.asarray(chemical_potentials, dtype=np.float64), np.asarray(absent_elements, dtype=np.int32))
+    problem = equilibrium_problem({}, cs.phase_record) if problem is None else problem
+    return copy_cs, refine(copy_cs, problem, np.asarray(chemical_potentials, dtype=np.float64))
 
-def _leave_saddle_points(comp_sets: list[CompositionSet], chemical_potentials, absent_elements):
+def _leave_saddle_points(comp_sets: list[CompositionSet], chemical_potentials, problem: EquilibriumProblem = None):
     """
     Composition sets that are not at a minimum of G - mu.N take the configuration of the minimum that refine finds from
     them. The solver does not leave a saddle point, such as a disordered configuration below its ordering temperature,
@@ -38,14 +40,14 @@ def _leave_saddle_points(comp_sets: list[CompositionSet], chemical_potentials, a
     changed = False
     for cs in comp_sets:
         num_sv = cs.phase_record.num_statevars
-        lower, driving_force = _refined_copy(cs, chemical_potentials, cs.dof[:num_sv], absent_elements)
+        lower, driving_force = _refined_copy(cs, chemical_potentials, cs.dof[:num_sv], problem)
         if driving_force > MIN_DRIVING_FORCE:
             _log.info(f"{cs} is not at a minimum of its Gibbs energy. It takes the configuration of {lower}")
             cs.update(lower.dof[num_sv:], cs.NP, cs.dof[:num_sv])
             changed = True
     return changed
 
-def _continues(cs: CompositionSet, point: Point, absent_elements):
+def _continues(cs: CompositionSet, point: Point, problem: EquilibriumProblem = None):
     """
     Whether the state of the composition set continues at the point. Refined at the chemical potentials and state
     variables of the point, the composition set has the composition and the driving force of a composition set of the
@@ -54,7 +56,7 @@ def _continues(cs: CompositionSet, point: Point, absent_elements):
     phase_record = cs.phase_record
     chemical_potentials = np.atleast_1d(np.squeeze(point.chemical_potentials))
     state_variables = point.stable_composition_sets[0].dof[:phase_record.num_statevars]
-    moved, driving_force = _refined_copy(cs, chemical_potentials, state_variables, absent_elements)
+    moved, driving_force = _refined_copy(cs, chemical_potentials, state_variables, problem)
     if driving_force > MIN_DRIVING_FORCE:
         return True
     for other in point.stable_composition_sets:
@@ -64,7 +66,7 @@ def _continues(cs: CompositionSet, point: Point, absent_elements):
     _log.info(f"{cs} refined at the conditions of the other point is {moved}, which is not a state of that point")
     return False
 
-def changed_state(last_point: Point, new_point: Point, absent_elements = ()):
+def changed_state(last_point: Point, new_point: Point, problem: EquilibriumProblem = None):
     """
     Index of a composition set that the step from last_point to new_point took from one state of its phase to another,
     or None. The composition sets of the two points are in the same order.
@@ -78,12 +80,12 @@ def changed_state(last_point: Point, new_point: Point, absent_elements = ()):
         # A phase with fixed site fractions has one state
         if before.phase_record.phase_dof == before.phase_record.num_internal_cons:
             continue
-        if not (_continues(before, new_point, absent_elements) and _continues(after, last_point, absent_elements)):
+        if not (_continues(before, new_point, problem) and _continues(after, last_point, problem)):
             return i
     return None
 
 def update_equilibrium_with_new_conditions(point: Point, new_conditions: dict[v.StateVariable, str], free_vars: list[v.StateVariable] = (),
-                                           absent_elements = (), leave_saddle_points: bool = True):
+                                           problem: EquilibriumProblem = None, leave_saddle_points: bool = True):
     """
     Update the point with a new set of conditions.
 
@@ -98,8 +100,8 @@ def update_equilibrium_with_new_conditions(point: Point, new_conditions: dict[v.
     free_vars : list[v.StateVariable], optional
         The variables to free when updating conditions, one per fixed composition set,
         so that the Gibbs phase rule is conserved.
-    absent_elements : np.ndarray, optional
-        Indices of the elements that the conditions make absent (MapStrategy.system_info)
+    problem : EquilibriumProblem, optional
+        The problem of the fixed conditions of the map, for the absent elements (MapStrategy.system_info)
     leave_saddle_points : bool, optional
         Whether a composition set at a saddle point of its Gibbs energy takes the state of the minimum below it
         (_leave_saddle_points)
@@ -131,7 +133,7 @@ def update_equilibrium_with_new_conditions(point: Point, new_conditions: dict[v.
     try:
         solver = Solver(remove_metastable=True)
         results = solver.solve(comp_sets, new_conditions)
-        if results.converged and leave_saddle_points and _leave_saddle_points(comp_sets, results.chemical_potentials, absent_elements):
+        if results.converged and leave_saddle_points and _leave_saddle_points(comp_sets, results.chemical_potentials, problem):
             results = solver.solve(comp_sets, new_conditions)
         if not results.converged:
             return None
@@ -149,10 +151,10 @@ def _grid(system_info: dict, pdens: int):
     "The grid of the global minimum check, sampled once for each density as the starting grid of an equilibrium calculation."
     grids = system_info.setdefault("grids", {})
     if pdens not in grids:
-        models = system_info["models"]
-        grids[pdens] = Grid(system_info["phase_records"],
-                            {name: _sample_phase_constitution(models[name], point_sample, STARTING_GRID_LINE_POINTS, pdens, {})
-                             for name in system_info["phase_records"].keys()})
+        phase_records = system_info["phase_records"]
+        grids[pdens] = Grid(phase_records, {name: sample_phase_record(phase_records[name], None, point_sample,
+                                                                      STARTING_GRID_LINE_POINTS, pdens)
+                                            for name in phase_records.keys()})
     return grids[pdens]
 
 def _find_global_min_cs(point: Point, system_info: dict, pdens = None, tol = 1e-5, known = ()):
@@ -185,16 +187,15 @@ def _find_global_min_cs(point: Point, system_info: dict, pdens = None, tol = 1e-
     phase_records = system_info["phase_records"]
     chemical_potentials = np.array(np.atleast_1d(np.squeeze(point.chemical_potentials)), dtype=np.float64)
     composition_sets = list(point.stable_composition_sets)
-    absent_elements = system_info.get("absent_elements", np.zeros(0, dtype=np.int32))
+    problem = system_info.get("problem") or equilibrium_problem({}, phase_records)
     state_variables = map_utils.get_statevars_array(point.global_conditions, phase_records.state_variables)
     for known_cs in known:
         cs = CompositionSet(known_cs.phase_record)
         cs.update(known_cs.dof[len(state_variables):], 0.0, state_variables)
-        refine(cs, chemical_potentials, absent_elements)
+        refine(cs, problem, chemical_potentials)
         composition_sets.append(cs)
     grid = _grid(system_info, STARTING_GRID_DENSITY if pdens is None else pdens).at(state_variables)
-    CandidateSearch(phase_records, grid, state_variables, {}, absent_elements).add_candidates(composition_sets,
-                                                                                            chemical_potentials)
+    CandidateSearch(phase_records, grid, state_variables, problem).add_candidates(composition_sets, chemical_potentials)
     cs = None
     dG = 0
     for test_cs in composition_sets[len(point.stable_composition_sets):]:

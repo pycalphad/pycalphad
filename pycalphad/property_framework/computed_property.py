@@ -4,7 +4,7 @@ from typing import Dict, Union, List, Optional
 from symengine import Basic, Mul, Pow, S
 import pycalphad.variables as v
 from pycalphad.core.composition_set import CompositionSet
-from pycalphad.core.condition_rows import equilibrium_problem, set_phase_local_conditions
+from pycalphad.core.condition_rows import equilibrium_problem
 from pycalphad.core.equilibrium_system import state_at_solution, state_variable_differential, \
     fixed_condition_row_differential, chemical_potential_differential, site_fraction_differential
 from pycalphad.property_framework.types import ComputableProperty, JanssonDerivativeDeltas, \
@@ -364,7 +364,6 @@ class JanssonDerivative:
     def compute_property(self, compsets, cur_conds, chemical_potentials):
         if len(compsets) == 0:
             return np.nan
-        set_phase_local_conditions(compsets, cur_conds)
         problem = equilibrium_problem(cur_conds, compsets[0].phase_record)
         state = state_at_solution(compsets, problem, np.asarray(chemical_potentials, dtype=float))
         delta_chemical_potentials, delta_statevars, delta_phase_amounts, delta_sitefracs = \

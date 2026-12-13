@@ -2,7 +2,7 @@ import numpy as np
 from collections import namedtuple
 from pycalphad.core.minimizer import minimize
 from pycalphad.core.equilibrium_system import LocalEquilibriumState
-from pycalphad.core.condition_rows import equilibrium_problem, set_phase_local_conditions
+from pycalphad.core.condition_rows import equilibrium_problem
 
 SolverResult = namedtuple('SolverResult', ['converged', 'x', 'chemical_potentials'])
 
@@ -51,7 +51,6 @@ class Solver(SolverBase):
         EquilibriumProblem
 
         """
-        set_phase_local_conditions(composition_sets, conditions)
         return equilibrium_problem(conditions, composition_sets[0].phase_record)
 
     def solve(self, composition_sets, conditions):

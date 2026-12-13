@@ -2,6 +2,13 @@ from pycalphad.core.phase_rec cimport PhaseRecord
 
 cdef int[::1] absent_constituents(PhaseRecord phase_record, const int[::1] absent_elements)
 
+cdef class PhaseConditions:
+    cdef readonly int[::1] fixed_constituents
+    cdef readonly double[:, ::1] moles_coefficients
+    cdef readonly int[::1] site_fraction_indices
+    cdef readonly double[::1] site_fraction_values
+    cdef readonly int num_conditions
+
 cdef class EquilibriumProblem:
     cdef readonly int num_statevars, num_elements
     cdef readonly double system_amount
@@ -14,6 +21,6 @@ cdef class EquilibriumProblem:
     cdef readonly double[::1] fixed_chempot_values
     cdef readonly int[::1] fixed_statevar_indices, free_statevar_indices
     cdef readonly double[::1] fixed_statevar_values
-    cdef readonly dict fixed_constituents
-    cdef const int[::1] constituents_fixed_in(self, str phase_name)
+    cdef readonly dict phases
+    cdef PhaseConditions of_phase(self, str phase_name)
     cdef EquilibriumProblem copy(self)

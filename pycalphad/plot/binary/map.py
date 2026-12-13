@@ -118,7 +118,7 @@ def map_binary(dbf, comps, phases, conds, eq_kwargs=None, calc_kwargs=None,
         eq_conds = deepcopy(curr_conds)
         Xmax_visited = 0.0
         hull_time = time.time()
-        grid = starting_grids(models, prxs, {v.T: [float(T)], v.P: unitless_conds[v.P]},
+        grid = starting_grids(prxs, {v.T: [float(T)], v.P: unitless_conds[v.P]},
                               {'pdens': 2000, 'grid_points': True, **calc_kwargs})
         hull = starting_point(eq_conds, statevars, prxs, grid)
         convex_hull_time += time.time() - hull_time

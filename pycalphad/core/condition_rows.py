@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING
 from pycalphad.core.constants import ABSENT_POTENTIAL, COMPOSITION_RESOLUTION
 from pycalphad.core.errors import ConditionError
-from pycalphad.core.problem import EquilibriumProblem
+from pycalphad.core.problem import EquilibriumProblem, PhaseConditions, constituents_holding_absent_elements
 import pycalphad.variables as v
 
 if TYPE_CHECKING:
@@ -146,13 +146,37 @@ def equilibrium_problem(conds: Mapping, phase_records: "PhaseRecordFactory | Pha
         np.array([value for _, value in fixed_chempots], dtype=np.float64),
         np.array(absent_elements, dtype=np.int32), np.array(fixed_statevars, dtype=np.int32),
         np.array([values[str(phase_records.state_variables[idx])] for idx in fixed_statevars], dtype=np.float64),
-        system_amount, phase_records.values() if len(absent_elements) > 0 else ())
+        system_amount, phase_conditions(conds, phase_records, absent_elements))
 
 
-def set_phase_local_conditions(compsets: list, conditions: Mapping) -> None:
-    "Give each composition set the phase-local conditions of its phase."
-    for compset in compsets:
-        local = {key: value for key, value in conditions.items()
-                 if getattr(key, 'phase_name', None) == compset.phase_record.phase_name}
-        if len(local) > 0:
-            compset.set_local_conditions(local)
+def phase_conditions(conds: Mapping, phase_records: "PhaseRecordFactory", absent_elements=()) -> dict:
+    """
+    The PhaseConditions of each phase that the conditions imply something for: the constituents that the absent
+    elements fix, and the phase-local conditions as rows. A fraction of a component of one phase,
+    numerator . M / denominator . M = value with M the moles of the elements per formula unit of the phase, is the row
+    (numerator - value * denominator) . M = 0.
+    """
+    local = {}
+    for key, value in conds.items():
+        key = _named_condition(key)
+        if not isinstance(key, str) and getattr(key, 'phase_name', None) is not None:
+            local.setdefault(key.phase_name, []).append((key, float(np.asarray(value).flat[0])))
+    phases = {}
+    for name in (phase_records.keys() if len(absent_elements) > 0 else local.keys()):
+        phase_record = phase_records[name]
+        fixed = constituents_holding_absent_elements(phase_record, np.asarray(absent_elements, dtype=np.int32)) \
+            if len(absent_elements) > 0 else np.zeros(0, dtype=np.int32)
+        rows, indices, values = [], [], []
+        for key, value in local.get(name, []):
+            if isinstance(key, v.SiteFraction):
+                indices.append(phase_record.site_fraction_names.index(str(key)))
+                values.append(value)
+                continue
+            numerator, denominator = key.coefficients(phase_records) if isinstance(key, v.MolesRatio) else (None, None)
+            if denominator is None:
+                raise ValueError(f'Unsupported phase-local condition: {key}')
+            rows.append(numerator - value * denominator)
+        phases[name] = PhaseConditions(fixed, np.array(rows, dtype=np.float64).reshape(-1, phase_record.num_elements),
+                                       np.array(indices, dtype=np.int32), np.array(values, dtype=np.float64))
+    return phases
+

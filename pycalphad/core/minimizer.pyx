@@ -672,9 +672,7 @@ cdef bint add_metastable_phase(EquilibriumProblem problem, LocalEquilibriumState
         csst = state.cs_states[idx]
         if refined:
             driving_force = refine_site_fractions(csst, compset, state.dof[idx, :compset.dof.shape[0]],
-                                                  state.chemical_potentials,
-                                                  problem.constituents_fixed_in(compset.phase_record.phase_name),
-                                                  problem.absent_element_indices)
+                                                  state.chemical_potentials, problem.absent_element_indices)
             state.phase_compositions[idx, :] = csst.masses
         elif csst.moles_normalization > 0:
             driving_force = -free_energy(csst, state.chemical_potentials, &resolution) / csst.moles_normalization

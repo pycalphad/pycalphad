@@ -358,7 +358,7 @@ def check_on_the_line(zpf_line: ZPFLine, step_results: tuple[Point, list[Composi
     leaves = _leaves_the_line(zpf_line, new_point, axis_data, **kwargs)
     changed = None
     if not leaves and len(orig_cs) == len(new_point.stable_composition_sets):
-        changed = zeq.changed_state(zpf_line.points[-1], new_point, kwargs.get("system_info", {}).get("absent_elements", ()))
+        changed = zeq.changed_state(zpf_line.points[-1], new_point, kwargs.get("system_info", {}).get("problem"))
     if leaves or changed is not None:
         if _take_smaller_step(zpf_line, axis_delta, **kwargs):
             return None

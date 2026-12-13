@@ -1,5 +1,6 @@
 from pycalphad.core.composition_set cimport CompositionSet
 from pycalphad.core.phase_rec cimport PhaseRecord
+from pycalphad.core.problem cimport EquilibriumProblem, PhaseConditions
 from pycalphad.core.tolerances cimport MIN_SITE_FRACTION
 
 cdef inline bint at_lower_limit(double site_fraction) noexcept nogil:
@@ -12,6 +13,9 @@ cdef inline bint at_lower_limit(double site_fraction) noexcept nogil:
 
 cdef class CompositionSetWork:
     cdef readonly tuple shape
+    cdef PhaseConditions phase
+    cdef double[::1] condition_moles
+    cdef double[:, ::1] condition_moles_jac
     cdef double energy
     cdef double[::1] energy_view
     cdef double[::1] grad
@@ -44,12 +48,12 @@ cdef class CompositionSetWork:
     cdef double[::1, :] restoring_factor
     cdef double[:, ::1] constraint_basis
     cdef double[::1] restoring_multipliers
-    cdef void evaluate_constraints(self, CompositionSet compset, double[::1] x)
-    cdef void evaluate_constraint_jac(self, CompositionSet compset, double[::1] x) noexcept nogil
+    cdef void evaluate_constraints(self, CompositionSet compset, double[::1] x) noexcept
+    cdef void evaluate_constraint_jac(self, CompositionSet compset, double[::1] x) noexcept
     cdef int independent_constraints(self, int num_dof, bint drop) noexcept nogil
     cdef void evaluate_energy(self, CompositionSet compset, double[::1] x)
     cdef void evaluate(self, CompositionSet compset, double[::1] x, double[::1] chemical_potentials,
-                       const int[::1] fixed_constituents, bint curvature_correction)
+                       bint curvature_correction)
     cdef void invert_with_lower_limits(self, double[::1] y, int num_constituents, bint curvature_correction) noexcept nogil
     cdef void newton_step(self, double[::1] chemical_potentials, double[::1] delta_statevars)
 
@@ -61,10 +65,9 @@ cdef double slope_of_step(CompositionSetWork csst, double[::1] chemical_potentia
 cdef bint is_vacant_lattice(PhaseRecord phase_record, double[::1] site_fractions) noexcept
 cdef bint unbounded_vacant_lattice(PhaseRecord phase_record, double[::1] x)
 cdef double refine_site_fractions(CompositionSetWork csst, CompositionSet compset, double[::1] x,
-                                  double[::1] chemical_potentials, const int[::1] fixed_constituents,
-                                  const int[::1] absent_elements)
-cpdef double refine(CompositionSet compset, double[::1] chemical_potentials, const int[::1] absent_elements)
-cdef CompositionSetWork take_work(CompositionSet compset)
+                                  double[::1] chemical_potentials, const int[::1] absent_elements)
+cpdef double refine(CompositionSet compset, EquilibriumProblem problem, double[::1] chemical_potentials)
+cdef CompositionSetWork take_work(CompositionSet compset, PhaseConditions phase)
 cdef void release_work(CompositionSetWork work)
 cdef dict pool_of_thread()
 cdef double largest_relative_step(CompositionSetWork csst, double[::1] y) noexcept nogil

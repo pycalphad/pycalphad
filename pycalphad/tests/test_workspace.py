@@ -701,8 +701,8 @@ def test_starting_amounts_add_up_to_the_moles_of_the_system(load_database):
     for compset in compsets:
         compset.NP = 0.5
     rows = equilibrium_problem(conds, wks.phase_record_factory)
-    search = CandidateSearch(wks.phase_record_factory, None, np.array([1e5, 600.0]), conds, rows.absent_element_indices)
-    assert search.lower_hull(compsets, conds, rows, with_grid=False)
+    search = CandidateSearch(wks.phase_record_factory, None, np.array([1e5, 600.0]), rows)
+    assert search.lower_hull(compsets, rows, with_grid=False)
     assert_allclose([compset.NP for compset in compsets], amounts)
 
 

@@ -2,60 +2,15 @@
 The utils module handles helper routines for equilibrium calculation.
 """
 import pycalphad.variables as v
-from pycalphad.core.halton import halton
-from pycalphad.core.constants import MIN_SITE_FRACTION, ALLOWED_NET_CHARGE
+from pycalphad.core.sampling import point_sample, endmember_matrix  # noqa: F401
+from pycalphad.core.constants import ALLOWED_NET_CHARGE
 from pycalphad.property_framework.units import Q_
 from symengine import Symbol
 import numpy as np
 import operator
-import functools
 import itertools
 import collections
 from collections.abc import Iterable, Mapping, KeysView
-
-
-def point_sample(comp_count, pdof=10):
-    """
-    Sample 'pdof * (sum(comp_count) - len(comp_count))' points in
-    composition space for the sublattice configuration specified
-    by 'comp_count'. Points are sampled quasi-randomly from a Halton sequence.
-    A Halton sequence is like a uniform random distribution, but the
-    result will always be the same for a given 'comp_count' and 'pdof'.
-    Note: For systems with only one component, only one point will be
-    returned, regardless of 'pdof'. This is because the degrees of freedom
-    are zero for that case.
-
-    Parameters
-    ----------
-    comp_count : list
-        Number of components in each sublattice.
-    pdof : int
-        Number of points to sample per degree of freedom.
-
-    Returns
-    -------
-    ndarray of generated points satisfying the mass balance.
-
-    Examples
-    --------
-    >>> comps = [8,1] # 8 components in sublattice 1; only 1 in sublattice 2
-    >>> pts = point_sample(comps, pdof=20) # 7 d.o.f, returns a 140x7 ndarray
-    """
-    # Generate Halton sequence with appropriate dimensions and size
-    pts = halton(sum(comp_count),
-                 pdof * (sum(comp_count) - len(comp_count)), scramble=True)
-    # Convert low-discrepancy sequence to normalized exponential
-    # This will be uniformly distributed over the simplices
-    pts = -np.log(pts)
-    cur_idx = 0
-    for ctx in comp_count:
-        end_idx = cur_idx + ctx
-        pts[:, cur_idx:end_idx] /= pts[:, cur_idx:end_idx].sum(axis=1)[:, None]
-        cur_idx = end_idx
-
-    if len(pts) == 0:
-        pts = np.atleast_2d([1] * len(comp_count))
-    return pts
 
 
 def sizeof_fmt(num, suffix='B'):
@@ -111,47 +66,6 @@ def unpack_phases(phases):
     else:
         raise ValueError(f'Cannot unpack phases into recognizable input. Got {phases} of type {type(phases)}')
     return active_phases
-
-def endmember_matrix(dof, vacancy_indices=None):
-    """
-    Accept the number of components in each sublattice.
-    Return a matrix corresponding to the compositions of all endmembers.
-
-    Parameters
-    ----------
-    dof : list of int
-        Number of components in each sublattice.
-    vacancy_indices, list of list of int, optional
-        If vacancies are present in every sublattice, specify their indices
-        in each sublattice to ensure the "pure vacancy" endmembers are excluded.
-
-    Examples
-    --------
-    Sublattice configuration like: `(AL, NI, VA):(AL, NI, VA):(VA)`
-    >>> endmember_matrix([3,3,1], vacancy_indices=[[2], [2], [0]])
-    """
-    total_endmembers = functools.reduce(operator.mul, dof, 1)
-    res_matrix = np.empty((total_endmembers, sum(dof)), dtype=np.float64)
-    dof_arrays = [np.eye(d).tolist() for d in dof]
-    row_idx = 0
-    for row in itertools.product(*dof_arrays):
-        res_matrix[row_idx, :] = np.concatenate(row, axis=0)
-        row_idx += 1
-    if vacancy_indices is not None and len(vacancy_indices) == len(dof):
-        dof_adj = np.array([sum(dof[0:i]) for i in range(len(dof))])
-        for vacancy_em in itertools.product(*vacancy_indices):
-            indices = np.array(vacancy_em) + dof_adj
-            row_idx_to_delete = np.where(np.all(res_matrix[:, indices] == 1,
-                                                axis=1))
-            res_matrix = np.delete(res_matrix, (row_idx_to_delete), axis=0)
-    # Adjust site fractions to the numerical limit
-    cur_idx = 0
-    res_matrix[res_matrix == 0] = MIN_SITE_FRACTION
-    for ctx in dof:
-        end_idx = cur_idx + ctx
-        res_matrix[:, cur_idx:end_idx] /= res_matrix[:, cur_idx:end_idx].sum(axis=1)[:, None]
-        cur_idx = end_idx
-    return res_matrix
 
 def unpack_kwarg(kwarg_obj, default_arg=None):
     """

@@ -94,7 +94,41 @@ cdef int[::1] absent_constituents(PhaseRecord phase_record, const int[::1] absen
     return fixed
 
 
-cdef int[::1] NO_FIXED_CONSTITUENTS = np.zeros(0, dtype=np.int32)
+def constituents_holding_absent_elements(PhaseRecord phase_record, const int[::1] absent_elements):
+    "The constituents of the phase that the absent elements fix at the lower limit (absent_constituents)."
+    return np.asarray(absent_constituents(phase_record, absent_elements))
+
+
+cdef class PhaseConditions:
+    """
+    What the conditions at a point imply for one phase: the constituents that they fix at the lower limit, and the
+    phase-local conditions as rows. A row on the moles M of the elements per formula unit is coefficients . M = 0, for
+    example (x(AL) - 0.3) . M = 0 for X(LIQUID, AL) = 0.3. A row on a site fraction is y[index] = value.
+
+    Parameters
+    ----------
+    fixed_constituents : ndarray of int
+        One for each constituent that the conditions fix at the lower limit, else zero, or a size zero array for none
+    moles_coefficients : ndarray
+        The rows of the phase-local conditions on the moles of the elements
+    site_fraction_indices, site_fraction_values : ndarray
+        The constituents and the values of the phase-local conditions on site fractions
+    """
+    def __init__(self, int[::1] fixed_constituents, double[:, ::1] moles_coefficients, int[::1] site_fraction_indices,
+                 double[::1] site_fraction_values):
+        self.fixed_constituents = fixed_constituents
+        self.moles_coefficients = moles_coefficients
+        self.site_fraction_indices = site_fraction_indices
+        self.site_fraction_values = site_fraction_values
+        self.num_conditions = moles_coefficients.shape[0] + site_fraction_indices.shape[0]
+
+    def __reduce__(self):
+        return PhaseConditions, (np.array(self.fixed_constituents), np.array(self.moles_coefficients),
+                                 np.array(self.site_fraction_indices), np.array(self.site_fraction_values))
+
+
+cdef PhaseConditions NO_CONDITIONS = PhaseConditions(np.zeros(0, dtype=np.int32), np.zeros((0, 0)),
+                                                     np.zeros(0, dtype=np.int32), np.zeros(0))
 
 
 cdef class EquilibriumProblem:
@@ -103,7 +137,8 @@ cdef class EquilibriumProblem:
     coefficients . n = rhs for the moles n, coefficients . mu = rhs for the chemical potentials mu of several elements.
     The chemical potentials of single elements and the state variables that the conditions give are fixed values. The
     elements that only components with no amount have are absent. For each phase by name, the problem has the
-    constituents that the conditions fix at the lower limit (fixed_constituents). The problem holds no phase records.
+    constituents that the conditions fix at the lower limit and its phase-local conditions (PhaseConditions). The
+    problem holds no phase records.
 
     Parameters
     ----------
@@ -119,16 +154,14 @@ cdef class EquilibriumProblem:
         The state variables that the conditions give, and their values
     system_amount : float
         The moles of atoms of the system, or one if no condition gives them
-    phase_records : sequence of PhaseRecord
-        The phase records of the calculation, for the constituents that the absent elements fix
+    phases : dict
+        The PhaseConditions of each phase by name, for the phases that the conditions imply something for
     """
     def __init__(self, int num_statevars, double[:, ::1] fraction_coefficients, double[::1] fraction_rhs,
                  double[:, ::1] amount_coefficients, double[::1] amount_rhs, double[:, ::1] chempot_coefficients,
                  double[::1] chempot_rhs, tuple condition_names, int[::1] fixed_chempot_indices,
                  double[::1] fixed_chempot_values, int[::1] absent_element_indices, int[::1] fixed_statevar_indices,
-                 double[::1] fixed_statevar_values, double system_amount, object phase_records=(),
-                 dict fixed_constituents=None):
-        cdef PhaseRecord phase_record
+                 double[::1] fixed_statevar_values, double system_amount, dict phases=None):
         self.num_statevars = num_statevars
         self.num_elements = fraction_coefficients.shape[1]
         self.fraction_coefficients = fraction_coefficients
@@ -150,24 +183,23 @@ cdef class EquilibriumProblem:
         self.balance_coefficients = np.array(fraction_coefficients)
         self.balance_rhs = np.array(fraction_rhs)
         use_dependent_balance(self)
-        self.fixed_constituents = {} if fixed_constituents is None else fixed_constituents
-        if absent_element_indices.shape[0] > 0 and fixed_constituents is None:
-            for phase_record in phase_records:
-                self.fixed_constituents[phase_record.phase_name] = absent_constituents(phase_record,
-                                                                                       absent_element_indices)
+        self.phases = {} if phases is None else phases
 
     def __reduce__(self):
         return EquilibriumProblem, (self.num_statevars, np.array(self.fraction_coefficients), np.array(self.fraction_rhs),
                 np.array(self.amount_coefficients), np.array(self.amount_rhs), np.array(self.chempot_coefficients),
                 np.array(self.chempot_rhs), self.condition_names, np.array(self.fixed_chempot_indices),
                 np.array(self.fixed_chempot_values), np.array(self.absent_element_indices),
-                np.array(self.fixed_statevar_indices), np.array(self.fixed_statevar_values), self.system_amount, (),
-                {name: np.array(fixed) for name, fixed in self.fixed_constituents.items()})
+                np.array(self.fixed_statevar_indices), np.array(self.fixed_statevar_values), self.system_amount,
+                self.phases)
 
-    cdef const int[::1] constituents_fixed_in(self, str phase_name):
-        "The constituents of the phase that the conditions fix at the lower limit (one or zero for each), or none."
-        fixed = self.fixed_constituents.get(phase_name)
-        return NO_FIXED_CONSTITUENTS if fixed is None else fixed
+    cdef PhaseConditions of_phase(self, str phase_name):
+        "What the conditions imply for the phase."
+        return self.phases.get(phase_name, NO_CONDITIONS)
+
+    def phase_conditions(self, str phase_name):
+        "What the conditions imply for the phase (PhaseConditions)."
+        return self.of_phase(phase_name)
 
     cdef EquilibriumProblem copy(self):
         "A shallow copy, whose fields can be set to other arrays."
@@ -183,7 +215,7 @@ cdef class EquilibriumProblem:
         other.free_chempot_indices, other.absent_element_indices = self.free_chempot_indices, self.absent_element_indices
         other.fixed_statevar_indices, other.fixed_statevar_values = self.fixed_statevar_indices, self.fixed_statevar_values
         other.free_statevar_indices = self.free_statevar_indices
-        other.fixed_constituents = self.fixed_constituents
+        other.phases = self.phases
         return other
 
     def chemical_potentials(self):

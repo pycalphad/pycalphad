@@ -84,13 +84,10 @@ cdef class Grid:
         num_elements = self.compositions.shape[1]
         energies = np.empty(self.compositions.shape[0])
         energies[:num_elements] = FICTITIOUS_ENERGY
-        statevars = np.atleast_2d(state_variables)
         for name, phase_slice in self.phase_slices.items():
             phase_record = self.phase_records[name]
             points = np.ascontiguousarray(self.configurations[name].reshape(-1, phase_record.phase_dof))
-            out = np.zeros((1, points.shape[0], 1))
-            phase_record.prop_grid(out, statevars, points, np.atleast_2d(phase_record.parameters), b'GM')
-            energies[phase_slice] = out[0, :, 0]
+            energies[phase_slice] = phase_record.molar_energies(state_variables, points)
         return energies
 
     def phase_name(self, int point):

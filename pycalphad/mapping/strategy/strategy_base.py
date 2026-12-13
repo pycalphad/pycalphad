@@ -128,7 +128,7 @@ class MapStrategy:
             "phases": self.phases,
             "models": self.models,
             "phase_records": self.phase_records,
-            "absent_elements": np.asarray(fixed_rows.absent_element_indices),
+            "problem": fixed_rows,
         }
 
         self.zpf_lines: list[ZPFLine] = []
@@ -397,7 +397,7 @@ class MapStrategy:
         # a composition set at a saddle point, and a node if the change between the two states is first-order, or else
         # takes a smaller step (zpf_checks.check_global_min)
         smallest = axis_delta * self.DELTA_SCALE < self.axis_delta[axis_var] * self.MIN_DELTA_RATIO
-        return zeq.update_equilibrium_with_new_conditions(point, new_conds, self._other_avs(axis_var), self.system_info["absent_elements"], smallest)
+        return zeq.update_equilibrium_with_new_conditions(point, new_conds, self._other_avs(axis_var), self.system_info["problem"], smallest)
 
     def _step_zpf_line(self, zpf_line: ZPFLine):
         """
@@ -616,7 +616,7 @@ class MapStrategy:
         curr_delta = self.axis_delta[axis_var] * self.MIN_DELTA_RATIO
         new_conds, hit_axis_limit = self._step_conditions(point, axis_var, curr_delta, self.axis_lims[axis_var], direction)
         if not hit_axis_limit:
-            step_results = zeq.update_equilibrium_with_new_conditions(point, new_conds, self._other_avs(axis_var), self.system_info["absent_elements"])
+            step_results = zeq.update_equilibrium_with_new_conditions(point, new_conds, self._other_avs(axis_var), self.system_info["problem"])
 
             extra_args = {
                 "system_info": self.system_info,

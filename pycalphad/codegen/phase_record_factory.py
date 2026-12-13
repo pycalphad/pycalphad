@@ -2,7 +2,7 @@ import pycalphad.variables as v
 from pycalphad.codegen.sympydiff_utils import build_functions, build_constraint_functions
 from pycalphad.core.utils import get_pure_elements, unpack_species, \
     extract_parameters, get_state_variables
-from pycalphad.core.phase_rec import PhaseRecord
+from pycalphad.core.phase_rec import PhaseRecord, FastFunction, evaluate_grid, evaluate_rows
 from pycalphad.core.constraints import build_constraints
 from pycalphad.core.errors import ConditionError
 from pycalphad.io.database import Database
@@ -22,6 +22,126 @@ def _cached(method):
             self._cache[key] = method(self, *args, **kwargs)
         return self._cache[key]
     return wrapper
+
+
+def _elements(species: v.Species, species_by_name: dict[str, v.Species]) -> set[str]:
+    """
+    The names of the elements of a species. A constituent of a species can be a species too (the ions of an MQMQA
+    quadruplet). Then its elements are found in species_by_name.
+    """
+    elements = set()
+    for name in species.constituents:
+        constituent = species_by_name.get(name)
+        if constituent is None or name in constituent.constituents:
+            elements.add(name)
+        else:
+            elements |= _elements(constituent, species_by_name)
+    return elements
+
+
+# The functions of a phase that the core uses, by key of PhaseRecord, as (name, derivative order) of a source
+CORE_FUNCTIONS = {'G': ('G', 0), 'G_gradient': ('G', 1), 'G_hessian': ('G', 2), 'GM': ('GM', 0), 'moles': ('moles', 0),
+                  'moles_jacobian': ('moles', 1), 'moles_hessian': ('moles', 2), 'X': ('X', 0),
+                  'constraints': ('constraints', 0), 'constraints_jacobian': ('constraints', 1)}
+
+
+class SourcePhaseRecord(PhaseRecord):
+    """
+    The phase record of the Python layer: a PhaseRecord made through the protocol of a phase record source, with a
+    reference to the source. The source makes the record again after pickling and compiles the functions of other
+    properties (prop) on their first use. A phase record source has five members: nonvacant_elements, state_variables,
+    parameters, site_fractions(phase_name) and functions(phase_name, name, order). functions gives a compiled function
+    with the C ABI f(out, in, user_data), an object with as_ctypes(), and the number of values that it writes, or None
+    if the function is zero (the Hessian of moles that are linear in the site fractions). The core uses the functions
+    of CORE_FUNCTIONS, which every source must give.
+    """
+    def __init__(self, source, phase_name: str):
+        site_fractions = list(source.site_fractions(phase_name))
+        elements = list(source.nonvacant_elements)
+        species_by_name = {str(sp): sp for sp in getattr(source, 'comps', ())}
+        sublattices = sorted({variable.sublattice_index for variable in site_fractions})
+        holds = [[element in _elements(variable.species, species_by_name) for element in elements]
+                 for variable in site_fractions]
+        is_vacancy = [[variable.sublattice_index == sublattice and variable.species.number_of_atoms == 0
+                       for sublattice in sublattices] for variable in site_fractions]
+        functions = {key: source.functions(phase_name, name, order) for key, (name, order) in CORE_FUNCTIONS.items()}
+        num_internal_cons = functions['constraints'][1]
+        super().__init__(phase_name, tuple(elements), tuple(map(str, source.state_variables)),
+                         tuple(map(str, site_fractions)),
+                         np.array([variable.sublattice_index for variable in site_fractions], dtype=np.int32),
+                         np.array(is_vacancy, dtype=np.int32).reshape(len(site_fractions), len(sublattices)),
+                         np.array(holds, dtype=np.int32).reshape(len(site_fractions), len(elements)),
+                         np.array([variable.species.charge for variable in site_fractions], dtype=np.float64),
+                         source.parameters,
+                         {key: None if function is None else function[0] for key, function in functions.items()},
+                         num_internal_cons)
+        self.source = source
+        self.variables = site_fractions
+        self.state_variables = list(source.state_variables)
+        self._properties = {}
+
+    def __reduce__(self):
+        return _phase_record_of, (self.source, self.phase_name)
+
+    @property
+    def phase_record_factory(self):
+        return self.source
+
+    @property
+    def components(self):
+        return self.source.comps
+
+    @property
+    def pure_elements(self):
+        return self.source.pure_elements
+
+    @property
+    def molar_masses(self):
+        return self.source.molar_masses
+
+    def _function(self, property_name, order: int) -> FastFunction:
+        "The compiled function of a property and derivative order, compiled through the source on its first use."
+        if isinstance(property_name, bytes):
+            property_name = property_name.decode('utf-8')
+        key = (property_name, order)
+        if key not in self._properties:
+            function = self.source.functions(self.phase_name, property_name, order)
+            self._properties[key] = FastFunction(None if function is None else function[0])
+        return self._properties[key]
+
+    @property
+    def _num_dof(self):
+        return self.num_statevars + self.phase_dof
+
+    def prop(self, out, dof, property_name):
+        evaluate_rows(self._function(property_name, 0), np.asarray(out).reshape(1, -1),
+                      np.atleast_2d(np.asarray(dof, dtype=np.float64)), self._num_dof, self.parameters)
+
+    def prop_grad(self, out, dof, property_name):
+        evaluate_rows(self._function(property_name, 1), np.asarray(out).reshape(1, -1),
+                      np.atleast_2d(np.asarray(dof, dtype=np.float64)), self._num_dof, self.parameters)
+
+    def prop_2d(self, out, dof, property_name):
+        "The property at each row of dof, whose columns can be more than the degrees of freedom."
+        evaluate_rows(self._function(property_name, 0), np.asarray(out).reshape(-1, 1), dof, self._num_dof,
+                      self.parameters)
+
+    def prop_grid(self, out, statevars, points, parameters, property_name):
+        "out[i, j, k] is the property at statevars[i], points[j] and parameters[k] (phase_rec.evaluate_grid)."
+        evaluate_grid(self._function(property_name, 0), out, statevars, points, parameters, self._num_dof)
+
+    def prop_parameters_2d(self, out, dof, parameters, property_name):
+        "out[i, j] is the property at dof[i] and parameters[j]."
+        out3 = np.asarray(out).reshape(out.shape[0], 1, out.shape[1])
+        evaluate_grid(self._function(property_name, 0), out3, np.ascontiguousarray(np.asarray(dof)[:, :self._num_dof]),
+                      np.zeros((1, 0)), np.ascontiguousarray(parameters), self._num_dof)
+
+    def obj_parameters_2d(self, out, dof, parameters):
+        self.prop_parameters_2d(out, dof, parameters, 'GM')
+
+
+def _phase_record_of(source, phase_name):
+    return source[phase_name] if hasattr(source, '__getitem__') else SourcePhaseRecord(source, phase_name)
 
 
 class PhaseRecordFactory(object):
@@ -86,6 +206,39 @@ class PhaseRecordFactory(object):
         self.component_rows.update({str(c): (row, moles_of_all, mass) for c, row, mass in
                                     zip(components, self.component_basis_inv_T, self.component_molar_masses)})
 
+    @property
+    def parameters(self):
+        "The values of the parameters of the compiled functions, which update_parameters changes in place."
+        return self.param_values
+
+    def site_fractions(self, phase_name):
+        return self.models[phase_name].site_fractions
+
+    def functions(self, phase_name, name, order):
+        """
+        The compiled function of a phase by name and derivative order (SourcePhaseRecord), and the number of values that
+        it writes. The names are the properties of the Model, 'moles' (per formula unit of each nonvacant element), 'X'
+        (the mole fractions) and 'constraints' (the internal constraints).
+        """
+        num_dof = len(self.state_variables) + len(self.models[phase_name].site_fractions)
+        num_elements = len(self.nonvacant_elements)
+        if name in ('moles', 'X'):
+            moles = self.get_phase_moles(phase_name, per_formula_unit=name == 'moles')
+            function = (moles.cons_func, moles.cons_jac, moles.cons_hess)[order]
+            size = num_elements * num_dof ** order
+        elif name == 'constraints':
+            constraints = self.get_phase_constraints(phase_name)
+            function = (constraints.internal_cons_func, constraints.internal_cons_jac)[order]
+            size = constraints.num_internal_cons * num_dof ** order
+        else:
+            # The solver needs the gradient and the Hessian of the formula energy, so one build gives both
+            include = [dict(include_obj=True, include_grad=False, include_hess=False),
+                       dict(include_obj=False, include_grad=True, include_hess=name == 'G'),
+                       dict(include_obj=False, include_grad=name == 'G', include_hess=True)][order]
+            function = self.get_phase_property(phase_name, name, **include)[order]
+            size = num_dof ** order
+        return None if function is None else (function, size)
+
     def update_parameters(self, parameters):
         new_param_symbols, new_param_values = extract_parameters(parameters)
         if len(new_param_values.shape) > 1:
@@ -132,7 +285,7 @@ class PhaseRecordFactory(object):
 
     @_cached
     def get(self, phase_name):
-        return PhaseRecord(self, str(phase_name))
+        return SourcePhaseRecord(self, str(phase_name))
 
     def keys(self):
         return self.models.keys()
