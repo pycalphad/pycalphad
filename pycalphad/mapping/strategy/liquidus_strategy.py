@@ -170,7 +170,7 @@ class LiquidusStrategy(MapStrategy):
         """
         num_comp_sets = len(point.stable_composition_sets)
         if self.liquid_phase_name not in point.stable_phases or num_comp_sets not in (len(self.axis_vars), len(self.axis_vars) + 1):
-            _log.info(f"Point {point.stable_phases}, {point.global_conditions} needs {self.liquid_phase_name} and {len(self.axis_vars)} or {len(self.axis_vars) + 1} phases")
+            _log.info('Point %s, %s needs %s and %s or %s phases', point.stable_phases, point.global_conditions, self.liquid_phase_name, len(self.axis_vars), len(self.axis_vars) + 1)
             return False
         liquid_point = self._liquid_point(point, point.stable_composition_sets)
         conds = {key: val for key, val in self.conditions.items() if key not in self.axis_vars}
@@ -185,13 +185,13 @@ class LiquidusStrategy(MapStrategy):
             free_vars = [av for av in self.axis_vars if av != face]
         step_results = None if liquid_point is None else zeq.update_equilibrium_with_new_conditions(liquid_point, conds, free_vars, self.system_info["problem"])
         if step_results is None or len(step_results[0].stable_composition_sets) != num_comp_sets:
-            _log.info(f"Point {point.stable_phases}, {point.global_conditions} has no equilibrium at the conditions of this map")
+            _log.info('Point %s, %s has no equilibrium at the conditions of this map', point.stable_phases, point.global_conditions)
             return False
         new_point = step_results[0]
         new_point.global_conditions = {key: val for key, val in new_point.global_conditions.items() if key in self.conditions}
         axis_data = {"axis_vars": self.axis_vars, "axis_delta": self.axis_delta, "axis_lims": self.axis_lims}
         if not zchk._check_axis_values_within_limit({av: new_point.get_property(av) for av in self.axis_vars}, axis_data):
-            _log.info(f"Point {point.stable_phases}, {point.global_conditions} is outside the axis limits of this map")
+            _log.info('Point %s, %s is outside the axis limits of this map', point.stable_phases, point.global_conditions)
             return False
         return super()._add_starting_point(new_point, direction, force_add)
 
@@ -242,7 +242,7 @@ class LiquidusStrategy(MapStrategy):
         for comp_sets in itertools.combinations(node.stable_composition_sets, len(self.axis_vars)):
             candidate = self._liquid_point(node, comp_sets)
             if candidate is not None and not node.has_point_been_encountered(candidate):
-                _log.info(f"Found candidate exit: {candidate.fixed_phases}, {candidate.free_phases}, {candidate.global_conditions}")
+                _log.info('Found candidate exit: %s, %s, %s', candidate.fixed_phases, candidate.free_phases, candidate.global_conditions)
                 exits.append(candidate)
                 exit_dirs.append(None)
         return exits, exit_dirs
@@ -274,9 +274,9 @@ class LiquidusStrategy(MapStrategy):
                 continue
             delta = self._test_direction(exit_point, axis_var, d)
             if delta is not None:
-                _log.info(f"Found direction: {axis_var, d, delta} for point {exit_point.fixed_phases}, {exit_point.free_phases}, {exit_point.global_conditions}")
+                _log.info('Found direction: %s for point %s, %s, %s', (axis_var, d, delta), exit_point.fixed_phases, exit_point.free_phases, exit_point.global_conditions)
                 return exit_point, axis_var, d, delta
-        _log.info(f"No direction found for {exit_point.fixed_phases}, {exit_point.free_phases}, {exit_point.global_conditions}")
+        _log.info('No direction found for %s, %s, %s', exit_point.fixed_phases, exit_point.free_phases, exit_point.global_conditions)
         return None
 
     def get_invariant_data(self, x: v.StateVariable, y: v.StateVariable, global_x: bool = False, global_y: bool = False, include_faces: bool = False) -> list[PhaseRegionData]:

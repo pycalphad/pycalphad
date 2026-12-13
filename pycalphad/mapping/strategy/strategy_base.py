@@ -220,7 +220,7 @@ class MapStrategy:
         """
         point = point_from_equilibrium(self.dbf, self.components, self.phases, conditions, models=self.models, phase_record_factory=self.phase_records)
         if point is None:
-            _log.info(f"Point could not be found from {conditions}")
+            _log.info('Point could not be found from %s', conditions)
             return False
         return self._add_starting_point(point, direction, force_add)
 
@@ -228,17 +228,17 @@ class MapStrategy:
         """
         Adds point as a starting node (see add_nodes_from_conditions)
         """
-        _log.info(f"Adding point {point.fixed_phases}, {point.free_phases}, {point.global_conditions}")
+        _log.info('Adding point %s, %s, %s', point.fixed_phases, point.free_phases, point.global_conditions)
         exit_hint, direction, err_reason = self._validate_custom_starting_point(point, direction)
         if err_reason is not None:
-            _log.info(f"Point could not be added at {point.global_conditions}. {err_reason}")
+            _log.info('Point could not be added at %s. %s', point.global_conditions, err_reason)
             return False
 
         if exit_hint == ExitHint.NORMAL:
             self.node_queue.add_node(self._create_node_from_point(point, None, None, None, exit_hint), force_add)
         else:
             if direction is None:
-                _log.info(f"No direction is given, adding point from {point.global_conditions} with both directions")
+                _log.info('No direction is given, adding point from %s with both directions', point.global_conditions)
                 self.node_queue.add_node(self._create_node_from_point(point, None, None, Direction.POSITIVE, ExitHint.POINT_IS_EXIT), force_add)
                 self.node_queue.add_node(self._create_node_from_point(point, None, None, Direction.NEGATIVE, ExitHint.POINT_IS_EXIT), force_add)
             else:
@@ -362,7 +362,7 @@ class MapStrategy:
                 index = np.argmax(np.abs(dv))
                 direction = Direction.POSITIVE if dv[index] > 0 else Direction.NEGATIVE
                 if zpf_line.axis_var != self.axis_vars[index]:
-                    _log.info(f"Swapping axis to {self.axis_vars[index]}. ZPF vector {dv} {self.axis_vars}")
+                    _log.info('Swapping axis to %s. ZPF vector %s %s', self.axis_vars[index], dv, self.axis_vars)
 
                     # Since we check the change in axis variable at the current delta, we'll retain the same delta
                     # when switching axis variable (same delta as a ratio of the initial delta)
@@ -392,7 +392,7 @@ class MapStrategy:
         new_conds, hit_axis_limit = self._step_conditions(point, axis_var, axis_delta, axis_lims, direction)
         if hit_axis_limit and new_conds[axis_var] == point.global_conditions[axis_var]:
             return None
-        _log.info(f"Stepping point {point.fixed_phases}, {point.free_phases}, {point.global_conditions} along {axis_var}, {axis_delta*direction.value}")
+        _log.info('Stepping point %s, %s, %s along %s, %s', point.fixed_phases, point.free_phases, point.global_conditions, axis_var, axis_delta*direction.value)
         return zeq.update_equilibrium_with_new_conditions(point, new_conds, self._other_avs(axis_var), self.system_info["problem"])
 
     def _step_zpf_line(self, zpf_line: ZPFLine):
@@ -453,7 +453,7 @@ class MapStrategy:
             # If anything occurs that interrupts zpf line, break out of the loop
             # Whether we add or don't add point will be decided later
             elif zpf_line.status != ZPFState.NOT_FINISHED:
-                _log.info(f"ZPF line {zpf_line.fixed_phases}, {zpf_line.free_phases} ended with {zpf_line.status}")
+                _log.info('ZPF line %s, %s ended with %s', zpf_line.fixed_phases, zpf_line.free_phases, zpf_line.status)
                 break
 
         # If the zpf line reached a limit, for example an axis limit or a similar phase composition, the point can still
@@ -477,7 +477,7 @@ class MapStrategy:
         TODO: while this should allow for performing global min check every couple iterations, this is very iffy. It's fine for now since the global check interval defaults to 1
         """
         if zeq.find_global_min_point(new_node, self.system_info, self.GLOBAL_MIN_PDENS, self.GLOBAL_MIN_TOL) is not None:
-            _log.info(f"Node {new_node.stable_phases}, {new_node.global_conditions} is metastable. Stepping again with a smaller step.")
+            _log.info('Node %s, %s is metastable. Stepping again with a smaller step.', new_node.stable_phases, new_node.global_conditions)
             zpf_line.current_delta *= self.DELTA_SCALE
             if zpf_line.current_delta / self.axis_delta[zpf_line.axis_var] < self.MIN_DELTA_RATIO:
                 zpf_line.status = ZPFState.FAILED
@@ -495,14 +495,14 @@ class MapStrategy:
             p2_pos = np.array([p2.get_property(av) for av in self.axis_vars])
             v21 = p1_pos - p2_pos
             vnode1 = node_pos - p1_pos
-            _log.info(f'Backtrack: {i}, {p1_pos}, {p2_pos}, {node_pos}, {np.dot(v21, vnode1)}')
+            _log.info('Backtrack: %s, %s, %s, %s, %s', i, p1_pos, p2_pos, node_pos, np.dot(v21, vnode1))
             if np.dot(v21, vnode1) < 0:
                 del zpf_line.points[i]
             else:
                 break
 
         final_len = len(zpf_line.points)
-        _log.info(f"Removed zpf points from {orig_len} to {final_len}")
+        _log.info('Removed zpf points from %s to %s', orig_len, final_len)
 
         zpf_line.append(new_node.parent)
 
@@ -521,10 +521,10 @@ class MapStrategy:
         # in a binary, then the nodes won't be unique
         if len(self.axis_vars) == 1:
             if not self.node_queue.add_node(new_node, check_parent=True):
-                _log.info(f"Node {new_node.fixed_phases}, {new_node.free_phases} has already been added")
+                _log.info('Node %s, %s has already been added', new_node.fixed_phases, new_node.free_phases)
         else:
             if not self.node_queue.add_node(new_node):
-                _log.info(f"Node {new_node.fixed_phases}, {new_node.free_phases} has already been added")
+                _log.info('Node %s, %s has already been added', new_node.fixed_phases, new_node.free_phases)
 
     def _start_zpf_line(self):
         """
@@ -549,8 +549,8 @@ class MapStrategy:
         self.zpf_lines[-1].axis_direction = start_dir
         self.zpf_lines[-1].current_delta = start_delta
 
-        _log.info(f"Starting zpf line with {self.zpf_lines[-1].points[-1].global_conditions}, {self.zpf_lines[-1].points[-1].fixed_phases}, {self.zpf_lines[-1].points[-1].free_phases} and {self.zpf_lines[-1].axis_var}, {self.zpf_lines[-1].current_delta*self.zpf_lines[-1].axis_direction.value}")
-        _log.info(f"ZPF starting from node {self._current_node.fixed_phases}, {self._current_node.free_phases}, {self._current_node.global_conditions}")
+        _log.info('Starting zpf line with %s, %s, %s and %s, %s', self.zpf_lines[-1].points[-1].global_conditions, self.zpf_lines[-1].points[-1].fixed_phases, self.zpf_lines[-1].points[-1].free_phases, self.zpf_lines[-1].axis_var, self.zpf_lines[-1].current_delta*self.zpf_lines[-1].axis_direction.value)
+        _log.info('ZPF starting from node %s, %s, %s', self._current_node.fixed_phases, self._current_node.free_phases, self._current_node.global_conditions)
 
     def _determine_start_direction(self, node: Node, exit_point: Point, proposed_direction: Direction = None):
         """
@@ -569,12 +569,11 @@ class MapStrategy:
         """
         # Get new node from node queue
         self._current_node = self.node_queue.get_next_node()
-        _log.info(f"Finding exits from node {self._current_node.fixed_phases}, {self._current_node.free_phases}, {self._current_node.global_conditions}")
+        _log.info('Finding exits from node %s, %s, %s', self._current_node.fixed_phases, self._current_node.free_phases, self._current_node.global_conditions)
 
         # Find all exits from node
         self._exits, self._exit_dirs = self._find_exits_from_node(self._current_node)
-        exit_info = [f"Point: {ex.fixed_phases}, {ex.free_phases}, {ex_dir}" for ex, ex_dir in zip(self._exits, self._exit_dirs)]
-        _log.info(f"Found exits {exit_info}")
+        _log.info('Found exits %s', [(ex.fixed_phases, ex.free_phases, ex_dir) for ex, ex_dir in zip(self._exits, self._exit_dirs)])
         self._exit_index = 0
 
     def _find_exits_from_node(self, node: Node):
@@ -586,7 +585,7 @@ class MapStrategy:
         exits = []
         exit_dirs = []
         if node.exit_hint == ExitHint.POINT_IS_EXIT:
-            _log.info(f"Using node {node.fixed_phases}, {node.free_phases}, {node.global_conditions} as the exit point with directions {node.axis_direction}")
+            _log.info('Using node %s, %s, %s as the exit point with directions %s', node.fixed_phases, node.free_phases, node.global_conditions, node.axis_direction)
             if node.axis_direction is None:
                 exits.append(node)
                 exit_dirs.append(None)
@@ -633,7 +632,7 @@ class MapStrategy:
                 return curr_delta
 
         # If stepping failed, then returned None
-        _log.info(f"Stepping point {point.fixed_phases}, {point.free_phases}, {point.global_conditions}, {direction} failed with step size {curr_delta}.")
+        _log.info('Stepping point %s, %s, %s, %s failed with step size %s.', point.fixed_phases, point.free_phases, point.global_conditions, direction, curr_delta)
         return None
 
     def _tieline_key(self, point: Point):
@@ -670,7 +669,7 @@ class MapStrategy:
                             break
                         j += step
                     if distances[j] > distance_tol:
-                        _log.info(f"Point {exit_point.stable_phases}, {exit_point.global_conditions} is already mapped by zpf line {zpf_line.stable_phases} along {axis_var}, {direction}. Skipping.")
+                        _log.info('Point %s, %s is already mapped by zpf line %s along %s, %s. Skipping.', exit_point.stable_phases, exit_point.global_conditions, zpf_line.stable_phases, axis_var, direction)
                         return True
         return False
 

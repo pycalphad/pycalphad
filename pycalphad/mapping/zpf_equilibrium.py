@@ -52,7 +52,7 @@ def _continues(cs: CompositionSet, point: Point, problem: EquilibriumProblem = N
         if other.phase_record is phase_record and np.max(np.abs(np.asarray(moved.X) - np.asarray(other.X))) < COMP_DIFFERENCE_TOL \
                 and abs(driving_force - potential_sum(chemical_potentials, other.X) + other.energy) < MIN_DRIVING_FORCE:
             return True
-    _log.info(f"{cs} refined at the conditions of the other point is {moved}, which is not a state of that point")
+    _log.info('%s refined at the conditions of the other point is %s, which is not a state of that point', cs, moved)
     return False
 
 def changed_state(last_point: Point, new_point: Point, problem: EquilibriumProblem = None):
@@ -173,7 +173,7 @@ def _find_global_min_cs(point: Point, system_info: dict, pdens = None, tol = 1e-
     dG = 0
     for test_cs in candidates:
         test_dg = potential_sum(chemical_potentials, test_cs.X) - test_cs.energy
-        _log.debug(f"Testing phase {test_cs.phase_record.phase_name} with dG={test_dg} for global min.")
+        _log.debug('Testing phase %s with dG=%s for global min.', test_cs.phase_record.phase_name, test_dg)
         if test_dg > dG:
             dG = test_dg
             cs = test_cs
@@ -218,7 +218,7 @@ def find_global_min_point(point: Point, system_info: dict, pdens = None, tol = 1
     if min_cs_result is None:
         return None
     cs, dG = min_cs_result
-    _log.info(f'Global min potentially detected. {point.stable_phases} + {cs.phase_record.phase_name} ({cs}) with dG = {dG}')
+    _log.info('Global min potentially detected. %s + %s (%s) with dG = %s', point.stable_phases, cs.phase_record.phase_name, cs, dG)
     if not _detect_degenerate_phase(point.stable_composition_sets, cs):
         _log.info('Global min was falsely detected. No global min found')
         return None

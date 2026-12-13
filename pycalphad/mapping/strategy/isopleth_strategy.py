@@ -24,7 +24,7 @@ def _point_slope(point: Point, axis_vars: list[v.StateVariable], norm: dict[v.St
 
     Unlike the binary strategy, we know what composition set to fixed since it's defined from the exit
     """
-    _log.info(f"Testing point derivative {point.fixed_phases}, {point.free_phases}, {point.global_conditions}")
+    _log.info('Testing point derivative %s, %s, %s', point.fixed_phases, point.free_phases, point.global_conditions)
 
     axis_vars = map_utils._sort_axis_by_state_vars(axis_vars)
 
@@ -38,7 +38,7 @@ def _point_slope(point: Point, axis_vars: list[v.StateVariable], norm: dict[v.St
     best_index = -1
     best_der = np.inf
     for i in range(len(options_tests)):
-        _log.info(f"Option: Axis var {options_tests[i][1]}, derivative {options_tests[i][0]}")
+        _log.info('Option: Axis var %s, derivative %s', options_tests[i][1], options_tests[i][0])
         if options_tests[i][0] > 1:
             if options_tests[i][0] < best_der:
                 best_index = i
@@ -97,7 +97,7 @@ class IsoplethStrategy(MapStrategy):
         for node in step.node_queue.nodes:
             if node.parent is not None:
                 # Add node with both positive and negative step direction
-                _log.info(f"Adding node {node.fixed_phases}, {node.free_phases}, {node.global_conditions}")
+                _log.info('Adding node %s, %s, %s', node.fixed_phases, node.free_phases, node.global_conditions)
                 node.axis_var = None
                 node.axis_direction = Direction.POSITIVE
                 node.exit_hint = ExitHint.POINT_IS_EXIT
@@ -156,7 +156,7 @@ class IsoplethStrategy(MapStrategy):
             fixed_indices = list(set(indices) - set(free_indices))
             trial_stable_compsets = [node.stable_composition_sets[free_ind] for free_ind in free_indices]
             cs_phase_names = [cs.phase_record.phase_name for cs in trial_stable_compsets]
-            _log.info(f"Testing {cs_phase_names} for exit.")
+            _log.info('Testing %s for exit.', cs_phase_names)
 
             phase_NP = self._invariant_phase_fractions(node, trial_stable_compsets)
             if phase_NP is None:
@@ -185,9 +185,9 @@ class IsoplethStrategy(MapStrategy):
                     # Check if a) candidate has already been added as an exit (this shouldn't happen) and b) node has already encountered this exit
                     added = any(candidate_point.compare_consider_fixed_cs(candidate_exits) for candidate_exits in exits)
                     exit_has_been_encountered = node.has_point_been_encountered(candidate_point, True)
-                    _log.info(f"Attempting to add {candidate_point.fixed_phases}, {candidate_point.free_phases} for exit.")
+                    _log.info('Attempting to add %s, %s for exit.', candidate_point.fixed_phases, candidate_point.free_phases)
                     if not added and not exit_has_been_encountered:
-                        _log.info(f"Found candidate exit: {candidate_point.fixed_phases}, {candidate_point.free_phases}, {candidate_point.global_conditions}")
+                        _log.info('Found candidate exit: %s, %s, %s', candidate_point.fixed_phases, candidate_point.free_phases, candidate_point.global_conditions)
                         exits.append(candidate_point)
                         exit_dirs.append(None)
 
@@ -246,7 +246,7 @@ class IsoplethStrategy(MapStrategy):
             for cs in candidate_point._free_composition_sets:
                 map_utils.update_cs_phase_frac(cs, np.amax([cs.NP, 1e-6]))
             if not node.has_point_been_encountered(candidate_point, True):
-                _log.info(f"Found candidate exit: {candidate_point.fixed_phases}, {candidate_point.free_phases}, {candidate_point.global_conditions}")
+                _log.info('Found candidate exit: %s, %s, %s', candidate_point.fixed_phases, candidate_point.free_phases, candidate_point.global_conditions)
                 exits.append(candidate_point)
                 exit_dirs.append(None)
 
@@ -257,7 +257,7 @@ class IsoplethStrategy(MapStrategy):
             for cs in candidate_point._free_composition_sets:
                     map_utils.update_cs_phase_frac(cs, np.amax([cs.NP, 1e-6]))
             if not node.has_point_been_encountered(candidate_point, True):
-                _log.info(f"Found candidate exit: {candidate_point.fixed_phases}, {candidate_point.free_phases}, {candidate_point.global_conditions}")
+                _log.info('Found candidate exit: %s, %s, %s', candidate_point.fixed_phases, candidate_point.free_phases, candidate_point.global_conditions)
                 exits.append(candidate_point)
                 exit_dirs.append(None)
 
@@ -279,7 +279,7 @@ class IsoplethStrategy(MapStrategy):
         for d in directions:
             av_delta = self._test_direction(exit_point, axis_var, d)
             if av_delta is not None:
-                _log.info(f"Found direction: {axis_var, d, av_delta} for point {exit_point.fixed_phases}, {exit_point.free_phases}, {exit_point.global_conditions}")
+                _log.info('Found direction: %s for point %s, %s, %s', (axis_var, d, av_delta), exit_point.fixed_phases, exit_point.free_phases, exit_point.global_conditions)
                 return exit_point, axis_var, d, av_delta
 
         return None
