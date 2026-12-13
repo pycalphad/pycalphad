@@ -609,7 +609,8 @@ cdef bint restore_constraints(CompositionSet compset, CompositionSetWork csst, d
     """
     Gauss-Newton steps in the metric of the site fractions y (the end of x) onto the constraints, which are linear in
     the site fractions. For a site fraction balance, such a step divides the site fractions of the sublattice by their
-    sum. Returns whether the constraints hold.
+    sum. Returns whether the constraints hold to COMPOSITION_RESOLUTION, the residual that the constituents at the
+    lower limit of their site fractions can leave, for example in the charge balance of a phase without anions.
     """
     cdef int num_dof = csst.delta_y.shape[0]
     cdef int num_cons = csst.constraints.shape[0]
@@ -617,7 +618,6 @@ cdef bint restore_constraints(CompositionSet compset, CompositionSetWork csst, d
     cdef double largest_residual, correction
     cdef int MAX_STEPS = 10
     cdef double CONSTRAINT_TOLERANCE = 1e-13
-    cdef double FEASIBLE_RESIDUAL = 1e-9
     for iteration in range(MAX_STEPS):
         csst.evaluate_constraints(compset, x)
         largest_residual = 0
@@ -639,7 +639,7 @@ cdef bint restore_constraints(CompositionSet compset, CompositionSetWork csst, d
             for i in range(num_cons):
                 correction += csst.phase_matrix[num_dof + i, k] * csst.restoring_multipliers[i]
             y[k] = fmin(fmax(y[k] * (1 - correction), MIN_SITE_FRACTION), 1)
-    return largest_residual < FEASIBLE_RESIDUAL
+    return largest_residual < COMPOSITION_RESOLUTION
 
 
 @cython.boundscheck(False)

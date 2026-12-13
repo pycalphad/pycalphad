@@ -15,6 +15,7 @@ from pycalphad.codegen.phase_record_factory import PhaseRecordFactory
 from pycalphad.core.composition_set import CompositionSet
 from pycalphad.core.condition_rows import equilibrium_problem
 from pycalphad.core.minimizer import local_equilibrium
+from pycalphad.core.sampling import sample_phase_record
 from pycalphad.core.utils import get_state_variables, instantiate_models
 import pycalphad.variables as v
 from pycalphad.tests.fixtures import load_database, select_database
@@ -1662,6 +1663,25 @@ def test_eq_cations_without_anions_stay_at_the_lower_limit(load_database):
     eq = equilibrium(dbf, ["TI", "V", "VA"], ["HALITE_B1"], conds)
     # The minimum of GM of (Ti,V,Va)(Va) over the vacancy fraction of the first sublattice
     assert_allclose(eq.GM.values.squeeze(), -81397.30082, atol=1e-4)
+
+
+@pytest.mark.solver
+@select_database("halite_tivo.tdb")
+def test_eq_cations_without_anions_from_configurations_next_to_the_equilibrium(load_database):
+    """
+    Halite without oxygen reaches the same equilibrium with a configuration of Ti+3 and V+2 above the lower limit in the
+    starting grid. A refinement does not move a cation above the lower limit against the charge balance.
+    """
+    dbf = load_database()
+    conds = {v.N: 1, v.P: 101325, v.T: 1500, v.X("V"): 0.4}
+    wks = Workspace(dbf, ["TI", "V", "VA"], ["HALITE_B1"], conds)
+    # Ti, Ti+2, Ti+3, V, Va, V+2, V+3 : Va
+    near = np.squeeze(wks.eq.Y)[0, :8].copy()
+    near[[2, 5]] = 1e-12
+    near[:7] /= near[:7].sum()
+    grid = np.concatenate([sample_phase_record(wks.phase_record_factory["HALITE_B1"]), [near]])
+    seeded = Workspace(dbf, ["TI", "V", "VA"], ["HALITE_B1"], conds, calc_opts={"points": {"HALITE_B1": grid}})
+    assert_allclose(seeded.get("GM"), wks.get("GM"), atol=1e-6)
 
 
 @pytest.mark.solver
