@@ -9,10 +9,11 @@ from pycalphad.core.composition_set cimport CompositionSet
 from libc.math cimport fabs, fmax, fmin, INFINITY
 from libc.float cimport DBL_EPSILON
 from pycalphad.core.linalg cimport lstsq
-from pycalphad.core.compset_refinement cimport CompositionSetWork, at_lower_limit, step_site_fractions, free_energy, \
+from pycalphad.core.compset_refinement cimport CompositionSetWork, take_work, release_work, at_lower_limit, \
+    step_site_fractions, free_energy, \
     slope_of_step, refine_site_fractions, largest_relative_step, is_vacant_lattice, unbounded_vacant_lattice, \
     free_energy_gradient
-from pycalphad.core.problem cimport EquilibriumProblem
+from pycalphad.core.problem cimport EquilibriumProblem, PhaseConditions
 from pycalphad.core.equilibrium_system cimport Equilibrium, LocalEquilibriumState, LocalEquilibriumWork, fill_equilibrium_system, \
     take_solve_work, \
     release_solve_work, \
@@ -100,8 +101,9 @@ cpdef Equilibrium local_equilibrium(list composition_sets, EquilibriumProblem pr
 cpdef bint minimize(EquilibriumProblem problem, LocalEquilibriumState state, int max_iterations):
     """
     Newton iterations on the stable composition sets until they meet the equilibrium conditions
-    (check_convergence) and no metastable composition set has a driving force. Composition sets leave when their
-    amount runs out (remove_depleted_phase) and enter at convergence (add_metastable_phase).
+    (check_convergence), each is at a minimum (leave_saddle_points), and no metastable composition set has a driving
+    force. Composition sets leave when their amount runs out (remove_depleted_phase) and enter at convergence
+    (add_metastable_phase).
     """
     cdef Solution solution
     cdef bint converged = False
@@ -111,6 +113,8 @@ cpdef bint minimize(EquilibriumProblem problem, LocalEquilibriumState state, int
         state.iteration = iteration
         solution = solve_state(problem, state)
         if check_convergence(problem, state, solution):
+            if leave_saddle_points(problem, state):
+                continue
             if not add_metastable_phase(problem, state, True):
                 converged = True
                 release_unneeded_amounts(problem, state)
@@ -125,6 +129,55 @@ cpdef bint minimize(EquilibriumProblem problem, LocalEquilibriumState state, int
             add_metastable_phase(problem, state, False)
     # The Gibbs phase rule allows no more free stable composition sets
     return converged and state.free_stable_compset_indices.shape[0] <= state.max_num_free_stable_phases
+
+
+cdef PhaseConditions at_fixed_composition(PhaseConditions phase, const double[::1] mole_fractions):
+    """
+    The conditions of the phase with rows that keep its mole fractions, (e_el - x_el) . M = 0 for each element but the
+    one with the largest fraction, which follows from the others.
+    """
+    cdef int num_elements = mole_fractions.shape[0]
+    x = np.asarray(mole_fractions)
+    rows = [np.eye(num_elements)[el] - x[el] for el in range(num_elements) if el != int(np.argmax(x))]
+    existing = np.asarray(phase.moles_coefficients).reshape(-1, num_elements)
+    return PhaseConditions(phase.fixed_constituents, np.ascontiguousarray(np.concatenate([existing, rows]), dtype=np.float64),
+                           phase.site_fraction_indices, phase.site_fraction_values, phase.can_form)
+
+
+cdef bint leave_saddle_points(EquilibriumProblem problem, LocalEquilibriumState state):
+    """
+    Move each stable composition set that is at a saddle point of its Gibbs energy at its composition to the minimum
+    below it, and return whether one moved. At a saddle point, such as the disordered configuration of an ordered phase
+    below its ordering temperature, the gradient has no component along the direction of negative curvature, so the
+    Newton steps stay. Only a composition set whose phase matrix has negative curvature
+    (CompositionSetWork.has_negative_curvature) can be at a saddle point. Its minimum at the chemical potentials and at
+    its own composition (refine_site_fractions, at_fixed_composition) is below the hyperplane by more than
+    MIN_DRIVING_FORCE if it was at a saddle point. A direction of negative curvature that changes the composition, as in
+    a spinodal, leads to another composition set, which a local equilibrium does not add.
+    """
+    cdef CompositionSet compset
+    cdef CompositionSetWork csst, trial
+    cdef int i, idx
+    cdef double driving_force
+    cdef double[::1] x, mole_fractions
+    cdef bint moved = False
+    for i in range(state.stable_compset_indices.shape[0]):
+        idx = state.stable_compset_indices[i]
+        csst = state.cs_states[idx]
+        if not csst.has_negative_curvature:
+            continue
+        compset = state.compsets[idx]
+        x = np.array(state.dof[idx, :compset.dof.shape[0]])
+        mole_fractions = np.zeros(problem.num_elements)
+        compset.phase_record.mole_fractions_at(&mole_fractions[0], &x[0])
+        trial = take_work(compset, at_fixed_composition(csst.phase, mole_fractions))
+        driving_force = refine_site_fractions(trial, compset, x, state.chemical_potentials,
+                                              problem.absent_element_indices)
+        release_work(trial)
+        if driving_force > MIN_DRIVING_FORCE:
+            state.dof[idx, problem.num_statevars:compset.dof.shape[0]] = x[problem.num_statevars:]
+            moved = True
+    return moved
 
 
 cdef bint changes_energies(LocalEquilibriumState state, int statevar_idx, double delta) noexcept:

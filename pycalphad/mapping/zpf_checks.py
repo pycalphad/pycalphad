@@ -330,7 +330,9 @@ def check_on_the_line(zpf_line: ZPFLine, step_results: tuple[Point, list[Composi
            global minimum check finds the change.
         c) The point left the line at the smallest step. A composition set went to another composition or state, and
            the node has both -> process new node and end zpf line with graceful ending
-        d) The point left the line at the smallest step, and there is no such node -> end zpf line with unexpected ending
+        d) A composition set changed its state at the smallest step, and there is no such node. The change is
+           continuous -> pass
+        e) The point left the line at the smallest step, and there is no such node -> end zpf line with unexpected ending
 
     Parameters
     ----------
@@ -371,6 +373,11 @@ def check_on_the_line(zpf_line: ZPFLine, step_results: tuple[Point, list[Composi
                 _log.info(f"New node found where a composition set jumped. {new_node.global_conditions}, {new_node.fixed_phases}, {new_node.free_phases}")
                 zpf_line.status = ZPFState.NEW_NODE_FOUND
                 return new_node
+        if not leaves:
+            # A state that ends at the smallest step with no node between the two states changes continuously, as an
+            # ordering that starts at a second-order transition
+            _log.info("A composition set changed its state continuously")
+            return None
         _log.info("New point is not on the zpf line. Failing ZPF line")
         zpf_line.status = ZPFState.FAILED
     return None
@@ -503,8 +510,7 @@ def check_global_min(zpf_line: ZPFLine, step_results: tuple[Point, list[Composit
         a) No change in phases -> pass
         b) Change in phases, node successfully found -> process new node and end zpf line with graceful ending
         c) Change in phases, node not found -> take the step again with a smaller size. A node can be nearer than the
-           point. At the smallest step, a composition set at a saddle point takes the state below it
-           (MapStrategy._take_step), and the change between the two states is continuous.
+           point.
         d) Change in phases, node not found at the smallest step -> end zpf line with unexpected ending
 
     Parameters

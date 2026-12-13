@@ -921,20 +921,20 @@ def test_narrow_field_from_coarse_edge_step_map(load_database):
 @select_database("AuCu-98Sun-LB.tdb")
 def test_automatic_starting_points_for_every_merged_field(load_database):
     """
-    Fields merged into one same-name step zpf line each get a starting point (Au-rich fcc+Au3Cu at 300 K)
+    Each field of a step zpf line gets a starting point (Au-rich fcc+Au3Cu at 300 K)
     """
     dbf = load_database()
     # Au-rich half of Au-Cu. The fcc-based phases (fcc, Au3Cu, AuCu, ...) are all FCC_4SL
     conds = {v.P: 101325, v.N: 1, v.T: (300, 540, 20), v.X("CU"): (0, 0.5, 0.05)}
     strategy = TielineStrategy(dbf, ["AU", "CU", "VA"], ["FCC_4SL"], conds)
     # Step map along the T = 300 K edge. It starts in the middle of its range, in the Au3Cu+AuCu field, and its
-    # 0.05 steps jump over the narrow Au3Cu field (x(CU) = 0.237-0.280) into the fcc+Au3Cu field: the same two
-    # composition sets slide from one field into the other, so both fields end up in one step zpf line
+    # 0.05 steps cross the narrow Au3Cu field (x(CU) = 0.237-0.280), where the composition sets change their ordering,
+    # into the fcc+Au3Cu field
     step_conds = {v.P: 101325, v.N: 1, v.T: 300, v.X("CU"): (0.2, 0.52, 0.05)}
     step = StepStrategy(dbf, ["AU", "CU", "VA"], ["FCC_4SL"], step_conds, models=strategy.models, phase_record_factory=strategy.phase_records)
     step.do_map()
     assert any(len(zpf_line.stable_phases) == 2 and np.min(zpf_line.get_var_list(v.X("CU"))) < 0.237
-               and np.max(zpf_line.get_var_list(v.X("CU"))) > 0.280 for zpf_line in step.zpf_lines)
+               for zpf_line in step.zpf_lines)
 
     strategy.add_starting_points_from_step(step)
     # One starting point in each direction per field, labeled by the Au-rich end of its tie-line

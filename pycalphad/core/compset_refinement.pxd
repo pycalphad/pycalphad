@@ -65,8 +65,10 @@ cdef double slope_of_step(CompositionSetWork csst, double[::1] chemical_potentia
 cdef bint is_vacant_lattice(PhaseRecord phase_record, double[::1] site_fractions) noexcept
 cdef bint unbounded_vacant_lattice(PhaseRecord phase_record, double[::1] x)
 cdef double refine_site_fractions(CompositionSetWork csst, CompositionSet compset, double[::1] x,
-                                  double[::1] chemical_potentials, const int[::1] absent_elements)
-cpdef double refine(CompositionSet compset, EquilibriumProblem problem, double[::1] chemical_potentials)
+                                  double[::1] chemical_potentials, const int[::1] absent_elements,
+                                  bint leave_saddle_points=*)
+cpdef double refine(CompositionSet compset, EquilibriumProblem problem, double[::1] chemical_potentials,
+                    bint leave_saddle_points=*)
 cdef CompositionSetWork take_work(CompositionSet compset, PhaseConditions phase)
 cdef void release_work(CompositionSetWork work)
 cdef dict pool_of_thread()

@@ -22,42 +22,30 @@ import pycalphad.mapping.utils as map_utils
 
 _log = logging.getLogger(__name__)
 
-def _refined_copy(cs: CompositionSet, chemical_potentials, state_variables, problem: EquilibriumProblem = None):
+def _refined_copy(cs: CompositionSet, chemical_potentials, state_variables, problem: EquilibriumProblem = None,
+                  leave_saddle_points: bool = True):
     """
     Copy of the composition set at the state variables, at the minimum of G - mu.N that refine finds from its site
-    fractions, and the driving force of that minimum
+    fractions, and the driving force of that minimum. Without leave_saddle_points, the refinement stops at a saddle
+    point.
     """
     copy_cs = CompositionSet(cs.phase_record)
     copy_cs.update(cs.dof[cs.phase_record.num_statevars:], cs.NP, state_variables)
     problem = equilibrium_problem({}, cs.phase_record) if problem is None else problem
-    return copy_cs, refine(copy_cs, problem, np.asarray(chemical_potentials, dtype=np.float64))
-
-def _leave_saddle_points(comp_sets: list[CompositionSet], chemical_potentials, problem: EquilibriumProblem = None):
-    """
-    Composition sets that are not at a minimum of G - mu.N take the configuration of the minimum that refine finds from
-    them. The solver does not leave a saddle point, such as a disordered configuration below its ordering temperature,
-    because there the gradient has no component along the ordering. Returns whether a composition set changed.
-    """
-    changed = False
-    for cs in comp_sets:
-        num_sv = cs.phase_record.num_statevars
-        lower, driving_force = _refined_copy(cs, chemical_potentials, cs.dof[:num_sv], problem)
-        if driving_force > MIN_DRIVING_FORCE:
-            _log.info(f"{cs} is not at a minimum of its Gibbs energy. It takes the configuration of {lower}")
-            cs.update(lower.dof[num_sv:], cs.NP, cs.dof[:num_sv])
-            changed = True
-    return changed
+    return copy_cs, refine(copy_cs, problem, np.asarray(chemical_potentials, dtype=np.float64), leave_saddle_points)
 
 def _continues(cs: CompositionSet, point: Point, problem: EquilibriumProblem = None):
     """
     Whether the state of the composition set continues at the point. Refined at the chemical potentials and state
     variables of the point, the composition set has the composition and the driving force of a composition set of the
     point (as in CandidateSearch), or is below the hyperplane of the point, where the global minimum check finds it.
+    The refinement descends only along the gradient, so a state that ends between the two points, as the B2 ordering
+    where it becomes a saddle point above D03, stops at the saddle point and is no state of the point.
     """
     phase_record = cs.phase_record
     chemical_potentials = np.atleast_1d(np.squeeze(point.chemical_potentials))
     state_variables = point.stable_composition_sets[0].dof[:phase_record.num_statevars]
-    moved, driving_force = _refined_copy(cs, chemical_potentials, state_variables, problem)
+    moved, driving_force = _refined_copy(cs, chemical_potentials, state_variables, problem, leave_saddle_points=False)
     if driving_force > MIN_DRIVING_FORCE:
         return True
     for other in point.stable_composition_sets:
@@ -86,7 +74,7 @@ def changed_state(last_point: Point, new_point: Point, problem: EquilibriumProbl
     return None
 
 def update_equilibrium_with_new_conditions(point: Point, new_conditions: dict[v.StateVariable, str], free_vars: list[v.StateVariable] = (),
-                                           problem: EquilibriumProblem = None, leave_saddle_points: bool = True):
+                                           problem: EquilibriumProblem = None):
     """
     Update the point with a new set of conditions.
 
@@ -103,9 +91,6 @@ def update_equilibrium_with_new_conditions(point: Point, new_conditions: dict[v.
         so that the Gibbs phase rule is conserved.
     problem : EquilibriumProblem, optional
         The problem of the fixed conditions of the map, for the absent elements (MapStrategy.system_info)
-    leave_saddle_points : bool, optional
-        Whether a composition set at a saddle point of its Gibbs energy takes the state of the minimum below it
-        (_leave_saddle_points)
 
     Returns
     -------
@@ -132,12 +117,8 @@ def update_equilibrium_with_new_conditions(point: Point, new_conditions: dict[v.
     # Keep track of original composition sets (these will be updated with the solver, but the original list will remain even if a phase becomes unstable)
     orig_cs = [cs for cs in comp_sets]
     try:
-        point_problem = equilibrium_problem(new_conditions, comp_sets[0].phase_record)
-        results = local_equilibrium(comp_sets, point_problem)
+        results = local_equilibrium(comp_sets, equilibrium_problem(new_conditions, comp_sets[0].phase_record))
         comp_sets = results.composition_sets
-        if results.converged and leave_saddle_points and _leave_saddle_points(comp_sets, results.chemical_potentials, problem):
-            results = local_equilibrium(comp_sets, point_problem)
-            comp_sets = results.composition_sets
         if not results.converged:
             return None
     except Exception:

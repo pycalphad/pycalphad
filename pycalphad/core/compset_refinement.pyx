@@ -779,7 +779,8 @@ cdef bint negative_curvature_search(CompositionSetWork csst, CompositionSet comp
 
 @cython.boundscheck(False)
 cdef double refine_site_fractions(CompositionSetWork csst, CompositionSet compset, double[::1] x,
-                                  double[::1] chemical_potentials, const int[::1] absent_elements):
+                                  double[::1] chemical_potentials, const int[::1] absent_elements,
+                                  bint leave_saddle_points=True):
     """
     Minimize G - mu.N of a composition set over its site fractions at fixed chemical potentials and state variables,
     under the conditions of the phase (csst.phase). x has the state variables, then the site fractions. The
@@ -803,7 +804,7 @@ cdef double refine_site_fractions(CompositionSetWork csst, CompositionSet compse
         if largest_relative_step(csst, y) > NEWTON_RTOL:
             descended = newton_line_search(csst, compset, x, y, chemical_potentials, &energy)
         else:
-            descended = csst.has_negative_curvature and \
+            descended = leave_saddle_points and csst.has_negative_curvature and \
                 negative_curvature_search(csst, compset, x, y, chemical_potentials, &energy)
         if not descended:
             y[:] = csst.previous_y
@@ -815,19 +816,22 @@ cdef double refine_site_fractions(CompositionSetWork csst, CompositionSet compse
     return -free_energy(csst, chemical_potentials, &resolution) / csst.moles_normalization
 
 
-cpdef double refine(CompositionSet compset, EquilibriumProblem problem, double[::1] chemical_potentials):
+cpdef double refine(CompositionSet compset, EquilibriumProblem problem, double[::1] chemical_potentials,
+                    bint leave_saddle_points=True):
     """
     Minimize the Gibbs energy of a composition set over its site fractions at fixed chemical potentials and state
     variables, under the conditions of the problem on its phase (refine_site_fractions). Returns the driving force per
     mole of atoms, which is positive below the hyperplane. The function changes the composition set. The chemical
-    potentials of the absent elements, which are no part of the calculation, do not count.
+    potentials of the absent elements, which are no part of the calculation, do not count. Without
+    leave_saddle_points, the minimization descends only along the gradient, so that it stops at a saddle point.
     """
     cdef int num_statevars = compset.phase_record.num_statevars
     cdef double[::1] x = compset.dof
     cdef double driving_force
     cdef double[::1] potentials = problem.internal_potentials(chemical_potentials)
     cdef CompositionSetWork work = take_work(compset, problem.of_phase(compset.phase_record.phase_name))
-    driving_force = refine_site_fractions(work, compset, x, potentials, problem.absent_element_indices)
+    driving_force = refine_site_fractions(work, compset, x, potentials, problem.absent_element_indices,
+                                          leave_saddle_points)
     release_work(work)
     compset.update(x[num_statevars:], compset.NP, x[:num_statevars])
     return driving_force
