@@ -1780,6 +1780,20 @@ def test_size_of_the_system_by_mass_or_by_moles_of_a_component(load_database):
     np.testing.assert_allclose(sorted(float(np.squeeze(node.get_property(v.T))) for node in nodes), [550.388, 557.047, 677.133], atol=1e-3)
 
 
+@select_database("femns.tdb")
+def test_composition_sets_of_a_step_keep_their_state_where_no_node_is_found(load_database):
+    """
+    Where a composition set changes its state continuously, there is no node, and the zpf line continues from the
+    composition sets of the step with their amounts (Fe-Mn-S at 1473 K).
+    """
+    dbf = load_database()
+    strategy = TielineStrategy(dbf, ["FE", "MN", "S", "VA"], sorted(dbf.phases),
+                               {v.T: 1473, v.P: 101325, v.N: 1, v.X("MN"): (0, 1, 0.02), v.X("S"): (0, 1, 0.02)})
+    strategy.do_map()
+    assert all(sum(cs.NP for cs in point.stable_composition_sets) > 0
+               for zpf_line in strategy.zpf_lines for point in zpf_line.points)
+
+
 @select_database("CrFeNb_Jacob2016.tdb")
 def test_liquidus_projection_and_isotherm(load_database):
     """

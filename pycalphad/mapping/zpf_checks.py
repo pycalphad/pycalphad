@@ -313,8 +313,10 @@ def _node_where_composition_set_jumped(zpf_line: ZPFLine, new_point: Point, axis
     cs = CompositionSet(before.phase_record)
     num_sv = cs.phase_record.num_statevars
     cs.update(before.dof[num_sv:], 1e-6, new_comp_sets[0].dof[:num_sv])
-    test_point = Point(new_point.global_conditions, new_point.chemical_potentials, new_point.fixed_composition_sets, new_point.free_composition_sets + [cs])
-    return zeq.create_node_from_different_points(test_point, new_comp_sets, axis_vars, zpf_line.points[-1])
+    # The node is solved from copies, so that the composition sets of the new point keep their state if there is no node
+    test_point = Point.with_copy(new_point.global_conditions, new_point.chemical_potentials, new_point.fixed_composition_sets,
+                                 new_point.free_composition_sets + [cs])
+    return zeq.create_node_from_different_points(test_point, test_point.stable_composition_sets[:-1], axis_vars, zpf_line.points[-1])
 
 def check_on_the_line(zpf_line: ZPFLine, step_results: tuple[Point, list[CompositionSet]], axis_data: Mapping, **kwargs):
     """
