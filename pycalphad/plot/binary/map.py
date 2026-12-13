@@ -1,5 +1,6 @@
 
 import time
+from types import SimpleNamespace
 from copy import deepcopy
 from collections import OrderedDict
 try:
@@ -11,15 +12,42 @@ import numpy as np
 from pycalphad import variables as v
 from pycalphad.core.calculate import starting_grids
 from pycalphad.codegen.phase_record_factory import PhaseRecordFactory
-from pycalphad.core.global_minimization import _solve_eq_at_conditions
-from pycalphad.core.workspace import _adjust_conditions
-from pycalphad.core.starting_point import starting_point
+from pycalphad.core.condition_rows import equilibrium_problem
+from pycalphad.core.global_minimization import grid_hull
+from pycalphad.core.workspace import Workspace, _adjust_conditions
 from pycalphad.core.utils import instantiate_models, get_state_variables, \
     unpack_species, unpack_condition, filter_phases, get_pure_elements
 from pycalphad.property_framework.units import Q_
 from pycalphad.property_framework import as_quantity
 from .compsets import get_compsets, find_two_phase_region_compsets
 from .zpf_boundary_sets import ZPFBoundarySets
+
+def _hull(conditions, comp_cond, temperature, prxs, grid):
+    "The grid points of the lower convex hull at each composition of comp_cond (grid_hull): their phases, compositions and site fractions."
+    compositions = np.atleast_1d(conditions[comp_cond])
+    num_vertices = len(prxs.nonvacant_elements) + 1
+    phases = np.full((len(compositions), num_vertices), '', dtype=object)
+    X = np.full((len(compositions), num_vertices, num_vertices - 1), np.nan)
+    Y = np.full((len(compositions), num_vertices, grid.site_fractions.shape[1]), np.nan)
+    for idx, composition in enumerate(compositions):
+        point = {key: np.atleast_1d(value)[0] for key, value in conditions.items()}
+        point.update({v.T: temperature, comp_cond: composition})
+        hull = grid_hull(equilibrium_problem(point, prxs), grid, {})
+        if hull is None:
+            continue
+        _, simplex, _ = hull
+        for vertex, grid_point in enumerate(simplex[:num_vertices - 1]):
+            phases[idx, vertex] = grid.phase_name(grid_point)
+            X[idx, vertex] = grid.compositions[grid_point]
+            Y[idx, vertex] = grid.site_fractions[grid_point]
+    return SimpleNamespace(Phase=phases, X=X, Y=Y)
+
+
+def _equilibrium(dbf, comps, phases, conditions, models, prxs, calc_kwargs):
+    "The equilibrium dataset of one point."
+    conditions = {key: np.atleast_1d(value)[0] for key, value in conditions.items()}
+    return Workspace(dbf, comps, phases, conditions, models=models, phase_record_factory=prxs, calc_opts=calc_kwargs).eq
+
 
 @deprecated("map_binary is deprecated. Use `pycalphad.mapping.TielineStrategy` instead.")
 def map_binary(dbf, comps, phases, conds, eq_kwargs=None, calc_kwargs=None,
@@ -118,9 +146,9 @@ def map_binary(dbf, comps, phases, conds, eq_kwargs=None, calc_kwargs=None,
         eq_conds = deepcopy(curr_conds)
         Xmax_visited = 0.0
         hull_time = time.time()
-        grid = starting_grids(prxs, {v.T: [float(T)], v.P: unitless_conds[v.P]},
-                              {'pdens': 2000, 'grid_points': True, **calc_kwargs})
-        hull = starting_point(eq_conds, statevars, prxs, grid)
+        grid, = starting_grids(prxs, {v.T: [float(T)], v.P: unitless_conds[v.P]},
+                               {'pdens': 2000, 'grid_points': True, **calc_kwargs}).values()
+        hull = _hull(unitless_conds, comp_cond, float(T), prxs, grid)
         convex_hull_time += time.time() - hull_time
         convex_hulls_calculated += 1
         while Xmax_visited < Xmax:
@@ -132,8 +160,7 @@ def map_binary(dbf, comps, phases, conds, eq_kwargs=None, calc_kwargs=None,
             Xeq = hull_compsets.mean_composition
             eq_conds[comp_cond] = [float(Xeq)]
             eq_time = time.time()
-            start_point = starting_point(eq_conds, statevars, prxs, grid)
-            eq_ds = _solve_eq_at_conditions(start_point, prxs, grid, list(unitless_conds.keys()), statevars, False)
+            eq_ds = _equilibrium(dbf, comps, phases, eq_conds, models, prxs, calc_kwargs)
             equilibrium_time += time.time() - eq_time
             equilibria_calculated += 1
             iter_equilibria += 1
@@ -157,8 +184,7 @@ def map_binary(dbf, comps, phases, conds, eq_kwargs=None, calc_kwargs=None,
                 eq_conds[comp_cond] = [float(Xmax_visited + dX)]
                 eq_time = time.time()
                 # TODO: starting point could be improved by basing it off the previous calculation
-                start_point = starting_point(eq_conds, statevars, prxs, grid)
-                eq_ds = _solve_eq_at_conditions(start_point, prxs, grid, list(unitless_conds.keys()), statevars, False)
+                eq_ds = _equilibrium(dbf, comps, phases, eq_conds, models, prxs, calc_kwargs)
                 equilibrium_time += time.time() - eq_time
                 equilibria_calculated += 1
                 compsets = get_compsets(eq_ds, indep_comp, indep_comp_idx)

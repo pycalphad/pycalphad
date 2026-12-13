@@ -4,7 +4,7 @@ import numpy as np
 
 from pycalphad import variables as v
 from pycalphad.core.composition_set import CompositionSet
-from pycalphad.core.condition_rows import equilibrium_problem, fixed_composition_is_negative
+from pycalphad.core.condition_rows import equilibrium_problem
 from pycalphad.core.constants import COMPOSITION_RESOLUTION
 from pycalphad.core.errors import ConditionError
 
@@ -16,7 +16,7 @@ def is_composition(conditions: dict, phase_records) -> bool:
         rows = equilibrium_problem(conditions, phase_records)
     except ConditionError:
         return False
-    return not fixed_composition_is_negative(*rows.of_mole_fractions())
+    return not rows.fixes_negative_composition()
 
 def degrees_of_freedom(point: Union[Point, Node], num_components: int, num_fixed_potentials: int):
     """

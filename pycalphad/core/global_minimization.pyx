@@ -4,7 +4,6 @@ Equilibrium at each point of the conditions. The solver (Solver) takes the compo
 equilibrium. The minima of the phases below the hyperplane of that equilibrium (CandidateSearch) join the composition
 sets, and the solver runs again, until no minimum is below the hyperplane.
 """
-from collections import OrderedDict
 import numpy as np
 cimport numpy as np
 cimport cython
@@ -15,11 +14,9 @@ from pycalphad.core.problem cimport EquilibriumProblem, PhaseConditions
 from pycalphad.core.problem import constituents_holding_absent_elements
 from pycalphad.core.constants import ABSENT_POTENTIAL
 from pycalphad.core.compset_refinement import refine
-from pycalphad.core.condition_rows import equilibrium_problem
 from pycalphad.core.tolerances cimport COMP_DIFFERENCE_TOL, COMPOSITION_RESOLUTION, FICTITIOUS_ENERGY, MIN_DRIVING_FORCE, \
     MIN_PHASE_AMOUNT, NEWTON_RTOL
 from pycalphad.core.hyperplane import hyperplane
-from pycalphad.core.lower_convex_hull import candidate_energies
 from pycalphad.core.minimizer import fractions_met
 from pycalphad.core.minimizer import local_equilibrium
 from pycalphad.core.equilibrium_system cimport Equilibrium
@@ -394,15 +391,113 @@ def find_candidates(list composition_sets, EquilibriumProblem problem, chemical_
     return candidates[len(composition_sets):]
 
 
-def global_equilibrium(list composition_sets, EquilibriumProblem problem, Grid grid):
+def candidate_energies(compositions: np.ndarray, energies: np.ndarray, absent_element_indices: np.ndarray) -> np.ndarray:
     """
-    The global equilibrium under the conditions of the problem, from the composition sets, which change in place. Rounds
-    of a local equilibrium, the candidates below its hyperplane and the amounts of the lower convex hull end where no
-    candidate is below the hyperplane (equilibrate). The grid is at the state variables of the problem. With a free
-    state variable, the equilibrium is global over the configurations of the grid. Without fixed chemical potentials,
-    the composition sets start with the amounts of their lower convex hull.
+    The energies of the points for hyperplane(). The energy is infinite where a point holds an absent element. The
+    fixed chemical potential ABSENT_POTENTIAL of an absent element alone does not keep such a point out of a search
+    that starts from fictitious points with an energy a thousand times larger. The first points are the fictitious
+    points.
     """
+    if len(absent_element_indices) == 0:
+        return energies
+    holds_absent = compositions[:, absent_element_indices].sum(axis=1) > COMPOSITION_RESOLUTION
+    holds_absent[:compositions.shape[1]] = False
+    return np.where(holds_absent, np.inf, energies)
+
+
+def potential_basis(EquilibriumProblem problem, chemical_potentials):
+    """
+    A basis of the composition space, with its rows over the elements, in which each fixed chemical potential of the
+    problem is the chemical potential of a basis vector. Each fixed combination of chemical potentials replaces an
+    element that is in the combination and whose own chemical potential is not fixed. Returns the basis, the chemical
+    potentials in the basis (only the fixed chemical potentials are set) and the indices of the fixed chemical
+    potentials.
+    """
+    num_elements = problem.num_elements
+    basis = np.eye(num_elements)
+    potentials = np.array(chemical_potentials, dtype=np.float64)
+    fixed = [int(idx) for idx in problem.fixed_chempot_indices]
+    for coefficients, rhs in zip(np.asarray(problem.chempot_coefficients), np.asarray(problem.chempot_rhs)):
+        coordinates = coefficients @ np.linalg.inv(basis)
+        free = [idx for idx in range(num_elements) if idx not in fixed]
+        idx = max(free, key=lambda i: abs(coordinates[i]), default=None)
+        if idx is not None:
+            basis[idx] = coefficients
+        if idx is None or np.linalg.matrix_rank(basis) < num_elements:
+            raise ValueError('A fixed chemical potential follows from the others')
+        potentials[idx] = rhs
+        fixed.append(idx)
+    return basis, potentials, np.array(sorted(fixed), dtype=np.uintp)
+
+
+def grid_hull(EquilibriumProblem problem, Grid grid, dict basis_compositions):
+    """
+    The lower convex hull of the grid under the conditions of the problem: the chemical potentials of its hyperplane,
+    the points of its simplex and their fractions, or None if the conditions fix a negative mole fraction of an
+    element. hyperplane() fixes chemical potentials along composition axes. In the basis of potential_basis, each fixed
+    combination of chemical potentials is the chemical potential of an axis. In that basis the compositions are
+    x inv(basis), a condition c.x = rhs is (c basis.T).y = rhs, and the chemical potentials are basis mu.
+    basis_compositions keeps the compositions of the grid in that basis, which is the same for all points of a grid.
+    """
+    num_elements = problem.num_elements
+    chemical_potentials = problem.chemical_potentials()
+    coefficients, rhs = problem.of_mole_fractions()
+    if problem.fixes_negative_composition():
+        return None
+    fractions = np.zeros(num_elements + 1)
+    simplex = np.zeros(num_elements + 1, dtype=np.int32)
+    energies = candidate_energies(grid.compositions, grid.energies, np.asarray(problem.absent_element_indices))
+    if problem.chempot_rhs.shape[0] > 0:
+        basis, potentials, fixed = potential_basis(problem, chemical_potentials)
+        if 'compositions' not in basis_compositions:
+            basis_compositions['compositions'] = np.ascontiguousarray(grid.compositions @ np.linalg.inv(basis))
+        hyperplane(basis_compositions['compositions'], energies, potentials, fixed,
+                   np.ascontiguousarray(coefficients @ basis.T), rhs, fractions, simplex)
+        chemical_potentials = np.linalg.solve(basis, potentials)
+    else:
+        hyperplane(grid.compositions, energies, chemical_potentials,
+                   np.asarray(problem.fixed_chempot_indices).astype(np.uintp), coefficients, rhs, fractions, simplex)
+    return chemical_potentials, simplex, fractions
+
+
+def starting_composition_sets(EquilibriumProblem problem, Grid grid, dict basis_compositions):
+    """
+    The composition sets of the lower convex hull of the grid (grid_hull). Each point of the hull goes to its minimum at
+    the chemical potentials of the hull, and points of a phase that reach the same state are one composition set.
+    """
+    cdef double amount
+    cdef CompositionSet compset
     cdef CandidateSearch search = CandidateSearch(grid, problem)
+    hull = grid_hull(problem, grid, basis_compositions)
+    if hull is None:
+        return []
+    chemical_potentials, simplex, fractions = hull
+    chemical_potentials[np.asarray(problem.fixed_chempot_indices)] = problem.fixed_chempot_values
+    composition_sets = []
+    # The simplex has one point for each free chemical potential, and the first points are fictitious
+    for point, amount in zip(simplex[:problem.num_elements], fractions):
+        if point < problem.num_elements:
+            continue
+        phase_name = grid.phase_name(point)
+        num_dof = grid.phase_records[phase_name].phase_dof
+        # An amount below MIN_PHASE_AMOUNT is the rounding error of zero, for a grid point on the starting hyperplane
+        amount = (0 if amount < MIN_PHASE_AMOUNT else amount) * problem.system_amount
+        compset = search.new_composition_set(phase_name, grid.site_fractions[point, :num_dof], amount)
+        other = same_state(compset, search.refine(compset, chemical_potentials), composition_sets, chemical_potentials)
+        if other is None:
+            composition_sets.append(compset)
+        else:
+            other.NP += compset.NP
+    return composition_sets
+
+
+cdef Equilibrium global_equilibrium_from(list composition_sets, EquilibriumProblem problem, Grid grid,
+                                         dict basis_compositions):
+    cdef CandidateSearch search = CandidateSearch(grid, problem)
+    if len(composition_sets) == 0:
+        composition_sets = starting_composition_sets(problem, grid, basis_compositions)
+        if len(composition_sets) == 0:
+            return Equilibrium([], problem, np.full(problem.num_elements, np.nan), False)
     composition_sets = list(composition_sets)
     if problem.fixed_chempot_indices.shape[0] == problem.absent_element_indices.shape[0] and \
             problem.chempot_rhs.shape[0] == 0:
@@ -412,119 +507,24 @@ def global_equilibrium(list composition_sets, EquilibriumProblem problem, Grid g
     return Equilibrium(composition_sets, problem, result.chemical_potentials, converged)
 
 
-def starting_composition_sets(properties, tuple index, CandidateSearch search, double[::1] chemical_potentials,
-                              bint refined):
+def global_equilibrium(list composition_sets, EquilibriumProblem problem, Grid grid):
     """
-    The composition sets of the starting point at `index`. With `refined`, each grid point goes to its minimum at the
-    starting chemical potentials, and grid points of a phase that reach the same state are one composition set.
+    The global equilibrium under the conditions of the problem, from the composition sets, which change in place, or
+    from the lower convex hull of the grid if no composition sets are given (starting_composition_sets). Rounds of a
+    local equilibrium, the candidates below its hyperplane and the amounts of the lower convex hull end where no
+    candidate is below the hyperplane (equilibrate). The grid is at the state variables of the problem. With a free
+    state variable, the equilibrium is global over the configurations of the grid. Without fixed chemical potentials,
+    the composition sets start with the amounts of their lower convex hull. The global minimization never changes the
+    conditions of the problem.
     """
-    cdef double amount
-    cdef CompositionSet compset
-    composition_sets = []
-    for phase_idx, phase_name in enumerate(properties.Phase[index]):
-        if phase_name == '' or phase_name == '_FAKE_':
-            continue
-        num_dof = search.grid.phase_records[phase_name].phase_dof
-        amount = properties.NP[index + np.index_exp[phase_idx]]
-        # An amount below MIN_PHASE_AMOUNT is the rounding error of zero, for a grid point on the starting hyperplane.
-        # The amounts of the starting point are fractions (lower_hull).
-        amount = (0 if amount < MIN_PHASE_AMOUNT else amount) * search.problem.system_amount
-        compset = search.new_composition_set(str(phase_name), properties.Y[index + np.index_exp[phase_idx, :num_dof]],
-                                             amount)
-        other = same_state(compset, search.refine(compset, chemical_potentials), composition_sets,
-                           chemical_potentials) if refined else None
-        if other is None:
-            composition_sets.append(compset)
-        else:
-            other.NP += compset.NP
-    return composition_sets
+    return global_equilibrium_from(composition_sets, problem, grid, {})
 
 
-def write_equilibrium(properties, tuple index, list composition_sets, chemical_potentials, list str_state_variables,
-                      bint verbose):
-    "Write the composition sets that have an amount, the chemical potentials and the free state variables at `index`."
-    cdef CompositionSet compset
-    system_amount = sum(compset.NP for compset in composition_sets)
-    composition_sets = [compset for compset in composition_sets if compset.NP > MIN_PHASE_AMOUNT * system_amount]
-    if verbose:
-        print('Composition Sets', composition_sets)
-    properties.MU[index] = chemical_potentials
-    properties.Phase[index] = ''
-    properties.NP[index + np.index_exp[:len(composition_sets)]] = [compset.NP for compset in composition_sets]
-    properties.NP[index + np.index_exp[len(composition_sets):]] = np.nan
-    properties.Y[index] = np.nan
-    properties.X[index + np.index_exp[:]] = 0
-    properties.GM[index] = 0
-    # All composition sets have the state variables of the first one
-    for sv_idx, ssv in enumerate(str_state_variables):
-        if properties.data_vars.get(ssv, None) is not None:
-            properties.data_vars[ssv][1][index] = composition_sets[0].dof[sv_idx]
-    for phase_idx in range(len(composition_sets), properties.Phase.shape[-1]):
-        properties.X[index + np.index_exp[phase_idx, :]] = np.nan
-    for phase_idx, compset in enumerate(composition_sets):
-        properties.Phase[index + np.index_exp[phase_idx]] = compset.phase_record.phase_name
-        properties.Y[index + np.index_exp[phase_idx, :compset.phase_record.phase_dof]] = \
-            compset.dof[len(compset.phase_record.state_variables):]
-        properties.X[index + np.index_exp[phase_idx, :]] = compset.X
-        properties.GM[index] += compset.NP * compset.energy / system_amount
-
-
-def _solve_eq_at_conditions(properties, phase_records, grids, conds_keys, state_variables, verbose):
+def global_equilibria(problems, Grid grid):
     """
-    Compute equilibrium for the given conditions.
-    This private function is meant to be called from a worker subprocess.
-    For that case, usually only a small slice of the master 'properties' is provided.
-    Since that slice will be copied, we also return the modified 'properties'.
-
-    Parameters
-    ----------
-    properties : Dataset
-        Will be modified! Thermodynamic properties and conditions.
-    phase_records : dict of PhaseRecord
-        Details on phase callables.
-    grids : dict of Grid
-        The grids at the values of the phase-local conditions and of the state variables (calculate.starting_grids)
-    conds_keys : List[v.StateVariable]
-        List of conditions sorted in dimension order.
-    state_variables : List[v.StateVariable]
-        List of state variables sorted in dimension order.
-    verbose : bool
-        Print details.
-
-    Returns
-    -------
-    properties : Dataset
-        Modified with equilibrium values.
+    One live Equilibrium for each problem, from the lower convex hull of the grid (global_equilibrium). The problems
+    share the grid, which is at their state variables and the values of their phase-local conditions.
     """
-    cdef Equilibrium result
-    cdef CandidateSearch search
-    cdef EquilibriumProblem problem
-    str_state_variables = [str(k) for k in state_variables if k in conds_keys]
-    it = np.nditer(properties.GM, flags=['multi_index'])
-    while not it.finished:
-        # A lot of this code relies on cur_conds being ordered!
-        cur_conds = OrderedDict(zip(conds_keys,
-                                    [np.asarray(properties.coords[str(b)][a], dtype=np.float64)
-                                     for a, b in zip(it.multi_index, conds_keys)]))
-        # The grid is indexed by the phase-local conditions, then by the state variables
-        grid_index = [it.multi_index[i] for i, key in enumerate(conds_keys) if getattr(key, 'phase_name', None) is not None] \
-            + [it.multi_index[i] for i, key in enumerate(conds_keys) if str(key) in str_state_variables]
-        chemical_potentials = properties.MU[it.multi_index]
-        problem = equilibrium_problem(cur_conds, phase_records)
-        chemical_potentials[np.asarray(problem.fixed_chempot_indices)] = problem.fixed_chempot_values
-        search = CandidateSearch(grids[tuple(grid_index)], problem)
-        composition_sets = starting_composition_sets(properties, it.multi_index, search, chemical_potentials, True)
-        converged = False
-        if len(composition_sets) > 0:
-            result = global_equilibrium(composition_sets, problem, search.grid)
-            composition_sets, converged = result.composition_sets, result.converged
-            chemical_potentials[:] = result.chemical_potentials
-        if converged:
-            write_equilibrium(properties, it.multi_index, composition_sets, chemical_potentials, str_state_variables,
-                              verbose)
-        else:
-            for values in (properties.MU, properties.NP, properties.X, properties.Y, properties.GM):
-                values[it.multi_index] = np.nan
-            properties.Phase[it.multi_index] = ''
-        it.iternext()
-    return properties
+    cdef dict basis_compositions = {}
+    for problem in problems:
+        yield global_equilibrium_from([], problem, grid, basis_compositions)

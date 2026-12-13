@@ -8,13 +8,14 @@ from symengine import Basic
 from runtype import isa
 from runtype.pytypes import Dict, List, Sequence, SumType, Mapping, NoneType
 
-from pycalphad.property_framework.computed_property import JanssonDerivative
+from pycalphad.property_framework.computed_property import JanssonDerivative, LinearCombination
 import pycalphad.variables as v
 from pycalphad.core.utils import unpack_species, unpack_condition, unpack_phases, filter_phases, instantiate_models
 from pycalphad.core.calculate import starting_grids
-from pycalphad.core.starting_point import starting_point
 from pycalphad.codegen.phase_record_factory import PhaseRecordFactory
-from pycalphad.core.global_minimization import _solve_eq_at_conditions
+from pycalphad.core.condition_rows import equilibrium_problem
+from pycalphad.core.constants import MIN_PHASE_AMOUNT
+from pycalphad.core.global_minimization import global_equilibria
 from pycalphad.core.composition_set import CompositionSet
 from pycalphad.core.light_dataset import LightDataset
 from pycalphad.model import Model
@@ -47,6 +48,78 @@ def _adjust_conditions(conds) -> OrderedDict[StateVariable, List[float]]:
         if getattr(key, 'display_units', '') != '':
             new_conds[key] = Q_(new_conds[key], units=key.display_units).to(key.implementation_units)
     return new_conds
+
+def _equilibrium_dataset(conditions, phase_record_factory) -> LightDataset:
+    """
+    The dataset of the equilibria at each point of the conditions, a dict of each condition to its values, with room for
+    the composition sets of the Gibbs phase rule at each point. Every condition on the system together fixes the amount
+    of each element, and one of them is on an amount, because fractions and chemical potentials do not set the size of
+    the system.
+    """
+    from pycalphad import __version__ as pycalphad_version
+    phase_names = sorted(phase_record_factory.keys())
+    nonvacant_elements = list(phase_record_factory.nonvacant_elements)
+    of_system = [cond for cond in conditions if getattr(cond, 'phase_name', None) is None
+                 and isinstance(cond, (v.MolesRatio, v.ChemicalPotential, LinearCombination))]
+    if not any(isinstance(cond, v.Moles) for cond in of_system):
+        raise ConditionError(
+            'At least one extensive condition fixing the system size must be specified '
+            '(e.g. v.N or v.Moles(component)); only intensive conditions were given.')
+    if len(of_system) != len(nonvacant_elements):
+        raise ValueError('Number of degrees of freedom is not zero')
+    if any(cond not in phase_record_factory.state_variables and
+           not isinstance(cond, (v.MolesRatio, v.SiteFraction, LinearCombination, v.ChemicalPotential))
+           for cond in conditions):
+        raise NotImplementedError('Conditions not yet supported')
+    coords = OrderedDict((str(key), value) for key, value in conditions.items())
+    shape = tuple(len(value) for value in coords.values())
+    dims = list(coords.keys())
+    # One more vertex than elements for the composition sets of an invariant reaction
+    num_vertices = len(nonvacant_elements) + 1
+    max_dof = max(phase_record_factory[name].phase_dof for name in phase_names)
+    coords['vertex'] = np.arange(num_vertices)
+    coords['component'] = nonvacant_elements
+    data_vars = {'NP': (dims + ['vertex'], np.empty(shape + (num_vertices,))),
+                 'GM': (dims, np.empty(shape)),
+                 'MU': (dims + ['component'], np.empty(shape + (len(nonvacant_elements),))),
+                 'X': (dims + ['vertex', 'component'], np.empty(shape + (num_vertices, len(nonvacant_elements)))),
+                 'Y': (dims + ['vertex', 'internal_dof'], np.empty(shape + (num_vertices, max_dof))),
+                 'Phase': (dims + ['vertex'], np.full(shape + (num_vertices,), '',
+                                                      dtype='U%s' % max(max(len(name) for name in phase_names), 6)))}
+    return LightDataset(data_vars, coords=coords, attrs={'engine': 'pycalphad %s' % pycalphad_version})
+
+
+def _write_equilibrium(properties: LightDataset, index: tuple, equilibrium, verbose: bool) -> None:
+    """
+    Write the composition sets of an equilibrium that have an amount, and its chemical potentials, at `index`, or NaN
+    if the equilibrium did not converge.
+    """
+    if not equilibrium.converged:
+        for values in (properties.MU, properties.NP, properties.X, properties.Y, properties.GM):
+            values[index] = np.nan
+        properties.Phase[index] = ''
+        return
+    composition_sets = equilibrium.composition_sets
+    system_amount = sum(compset.NP for compset in composition_sets)
+    composition_sets = [compset for compset in composition_sets if compset.NP > MIN_PHASE_AMOUNT * system_amount]
+    if verbose:
+        print('Composition Sets', composition_sets)
+    properties.MU[index] = equilibrium.chemical_potentials
+    properties.Phase[index] = ''
+    properties.NP[index + np.index_exp[:len(composition_sets)]] = [compset.NP for compset in composition_sets]
+    properties.NP[index + np.index_exp[len(composition_sets):]] = np.nan
+    properties.Y[index] = np.nan
+    properties.X[index + np.index_exp[:]] = 0
+    properties.GM[index] = 0
+    for phase_idx in range(len(composition_sets), properties.Phase.shape[-1]):
+        properties.X[index + np.index_exp[phase_idx, :]] = np.nan
+    for phase_idx, compset in enumerate(composition_sets):
+        num_statevars = compset.phase_record.num_statevars
+        properties.Phase[index + np.index_exp[phase_idx]] = compset.phase_record.phase_name
+        properties.Y[index + np.index_exp[phase_idx, :compset.phase_record.phase_dof]] = compset.dof[num_statevars:]
+        properties.X[index + np.index_exp[phase_idx, :]] = compset.X
+        properties.GM[index] += compset.NP * compset.energy / system_amount
+
 
 class ComponentList:
     @classmethod
@@ -338,14 +411,30 @@ class Workspace:
         self._suspend_dependency_updates = False
 
     def recompute(self):
+        """
+        The equilibrium at each point of the conditions. The points that share a grid, by the values of their
+        phase-local conditions and state variables, are calculated together (global_equilibria).
+        """
         # Assumes implementation units from this point
         unitless_conds = OrderedDict((key, as_quantity(key, value).to(key.implementation_units).magnitude) for key, value in self.conditions.items())
-        state_variables = self.phase_record_factory.state_variables
         self.phase_record_factory.update_parameters(self.parameters.unwrap())
         grids = starting_grids(self.phase_record_factory, unitless_conds, self.calc_opts.unwrap())
-        properties = starting_point(unitless_conds, state_variables, self.phase_record_factory, grids)
-        return _solve_eq_at_conditions(properties, self.phase_record_factory, grids,
-                                       list(unitless_conds.keys()), state_variables, self.verbose)
+        properties = _equilibrium_dataset(unitless_conds, self.phase_record_factory)
+        conds_keys = list(unitless_conds.keys())
+        # The grids are by the values of the phase-local conditions, then of the state variables
+        grid_axes = [i for i, key in enumerate(conds_keys) if getattr(key, 'phase_name', None) is not None] + \
+            [i for i, key in enumerate(conds_keys) if key in self.phase_record_factory.state_variables]
+        groups = defaultdict(list)
+        for index in np.ndindex(properties.GM.shape):
+            cur_conds = OrderedDict((key, np.asarray(values[idx], dtype=np.float64))
+                                    for key, values, idx in zip(conds_keys, unitless_conds.values(), index))
+            groups[tuple(index[i] for i in grid_axes)].append((index, equilibrium_problem(cur_conds,
+                                                                                          self.phase_record_factory)))
+        for grid_index, points in groups.items():
+            equilibria = global_equilibria([problem for _, problem in points], grids[grid_index])
+            for (index, _), equilibrium in zip(points, equilibria):
+                _write_equilibrium(properties, index, equilibrium, self.verbose)
+        return properties
 
     def _detect_phase_multiplicity(self):
         multiplicity = {k: 0 for k in sorted(self.phase_record_factory.keys())}
