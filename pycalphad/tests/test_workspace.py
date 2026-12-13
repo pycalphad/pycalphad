@@ -45,6 +45,17 @@ def test_workspace_dependency_init_order(load_database):
     assert len(secondcase) == 1 and next(iter(secondcase)) == 1
 
 @select_database("alzn_mey.tdb")
+def test_workspace_with_the_phase_record_factory_of_more_phases_calculates_only_its_phases(load_database):
+    "A Workspace calculates only its phases, also with the phase record factory of a Workspace of more phases."
+    dbf = load_database()
+    conditions = {v.N: 1, v.P: 1e5, v.T: 400, v.X('ZN'): 0.3}
+    wks = Workspace(dbf, ['AL', 'ZN', 'VA'], ['FCC_A1', 'HCP_A3', 'LIQUID'], conditions)
+    fcc = Workspace(dbf, ['AL', 'ZN', 'VA'], ['FCC_A1'], conditions, models=wks.models,
+                    phase_record_factory=wks.phase_record_factory)
+    assert set(np.squeeze(wks.eq.Phase)) - {''} == {'FCC_A1', 'HCP_A3'}
+    assert set(np.squeeze(fcc.eq.Phase)) - {''} == {'FCC_A1'}
+
+@select_database("alzn_mey.tdb")
 def test_workspace_conditions_change_clear_result(load_database):
     dbf = load_database()
     wks = Workspace(dbf, ['AL', 'ZN', 'VA'], ['FCC_A1', 'HCP_A3', 'LIQUID'],
