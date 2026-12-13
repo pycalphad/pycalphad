@@ -372,6 +372,13 @@ cdef list starting_composition_sets(EquilibriumProblem problem, Grid grid, dict 
     return composition_sets
 
 
+cdef Grid grid_at_solution(Grid grid, list composition_sets, EquilibriumProblem problem):
+    "The grid at the solved state variables of the composition sets if a state variable is free, else the grid."
+    if problem.free_statevar_indices.shape[0] == 0 or len(composition_sets) == 0:
+        return grid
+    return grid.at(composition_sets[0].dof[:problem.num_statevars])
+
+
 cdef Equilibrium global_equilibrium_from(list composition_sets, EquilibriumProblem problem, Grid grid,
                                          dict basis_compositions):
     """
@@ -395,8 +402,7 @@ cdef Equilibrium global_equilibrium_from(list composition_sets, EquilibriumProbl
     for round_idx in range(MAX_ROUNDS):
         result = local_equilibrium(composition_sets, problem)
         composition_sets[:] = result.composition_sets
-        if problem.free_statevar_indices.shape[0] > 0 and len(composition_sets) > 0:
-            grid = grid.at(composition_sets[0].dof[:problem.num_statevars])
+        grid = grid_at_solution(grid, composition_sets, problem)
         # The chemical potentials of composition sets that cannot reach an equilibrium are NaN, which no candidate is
         # below
         candidates = find_candidates(composition_sets, problem, result.chemical_potentials, grid)
