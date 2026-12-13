@@ -348,9 +348,12 @@ cdef EquilibriumProblem closed_problem(EquilibriumProblem problem, int element, 
 
 def at_fixed_chemical_potential(list composition_sets, EquilibriumProblem problem, CandidateSearch search):
     """
-    Bisect the mole fraction of the element whose chemical potential the problem fixes, to the equilibrium that has the
-    fixed chemical potential within POTENTIAL_TOLERANCE. The chemical potential of an element increases with its amount,
-    also where composition sets enter and leave. Returns whether an equilibrium was found.
+    Find the mole fraction of the element whose chemical potential the problem fixes at which the equilibrium has the
+    fixed chemical potential within POTENTIAL_TOLERANCE. Each step is a Newton step with the slope of the chemical
+    potential in the mole fraction (EquilibriumSensitivities), or a bisection of the bracket where the Newton step
+    leaves it. The chemical potential of an element increases with its amount, also where composition sets enter and
+    leave. The search is necessary because a row on fractions depends on the amount of the element, so the conditions
+    are no Legendre transform of G and G - mu.N has no minimum under them. Returns whether an equilibrium was found.
     """
     MAX_STEPS = 50
     POTENTIAL_TOLERANCE = 1e-2  # J/mol
@@ -382,7 +385,9 @@ def at_fixed_chemical_potential(list composition_sets, EquilibriumProblem proble
             lower = mole_fraction
         else:
             upper = mole_fraction
-        mole_fraction = 0.5 * (lower + upper)
+        step = mole_fraction + residual / result.sensitivities().of_condition(f'X_{element}')[0][element] \
+            if mole_fraction > 0 else lower
+        mole_fraction = step if lower < step < upper else 0.5 * (lower + upper)
     return False
 
 
