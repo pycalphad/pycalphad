@@ -213,19 +213,11 @@ cdef class PhaseRecord:
     def obj(self, double[::1] out, const double[::1] dof):
         self.molar_energy(&out[0], &dof[0])
 
-    def obj_2d(self, double[::1] out, const double[:, ::1] dof):
-        cdef int i
-        for i in range(dof.shape[0]):
-            self.molar_energy(&out[i], &dof[i, 0])
-
     def formulamoles(self, double[::1] out, const double[::1] dof):
         self.moles(&out[0], &dof[0])
 
     def formulamoles_jac(self, double[:, ::1] out, const double[::1] dof):
         self.moles_jacobian(&out[0, 0], &dof[0])
-
-    def formulamoles_hess(self, double[:, :, ::1] out, const double[::1] dof):
-        self.moles_hessian(&out[0, 0, 0], &dof[0])
 
     def mole_fractions(self, double[::1] out, const double[::1] dof):
         self.mole_fractions_at(&out[0], &dof[0])
@@ -254,10 +246,3 @@ cdef class PhaseRecord:
 
     def formulamole_grad(self, double[::1] out, const double[::1] dof, int comp_idx):
         self._element(self._moles_jacobian, out, dof, comp_idx, self.num_statevars + self.phase_dof)
-
-    def formulamole_hess(self, double[:, ::1] out, const double[::1] dof, int comp_idx):
-        cdef int num_dof = self.num_statevars + self.phase_dof
-        if self.linear_moles:
-            out[:, :] = 0
-        else:
-            self._element(self._moles_hessian, np.asarray(out).reshape(-1), dof, comp_idx, num_dof ** 2)

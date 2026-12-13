@@ -1,6 +1,5 @@
 
 import time
-from types import SimpleNamespace
 from copy import deepcopy
 from collections import OrderedDict
 try:
@@ -10,10 +9,7 @@ except ImportError:
     from typing_extensions import deprecated
 import numpy as np
 from pycalphad import variables as v
-from pycalphad.core.calculate import starting_grids
 from pycalphad.codegen.phase_record_factory import PhaseRecordFactory
-from pycalphad.core.condition_rows import equilibrium_problem
-from pycalphad.core.global_minimization import grid_hull
 from pycalphad.core.workspace import Workspace, _adjust_conditions
 from pycalphad.core.utils import instantiate_models, get_state_variables, \
     unpack_species, unpack_condition, filter_phases, get_pure_elements
@@ -21,27 +17,6 @@ from pycalphad.property_framework.units import Q_
 from pycalphad.property_framework import as_quantity
 from .compsets import get_compsets, find_two_phase_region_compsets
 from .zpf_boundary_sets import ZPFBoundarySets
-
-def _hull(conditions, comp_cond, temperature, prxs, grid):
-    "The grid points of the lower convex hull at each composition of comp_cond (grid_hull): their phases, compositions and site fractions."
-    compositions = np.atleast_1d(conditions[comp_cond])
-    num_vertices = len(prxs.nonvacant_elements) + 1
-    phases = np.full((len(compositions), num_vertices), '', dtype=object)
-    X = np.full((len(compositions), num_vertices, num_vertices - 1), np.nan)
-    Y = np.full((len(compositions), num_vertices, grid.site_fractions.shape[1]), np.nan)
-    for idx, composition in enumerate(compositions):
-        point = {key: np.atleast_1d(value)[0] for key, value in conditions.items()}
-        point.update({v.T: temperature, comp_cond: composition})
-        hull = grid_hull(equilibrium_problem(point, prxs), grid, {})
-        if hull is None:
-            continue
-        _, simplex, _ = hull
-        for vertex, grid_point in enumerate(simplex[:num_vertices - 1]):
-            phases[idx, vertex] = grid.phase_name(grid_point)
-            X[idx, vertex] = grid.compositions[grid_point]
-            Y[idx, vertex] = grid.site_fractions[grid_point]
-    return SimpleNamespace(Phase=phases, X=X, Y=Y)
-
 
 def _equilibrium(dbf, comps, phases, conditions, models, prxs, calc_kwargs):
     "The equilibrium dataset of one point."
@@ -146,9 +121,9 @@ def map_binary(dbf, comps, phases, conds, eq_kwargs=None, calc_kwargs=None,
         eq_conds = deepcopy(curr_conds)
         Xmax_visited = 0.0
         hull_time = time.time()
-        grid, = starting_grids(prxs, {v.T: [float(T)], v.P: unitless_conds[v.P]},
-                               {'pdens': 2000, 'grid_points': True, **calc_kwargs}).values()
-        hull = _hull(unitless_conds, comp_cond, float(T), prxs, grid)
+        # The equilibria at the compositions of the map, on the dense grid of calculate
+        hull = Workspace(dbf, comps, phases, {**unitless_conds, v.T: float(T)}, models=models, phase_record_factory=prxs,
+                         calc_opts={'pdens': 2000, 'grid_points': True, **calc_kwargs}).eq
         convex_hull_time += time.time() - hull_time
         convex_hulls_calculated += 1
         while Xmax_visited < Xmax:

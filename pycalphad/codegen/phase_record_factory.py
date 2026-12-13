@@ -130,15 +130,6 @@ class SourcePhaseRecord(PhaseRecord):
         "out[i, j, k] is the property at statevars[i], points[j] and parameters[k] (phase_rec.evaluate_grid)."
         evaluate_grid(self._function(property_name, 0), out, statevars, points, parameters, self._num_dof)
 
-    def prop_parameters_2d(self, out, dof, parameters, property_name):
-        "out[i, j] is the property at dof[i] and parameters[j]."
-        out3 = np.asarray(out).reshape(out.shape[0], 1, out.shape[1])
-        evaluate_grid(self._function(property_name, 0), out3, np.ascontiguousarray(np.asarray(dof)[:, :self._num_dof]),
-                      np.zeros((1, 0)), np.ascontiguousarray(parameters), self._num_dof)
-
-    def obj_parameters_2d(self, out, dof, parameters):
-        self.prop_parameters_2d(out, dof, parameters, 'GM')
-
     def parameter_derivatives(self, dof, property_name='G'):
         """
         The gradient of a property per formula unit with respect to the parameters, and the derivatives of its gradient
@@ -304,9 +295,6 @@ class PhaseRecordFactory(object):
         build_output = build_functions(out, tuple(self.state_variables + mod.site_fractions), parameters=self.param_symbols,
                                        include_obj=include_obj, include_grad=include_grad, include_hess=include_hess)
         return build_output
-
-    def get_phase_formula_energy(self, phase_name):
-        return self.get_phase_property(phase_name, 'G', include_grad=True, include_hess=True)
 
     @_cached
     def get(self, phase_name):
