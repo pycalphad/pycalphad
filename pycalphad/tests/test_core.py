@@ -161,7 +161,10 @@ def test_sensitivities_are_of_the_current_state_of_the_equilibrium(load_database
 
 @select_database("cumg_parameters.tdb")
 def test_sensitivities_to_parameters_are_central_differences(load_database):
-    "The sensitivities of the chemical potentials of LAVES_C15 + LIQUID to the parameters are central differences."
+    """
+    The sensitivities of the chemical potentials and of the amounts of LAVES_C15 + LIQUID to the parameters are central
+    differences.
+    """
     dbf = load_database()
     parameters = {'VV0000': -33134.699474175846, 'VV0001': 7734.114029426941, 'VV0002': -13498.542175596054,
                   'VV0003': -26555.048975092268, 'VV0004': 20777.637577083482, 'VV0005': 41915.70425630003,
@@ -176,7 +179,7 @@ def test_sensitivities_to_parameters_are_central_differences(load_database):
         return wks, Equilibrium(wks.get_composition_sets(), problem, np.squeeze(wks.eq.MU), True)
     wks, result = solve(parameters)
     assert len(result.composition_sets) == 2
-    delta_mu, _, _, _ = parameter_sensitivities(result)
+    delta_mu, _, delta_amounts, _ = parameter_sensitivities(result)
     names = [str(symbol) for symbol in wks.phase_record_factory.param_symbols]
     for name in ('VV0006', 'VV0013', 'VV0014'):
         idx = names.index(name)
@@ -184,6 +187,8 @@ def test_sensitivities_to_parameters_are_central_differences(load_database):
         shifted = [solve({**parameters, name: parameters[name] + sign * step})[1] for sign in (1, -1)]
         assert_allclose(delta_mu[:, idx], (shifted[0].chemical_potentials - shifted[1].chemical_potentials) / (2 * step),
                         rtol=1e-6)
+        amounts = [np.array([compset.NP for compset in equilibrium.composition_sets]) for equilibrium in shifted]
+        assert_allclose(delta_amounts[:, idx], (amounts[0] - amounts[1]) / (2 * step), rtol=1e-6, atol=1e-12)
 
 
 @select_database("alzn_mey.tdb")
