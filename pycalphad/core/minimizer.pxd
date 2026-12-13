@@ -1,5 +1,5 @@
 from pycalphad.core.problem cimport EquilibriumProblem
 from pycalphad.core.equilibrium_system cimport Equilibrium, LocalEquilibriumState
 
-cpdef bint minimize(EquilibriumProblem problem, LocalEquilibriumState state, int max_iterations)
 cpdef Equilibrium local_equilibrium(list composition_sets, EquilibriumProblem problem)
+cdef bint fractions_met(double[:, ::1] coefficients, double[::1] rhs, double[::1] mole_fractions) noexcept

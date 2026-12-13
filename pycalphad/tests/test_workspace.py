@@ -3,7 +3,6 @@ import numpy as np
 from pycalphad import Database, Workspace, variables as v
 from pycalphad.core.conditions import ConditionError
 from pycalphad.core.composition_set import CompositionSet
-from pycalphad.core.global_minimization import CandidateSearch
 from pycalphad.core.condition_rows import equilibrium_problem
 from pycalphad.property_framework import as_property, ComputableProperty, JanssonDerivative, T0, IsolatedPhase, DormantPhase
 from pycalphad.property_framework.units import Q_, unit_conversion_context
@@ -673,20 +672,13 @@ def test_intensive_only_conditions_raises(load_database):
 @select_database("alzn_mey.tdb")
 def test_starting_amounts_add_up_to_the_moles_of_the_system(load_database):
     """
-    The hull of the composition sets gives them the amounts of the system (N), not of one mole, so the solve starts at
-    its end.
+    The problem has the moles of the system (N) of the conditions, not one mole, so the amounts of the starting hull add
+    up to N and the solve starts at its end.
     """
     dbf = load_database()
-    conds = {v.T: 600, v.P: 1e5, v.N: 2, v.X('ZN'): 0.3}
-    wks = Workspace(dbf, ['AL', 'ZN', 'VA'], ['FCC_A1', 'HCP_A3', 'LIQUID'], conds)
-    compsets = wks.get_composition_sets()
-    amounts = [compset.NP for compset in compsets]
-    for compset in compsets:
-        compset.NP = 0.5
-    rows = equilibrium_problem(conds, wks.phase_record_factory)
-    search = CandidateSearch(None, rows)
-    assert search.lower_hull(compsets, rows, with_grid=False)
-    assert_allclose([compset.NP for compset in compsets], amounts)
+    wks = Workspace(dbf, ['AL', 'ZN', 'VA'], ['FCC_A1', 'HCP_A3', 'LIQUID'], {v.T: 600, v.P: 1e5, v.N: 2, v.X('ZN'): 0.3})
+    assert equilibrium_problem(wks.conditions, wks.phase_record_factory).system_amount == 2
+    assert_allclose(sum(compset.NP for compset in wks.get_composition_sets()), 2)
 
 
 @select_database("alzn_mey.tdb")

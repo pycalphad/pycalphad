@@ -474,7 +474,7 @@ cdef int equilibrium_system_size(EquilibriumProblem problem, LocalEquilibriumSta
     return num_unknowns
 
 
-cpdef construct_equilibrium_system(EquilibriumProblem problem, LocalEquilibriumState state, object free_stable=None):
+cdef tuple construct_equilibrium_system(EquilibriumProblem problem, LocalEquilibriumState state, object free_stable=None):
     """
     The equilibrium system at the state. The free stable composition sets are `free_stable`, or those of the state.
     """
@@ -486,7 +486,7 @@ cpdef construct_equilibrium_system(EquilibriumProblem problem, LocalEquilibriumS
     return equilibrium_matrix, equilibrium_rhs
 
 
-def configuration_weights(EquilibriumProblem problem, LocalEquilibriumState state):
+cdef list configuration_weights(EquilibriumProblem problem, LocalEquilibriumState state):
     """
     For each composition set, the coefficients of the changes of its site fractions in each row of the equilibrium
     system (write_row_prescribed_moles): zero but in the rows of the fixed mole fractions and amounts of the stable

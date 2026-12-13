@@ -52,4 +52,4 @@ cdef class LocalEquilibriumState:
 cdef void fill_equilibrium_system(double[::1,:] equilibrium_matrix, double[::1] equilibrium_rhs,
                                   EquilibriumProblem problem, LocalEquilibriumState state, int[::1] free_stable)
 cdef int equilibrium_system_size(EquilibriumProblem problem, LocalEquilibriumState state, int num_free_stable) except -1
-cpdef construct_equilibrium_system(EquilibriumProblem problem, LocalEquilibriumState state, object free_stable=*)
+cdef tuple construct_equilibrium_system(EquilibriumProblem problem, LocalEquilibriumState state, object free_stable=*)

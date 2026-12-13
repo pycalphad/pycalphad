@@ -98,7 +98,7 @@ cpdef Equilibrium local_equilibrium(list composition_sets, EquilibriumProblem pr
     return Equilibrium(stable, problem, chemical_potentials, converged)
 
 
-cpdef bint minimize(EquilibriumProblem problem, LocalEquilibriumState state, int max_iterations):
+cdef bint minimize(EquilibriumProblem problem, LocalEquilibriumState state, int max_iterations):
     """
     Newton iterations on the stable composition sets until they meet the equilibrium conditions
     (check_convergence), each is at a minimum (leave_saddle_points), and no metastable composition set has a driving
@@ -571,7 +571,7 @@ cdef bint amounts_met(EquilibriumProblem problem, LocalEquilibriumState state) n
 
 
 @cython.boundscheck(False)
-cpdef bint fractions_met(double[:, ::1] coefficients, double[::1] rhs, double[::1] mole_fractions) noexcept:
+cdef bint fractions_met(double[:, ::1] coefficients, double[::1] rhs, double[::1] mole_fractions) noexcept:
     "Whether coefficients . x = rhs holds to NEWTON_RTOL of the sum of the magnitudes of the terms of each row."
     cdef int row_idx, comp_idx
     cdef double residual, scale, term
