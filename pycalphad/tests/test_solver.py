@@ -1,6 +1,7 @@
-"""Unit tests for internal Solver class"""
+"""Unit tests of local_equilibrium"""
 
-from pycalphad.core.solver import Solver
+from pycalphad.core.condition_rows import equilibrium_problem
+from pycalphad.core.minimizer import local_equilibrium
 from pycalphad import Model
 from pycalphad.core.composition_set import CompositionSet
 import pycalphad.variables as v
@@ -33,8 +34,7 @@ def test_non_unity_N_conditions(load_database):
     # FCC_A1 in this database reduces to a single site fraction for pure AL.
     compset.update(np.array([1.0]), 1.0, np.array([conditions[v.P], conditions[v.T]]))
 
-    solver = Solver()
-    result = solver.solve([compset], str_conditions)
+    result = local_equilibrium([compset], equilibrium_problem(str_conditions, compset.phase_record))
 
     expected_GM = -8496.605669599447  # computed by hand
     GM = ModelComputedProperty('GM').compute_property([compset], str_conditions, result.chemical_potentials)
@@ -68,7 +68,7 @@ def test_per_component_moles_conditions(load_database):
         # Initial guess: site fractions [Y(AL), Y(ZN)]; state variables [P, T]
         compset.update(np.array([0.3, 0.7]), 1.0,
                        np.array([conditions[v.P], conditions[v.T]]))
-        result = Solver().solve([compset], conditions)
+        result = local_equilibrium([compset], equilibrium_problem(conditions, compset.phase_record))
         assert result.converged
         return compset, result
 
@@ -96,7 +96,7 @@ def test_solver_starts_from_site_fractions_of_zero(load_database):
     for y_zn in (0.0, -2e-16):
         compset = CompositionSet(prf["FCC_A1"])
         compset.update(np.array([1.0, y_zn]), 1.0, np.array([101325.0, 600.0]))
-        result = Solver().solve([compset], {v.N: 1, v.P: 101325, v.T: 600, v.X("ZN"): 0})
+        result = local_equilibrium([compset], equilibrium_problem({v.N: 1, v.P: 101325, v.T: 600, v.X("ZN"): 0}, prf))
         assert result.converged
         np.testing.assert_allclose(result.chemical_potentials[0], -20002.97565398, rtol=1e-10)
 
@@ -113,7 +113,7 @@ def test_solver_starts_from_more_phases_than_the_phase_rule_allows(load_database
         compset = CompositionSet(prf[phase_name])
         compset.update(np.array(site_fractions), 1 / 3, np.array([101325.0, 700.0]))
         compsets.append(compset)
-    result = Solver().solve(compsets, {v.N: 1, v.P: 101325, v.T: 700, v.X("ZN"): 0.5})
+    result = local_equilibrium(compsets, equilibrium_problem({v.N: 1, v.P: 101325, v.T: 700, v.X("ZN"): 0.5}, prf))
     assert result.converged
-    assert [(compset.phase_record.phase_name, compset.NP) for compset in compsets] == [("FCC_A1", 1)]
-    np.testing.assert_allclose(compsets[0].energy, -30793.8529206, atol=1e-6)
+    assert [(compset.phase_record.phase_name, compset.NP) for compset in result.composition_sets] == [("FCC_A1", 1)]
+    np.testing.assert_allclose(result.composition_sets[0].energy, -30793.8529206, atol=1e-6)

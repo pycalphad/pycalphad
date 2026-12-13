@@ -162,6 +162,22 @@ cdef void fill_equilibrium_system(double[::1,:] equilibrium_matrix, double[::1] 
     write_rows_prescribed_potentials(equilibrium_matrix, equilibrium_rhs, row + num_amounts, problem, state)
 
 
+cdef class Equilibrium:
+    """
+    One live equilibrium: its composition sets, the problem that it solves, its chemical potentials and whether the
+    solve converged. The composition sets are those in the equilibrium, fixed composition sets included.
+    """
+    def __init__(self, list composition_sets, EquilibriumProblem problem, chemical_potentials, bint converged):
+        self.composition_sets = composition_sets
+        self.problem = problem
+        self.chemical_potentials = np.asarray(chemical_potentials, dtype=np.float64)
+        self.converged = converged
+
+    def __repr__(self):
+        return f"Equilibrium({self.composition_sets}, chemical_potentials={self.chemical_potentials.tolist()}, " \
+               f"converged={self.converged})"
+
+
 cdef class LocalEquilibriumWork:
     "The equilibrium system of a Newton step, its solution and a copy of the rows of the stable composition sets."
     def __init__(self, int size):

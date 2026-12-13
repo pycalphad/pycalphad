@@ -1,6 +1,5 @@
 from pycalphad import Database
 from pycalphad.core.workspace import Workspace
-from pycalphad.core.solver import Solver
 from pycalphad.core.condition_rows import equilibrium_problem
 from pycalphad.core.equilibrium_system import state_at_solution
 from pycalphad.property_framework.computed_property import _differentials

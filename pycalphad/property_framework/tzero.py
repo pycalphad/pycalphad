@@ -3,7 +3,8 @@ import numpy.typing as npt
 from pycalphad.core.composition_set import CompositionSet
 if TYPE_CHECKING:
     from pycalphad.core.workspace import Workspace
-from pycalphad.core.solver import Solver
+from pycalphad.core.condition_rows import equilibrium_problem
+from pycalphad.core.minimizer import local_equilibrium
 from pycalphad.property_framework import as_property, JanssonDerivative, ConditionableComputableProperty, \
     ModelComputedProperty
 
@@ -18,7 +19,6 @@ class T0(object):
     "T0: temperature where the energy of two phases are equal, GM(ONE) = GM(TWO)"
     _phase_one: CompositionSet
     _phase_two: CompositionSet
-    solver: Solver
     property_to_optimize: ConditionableComputableProperty
     minimum_value: float = 298.15
     maximum_value: float = 6000
@@ -48,7 +48,6 @@ class T0(object):
                 raise ValueError(f'{phase_two_orig} is never stable in the specified Workspace')
         self._phase_one = phase_one
         self._phase_two = phase_two
-        self.solver = Solver()
         # This cannot be a class-level attribute because we cannot assume pycalphad.variables is initialized
         # if it isn't, we will get back a ModelComputedProperty instead of the TemperatureType we want
         # We cannot just import pycalphad.variables because of a circular import
@@ -63,7 +62,6 @@ class T0(object):
 
     def compute_property(self, equilibrium_compsets: List[CompositionSet], cur_conds: Dict[str, float],
                          chemical_potentials: npt.ArrayLike) -> float:
-        s = self.solver
         initial_conditions = cur_conds
 
         gm_one = ModelComputedProperty('GM', self._phase_one.phase_record.phase_name)
@@ -72,8 +70,8 @@ class T0(object):
         gm_two_grad = JanssonDerivative(gm_two, self.property_to_optimize)
         conditions = initial_conditions.copy()
         for _ in range(self.maximum_iterations):
-            one_result = s.solve([self._phase_one], conditions)
-            two_result = s.solve([self._phase_two], conditions)
+            one_result = local_equilibrium([self._phase_one], equilibrium_problem(conditions, self._phase_one.phase_record))
+            two_result = local_equilibrium([self._phase_two], equilibrium_problem(conditions, self._phase_two.phase_record))
             one_gm = gm_one.compute_property([self._phase_one], conditions, one_result.chemical_potentials)
             one_grad = gm_one_grad.compute_property([self._phase_one], conditions, one_result.chemical_potentials)
 

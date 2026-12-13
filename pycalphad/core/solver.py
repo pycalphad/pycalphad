@@ -1,98 +1,39 @@
+import warnings
 import numpy as np
 from collections import namedtuple
-from pycalphad.core.minimizer import minimize
-from pycalphad.core.equilibrium_system import LocalEquilibriumState
 from pycalphad.core.condition_rows import equilibrium_problem
+from pycalphad.core.minimizer import local_equilibrium
 
 SolverResult = namedtuple('SolverResult', ['converged', 'x', 'chemical_potentials'])
 
-class SolverBase(object):
-    """"Base class for solvers."""
-    ignore_convergence = False
-    def solve(self, composition_sets, conditions):
-        """
-        *Implement this method.*
-        Minimize the energy under the specified conditions using the given candidate composition sets.
 
-        Parameters
-        ----------
-        composition_sets : List[pycalphad.core.composition_set.CompositionSet]
-            List of CompositionSet objects in the starting point. Modified in place.
-        conditions : OrderedDict[str, float]
-            Conditions to satisfy.
-
-        Returns
-        -------
-        pycalphad.core.solver.SolverResult
-        """
-        raise NotImplementedError("A subclass of Solver must be implemented.")
-
-
-class Solver(SolverBase):
+class Solver:
+    """
+    Deprecated: use pycalphad.core.minimizer.local_equilibrium with an EquilibriumProblem
+    (pycalphad.core.condition_rows.equilibrium_problem).
+    """
     def __init__(self, verbose=False, remove_metastable=True, **options):
+        warnings.warn('Solver is deprecated and will be removed in pycalphad 1.0. Use '
+                      'pycalphad.core.minimizer.local_equilibrium(composition_sets, problem) with '
+                      'pycalphad.core.condition_rows.equilibrium_problem(conditions, phase_records).',
+                      DeprecationWarning, stacklevel=2)
         self.verbose = verbose
         self.remove_metastable = remove_metastable
-        self.options = options
-
-
-    def get_system_spec(self, composition_sets, conditions):
-        """
-        Create an EquilibriumProblem for the specified conditions.
-
-        Parameters
-        ----------
-        composition_sets : List[pycalphad.core.composition_set.CompositionSet]
-            List of CompositionSet objects in the starting point. Modified in place.
-        conditions : OrderedDict[StateVariable, float]
-            Conditions to satisfy.
-
-        Returns
-        -------
-        EquilibriumProblem
-
-        """
-        return equilibrium_problem(conditions, composition_sets[0].phase_record)
 
     def solve(self, composition_sets, conditions):
         """
-        Minimize the energy under the specified conditions using the given candidate composition sets.
-
-        Parameters
-        ----------
-        composition_sets : List[pycalphad.core.composition_set.CompositionSet]
-            List of CompositionSet objects in the starting point. Modified in place.
-        conditions : OrderedDict[str, float]
-            Conditions to satisfy.
+        The local equilibrium of the composition sets under the conditions. With remove_metastable, the list keeps only
+        the composition sets of the equilibrium.
 
         Returns
         -------
         SolverResult
-
         """
-        if self.verbose:
-            print(f"Solver: Attempting to solve system at conditions {conditions} with starting point: {composition_sets}")
-        problem = self.get_system_spec(composition_sets, conditions)
-        num_statevars = len(composition_sets[0].phase_record.state_variables)
-        state = LocalEquilibriumState(problem, composition_sets)
-        converged = minimize(problem, state, self.options.get("max_iterations", 100))
-        state.update_composition_sets(problem)
-        state.release()
-
+        result = local_equilibrium(composition_sets, equilibrium_problem(conditions, composition_sets[0].phase_record))
         if self.remove_metastable:
-            # A composition set can be in the equilibrium with zero amount, where its row keeps the chemical potentials
-            # on its hyperplane
-            stable = set(np.asarray(state.stable_compset_indices).tolist())
-            composition_sets[:] = [compset for idx, compset in enumerate(composition_sets) if idx in stable]
-
+            composition_sets[:] = result.composition_sets
+        num_statevars = composition_sets[0].phase_record.num_statevars
         # State variables, then the site fractions of every composition set, then their amounts
         x = np.concatenate([np.asarray(compset.dof)[num_statevars * (idx > 0):] for idx, compset in enumerate(composition_sets)]
                            + [[compset.NP for compset in composition_sets]])
-        chemical_potentials = np.array(state.chemical_potentials)
-
-        if self.verbose:
-            soln_desc = f"Chemical Potentials: {np.round(chemical_potentials, 5).tolist()}; Composition Sets: {composition_sets}"
-            if converged:
-                print(f"Solver: (converged in {state.iteration+1} iterations): {soln_desc}", )
-            else:
-                print(f"Solver: (not converged): {soln_desc}", )
-        return SolverResult(converged=converged, x=x, chemical_potentials=chemical_potentials)
+        return SolverResult(converged=result.converged, x=x, chemical_potentials=result.chemical_potentials)

@@ -16,7 +16,6 @@ from pycalphad.core.starting_point import starting_point
 from pycalphad.codegen.phase_record_factory import PhaseRecordFactory
 from pycalphad.core.global_minimization import _solve_eq_at_conditions
 from pycalphad.core.composition_set import CompositionSet
-from pycalphad.core.solver import Solver, SolverBase
 from pycalphad.core.light_dataset import LightDataset
 from pycalphad.model import Model
 from pycalphad.io.database import Database
@@ -270,12 +269,6 @@ class PRFField(TypedField):
             return
         self.__set__(obj, self.default_factory(obj))
 
-class SolverField(TypedField):
-    def on_dependency_update(self, obj, updated_attribute, old_val, new_val):
-        if obj._suspend_dependency_updates:
-            return
-        self.__set__(obj, self.default_factory(obj))
-
 class EquilibriumCalculationField(TypedField):
     def __get__(self, obj, objtype=None):
         if (not hasattr(obj, self.private_name)) or (getattr(obj, self.private_name) is None):
@@ -316,9 +309,8 @@ class Workspace:
     parameters: SumType([NoneType, Dict]) = DictField(lambda _: OrderedDict())
     phase_record_factory: Optional[PhaseRecordFactory] = PRFField(depends_on=['phases', 'conditions', 'models', 'parameters'])
     calc_opts: SumType([NoneType, Dict]) = DictField(lambda _: OrderedDict())
-    solver: SolverBase = SolverField(lambda obj: Solver(verbose=obj.verbose), depends_on=['verbose'])
     # eq is set by a callback in the EquilibriumCalculationField (TypedField)
-    eq: Optional[LightDataset] = EquilibriumCalculationField(depends_on=['phase_record_factory', 'conditions', 'calc_opts', 'solver'])
+    eq: Optional[LightDataset] = EquilibriumCalculationField(depends_on=['phase_record_factory', 'conditions', 'calc_opts'])
 
     def __init__(self, *args, **kwargs):
         self._suspend_dependency_updates = True
@@ -329,7 +321,7 @@ class Workspace:
         attributes = list(Workspace.__annotations__.keys())
         # avoid unnecessary work by initializing in a graph-optimal order (least-dependent first)
         # don't include 'eq' in the init order to avoid an expensive code path in the partially initialized case
-        init_order = ['database', 'verbose', 'parameters', 'calc_opts', 'solver',
+        init_order = ['database', 'verbose', 'parameters', 'calc_opts',
                       'components', 'constituents', 'phases', 'models', 'conditions', 'phase_record_factory']
         for kwarg_name in init_order:
             if kwarg_name in kwargs.keys():
@@ -353,8 +345,7 @@ class Workspace:
         grids = starting_grids(self.phase_record_factory, unitless_conds, self.calc_opts.unwrap())
         properties = starting_point(unitless_conds, state_variables, self.phase_record_factory, grids)
         return _solve_eq_at_conditions(properties, self.phase_record_factory, grids,
-                                       list(unitless_conds.keys()), state_variables,
-                                       self.verbose, solver=self.solver)
+                                       list(unitless_conds.keys()), state_variables, self.verbose)
 
     def _detect_phase_multiplicity(self):
         multiplicity = {k: 0 for k in sorted(self.phase_record_factory.keys())}

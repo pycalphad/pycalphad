@@ -3,7 +3,7 @@ import numpy.typing as npt
 from pycalphad.core.compset_refinement import refine
 from pycalphad.core.condition_rows import equilibrium_problem
 from pycalphad.core.composition_set import CompositionSet
-from pycalphad.core.solver import Solver
+from pycalphad.core.minimizer import local_equilibrium
 if TYPE_CHECKING:
     from pycalphad.core.workspace import Workspace
 from pycalphad.property_framework.computed_property import as_property, ComputableProperty
@@ -129,7 +129,6 @@ class DormantPhase:
         else:
             compset = find_first_compset(phase, wks)  # can be None if there's a convergence failure
         self._compset = compset
-        self.solver = Solver()
 
     def __str__(self):
         return f'{self.__class__.__name__}({self._compset.phase_record.phase_name})'
@@ -183,7 +182,6 @@ class IsolatedPhase:
         else:
             compset = find_first_compset(phase, wks)  # can be None if there's a convergence failure
         self._compset = compset
-        self.solver = Solver()
 
     def __str__(self):
         return f'{self.__class__.__name__}({self._compset.phase_record.phase_name})'
@@ -200,7 +198,7 @@ class IsolatedPhase:
                             chemical_potentials: npt.ArrayLike) -> float:
                 if self._compset is None:
                     return prop.compute_property([], cur_conds, chemical_potentials)
-                res = self.solver.solve([self._compset], cur_conds)
+                res = local_equilibrium([self._compset], equilibrium_problem(cur_conds, self._compset.phase_record))
                 if not res.converged:
                     return prop.compute_property([], cur_conds, np.full_like(res.chemical_potentials, np.nan))
                 return prop.compute_property([self._compset], cur_conds, res.chemical_potentials)

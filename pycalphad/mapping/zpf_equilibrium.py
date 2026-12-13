@@ -6,11 +6,11 @@ import numpy as np
 from pycalphad import variables as v
 from pycalphad.core.grid import Grid
 from pycalphad.core.sampling import point_sample, sample_phase_record
-from pycalphad.core.solver import Solver
+from pycalphad.core.minimizer import local_equilibrium
 from pycalphad.core.composition_set import CompositionSet
 from pycalphad.core.condition_rows import equilibrium_problem
 from pycalphad.core.problem import EquilibriumProblem
-from pycalphad.core.global_minimization import CandidateSearch
+from pycalphad.core.global_minimization import find_candidates
 from pycalphad.core.compset_refinement import refine
 from pycalphad.core.constants import STARTING_GRID_DENSITY, STARTING_GRID_LINE_POINTS
 from pycalphad.core.constants import COMP_DIFFERENCE_TOL, MIN_DRIVING_FORCE
@@ -131,10 +131,12 @@ def update_equilibrium_with_new_conditions(point: Point, new_conditions: dict[v.
     # Keep track of original composition sets (these will be updated with the solver, but the original list will remain even if a phase becomes unstable)
     orig_cs = [cs for cs in comp_sets]
     try:
-        solver = Solver(remove_metastable=True)
-        results = solver.solve(comp_sets, new_conditions)
+        point_problem = equilibrium_problem(new_conditions, comp_sets[0].phase_record)
+        results = local_equilibrium(comp_sets, point_problem)
+        comp_sets = results.composition_sets
         if results.converged and leave_saddle_points and _leave_saddle_points(comp_sets, results.chemical_potentials, problem):
-            results = solver.solve(comp_sets, new_conditions)
+            results = local_equilibrium(comp_sets, point_problem)
+            comp_sets = results.composition_sets
         if not results.converged:
             return None
     except Exception:
@@ -161,7 +163,7 @@ def _find_global_min_cs(point: Point, system_info: dict, pdens = None, tol = 1e-
     """
     The composition set that an equilibrium calculation would add to the point, if any. The candidates are the grid
     points of each phase with the largest driving forces, minimized at the chemical potentials of the point
-    (CandidateSearch.add_candidates), and the `known` composition sets, minimized in the same way.
+    (find_candidates), and the `known` composition sets, minimized in the same way.
 
     Parameters
     ----------
@@ -186,19 +188,19 @@ def _find_global_min_cs(point: Point, system_info: dict, pdens = None, tol = 1e-
     """
     phase_records = system_info["phase_records"]
     chemical_potentials = np.array(np.atleast_1d(np.squeeze(point.chemical_potentials)), dtype=np.float64)
-    composition_sets = list(point.stable_composition_sets)
     problem = system_info.get("problem") or equilibrium_problem({}, phase_records)
     state_variables = map_utils.get_statevars_array(point.global_conditions, phase_records.state_variables)
+    refined_known = []
     for known_cs in known:
         cs = CompositionSet(known_cs.phase_record)
         cs.update(known_cs.dof[len(state_variables):], 0.0, state_variables)
         refine(cs, problem, chemical_potentials)
-        composition_sets.append(cs)
+        refined_known.append(cs)
     grid = _grid(system_info, STARTING_GRID_DENSITY if pdens is None else pdens).at(state_variables)
-    CandidateSearch(phase_records, grid, state_variables, problem).add_candidates(composition_sets, chemical_potentials)
+    candidates = find_candidates(list(point.stable_composition_sets) + refined_known, problem, chemical_potentials, grid)
     cs = None
     dG = 0
-    for test_cs in composition_sets[len(point.stable_composition_sets):]:
+    for test_cs in refined_known + candidates:
         test_dg = np.dot(test_cs.X, chemical_potentials) - test_cs.energy
         _log.debug(f"Testing phase {test_cs.phase_record.phase_name} with dG={test_dg} for global min.")
         if test_dg > dG:
@@ -388,8 +390,8 @@ def create_node_from_different_points(new_point: Point, orig_cs: list[Compositio
 
     # Solve equilibrium with fixed CS
     try:
-        solver = Solver(remove_metastable=True)
-        results = solver.solve(solution_cs, new_conditions)
+        results = local_equilibrium(solution_cs, equilibrium_problem(new_conditions, solution_cs[0].phase_record))
+        solution_cs = results.composition_sets
         if not results.converged:
             return None
     except Exception:

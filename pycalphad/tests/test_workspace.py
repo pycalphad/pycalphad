@@ -5,10 +5,9 @@ from pycalphad.core.conditions import ConditionError
 from pycalphad.core.composition_set import CompositionSet
 from pycalphad.core.global_minimization import CandidateSearch
 from pycalphad.core.condition_rows import equilibrium_problem
-from pycalphad.core.solver import Solver
 from pycalphad.property_framework import as_property, ComputableProperty, JanssonDerivative, T0, IsolatedPhase, DormantPhase
 from pycalphad.property_framework.units import Q_, unit_conversion_context
-from pycalphad.tests.fixtures import load_database, select_database, ConvergenceFailureSolver
+from pycalphad.tests.fixtures import load_database, select_database
 import pytest
 from collections import Counter
 
@@ -442,23 +441,22 @@ def test_workspace_convergence_failures(load_database):
     """Convergence failures should propagate NaNs through to computed properties"""
     dbf = load_database()
     components = ["CU", "MG", "VA"]
-    phases = ["LIQUID", "FCC_A1"]
-    wks = Workspace(dbf, components, phases, {v.N:1, v.P:1e5, v.T:300, v.X("MG"): 0.5}, solver=ConvergenceFailureSolver())
+    # The compound CUMG2 alone cannot have X(MG) = 0.5
+    phases = ["CUMG2"]
+    wks = Workspace(dbf, components, phases, {v.N:1, v.P:1e5, v.T:300, v.X("MG"): 0.5})
     assert len(wks.get_composition_sets()) == 0  # convergence failures should have no stable composition sets
     assert np.isnan(wks.get("X(MG)"))
-    assert np.isnan(wks.get("X(FCC_A1,MG)"))
-    assert np.isnan(wks.get("Y(FCC_A1,0,MG)"))
+    assert np.isnan(wks.get("X(CUMG2,MG)"))
+    assert np.isnan(wks.get("Y(CUMG2,0,MG)"))
     assert np.isnan(wks.get("GM"))
-    assert np.isnan(wks.get(IsolatedPhase("LIQUID", wks=wks)("GM")))
+    assert np.isnan(wks.get(IsolatedPhase("CUMG2", wks=wks)("GM")))
     assert np.isnan(wks.get(DormantPhase("CUMG2", wks=wks)("GM")))
     assert np.isnan(wks.get("MU(CU)"))
     chempots = wks.get("MU(*)")
     assert np.asarray(chempots).shape == (2,)
     assert np.all(np.isnan(chempots))
     assert np.isnan(wks.get("MU(CU).X(MG)"))
-    phase_fractions = wks.get("NP(*)")
-    assert np.asarray(phase_fractions).shape == (len(phases),)
-    assert np.all(np.isnan(phase_fractions))
+    assert np.isnan(wks.get("NP(*)"))
 
 
 @select_database("al2o3_nd2o3_zro2.tdb")
@@ -612,21 +610,6 @@ def test_get_dict_phase_specific_unit_conversion_uses_phase_molar_mass(load_data
 
 
 @select_database("alzn_mey.tdb")
-def test_solver_with_debugging_output_is_successful(load_database):
-    """Solver(debugging_output=True) runs successfully"""
-    dbf = load_database()
-    Workspace() # test empty workspace creation
-    wks = Workspace(
-        database=dbf,
-        components=['AL', 'ZN', 'VA'],
-        phases=['FCC_A1', 'HCP_A3', 'LIQUID'],
-        conditions={v.N: 1, v.P: 1e5, v.T: 300.0, v.X('ZN'): 0.3},
-        solver=Solver(debugging_output=True)
-        )
-    result = wks.get("GM")
-
-
-@select_database("alzn_mey.tdb")
 def test_per_component_moles_conditions_workspace(load_database):
     """Component-amount conditions N(i) via the Workspace API match X + total N,
     and the total system size N scales with the sum of component amounts."""
@@ -701,7 +684,7 @@ def test_starting_amounts_add_up_to_the_moles_of_the_system(load_database):
     for compset in compsets:
         compset.NP = 0.5
     rows = equilibrium_problem(conds, wks.phase_record_factory)
-    search = CandidateSearch(wks.phase_record_factory, None, np.array([1e5, 600.0]), rows)
+    search = CandidateSearch(None, rows)
     assert search.lower_hull(compsets, rows, with_grid=False)
     assert_allclose([compset.NP for compset in compsets], amounts)
 

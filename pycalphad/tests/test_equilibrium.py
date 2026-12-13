@@ -13,7 +13,8 @@ import numpy as np
 from pycalphad import Database, Model, Workspace, calculate, equilibrium, EquilibriumError, ConditionError
 from pycalphad.codegen.phase_record_factory import PhaseRecordFactory
 from pycalphad.core.composition_set import CompositionSet
-from pycalphad.core.solver import SolverBase, Solver
+from pycalphad.core.condition_rows import equilibrium_problem
+from pycalphad.core.minimizer import local_equilibrium
 from pycalphad.core.utils import get_state_variables, instantiate_models
 import pycalphad.variables as v
 from pycalphad.tests.fixtures import load_database, select_database
@@ -552,40 +553,6 @@ def test_dataset_can_hold_maximum_phases_allowed_by_gibbs_phase_rule(load_databa
     assert eq_res.vertex.size == 3  # C+1
     assert np.sum(~np.isnan(eq_res.NP.values)) == 3
     assert np.sum(eq_res.Phase.values != '') == 3
-
-
-@select_database("cuo.tdb")
-def test_equilibrium_raises_with_invalid_solver(load_database):
-    """
-    SolverBase instances passed to equilibrium should raise an error.
-    """
-    dbf = load_database()
-    with pytest.raises(NotImplementedError):
-        equilibrium(dbf, ['O'], 'GAS', {v.T: 1000, v.P: 1e5, v.N: 1}, solver=SolverBase())
-
-
-@select_database("pbsn.tdb")
-def test_equilibrium_no_opt_solver(load_database):
-    """Passing in a solver with `ignore_convergence = True` gives a result."""
-
-    class NoOptSolver(Solver):
-        ignore_convergence = True
-
-    dbf = load_database()
-    comps = ['PB', 'SN', 'VA']
-    phases = list(dbf.phases.keys())
-    conds = {v.T: 300, v.P: 101325, v.N: 1, v.X('SN'): 0.50}
-    ipopt_solver_eq_res = equilibrium(dbf, comps, phases, conds, solver=Solver(), verbose=True)
-    # NoOptSolver's results are pdens-dependent
-    no_opt_eq_res = equilibrium(dbf, comps, phases, conds,
-                                solver=NoOptSolver(), calc_opts={'pdens': 50}, verbose=True)
-
-    ipopt_GM = ipopt_solver_eq_res.GM.values.squeeze()
-    no_opt_GM = no_opt_eq_res.GM.values.squeeze()
-    no_opt_MU = no_opt_eq_res.MU.values.squeeze()
-    assert ipopt_GM != no_opt_GM  # global min energy is different from lower convex hull
-    assert np.allclose([-17449.81365585], no_opt_GM)  # energy from lower convex hull
-    assert np.allclose([-19540.85816392, -15358.76914778], no_opt_MU)  # chempots from lower convex hull
 
 
 @pytest.mark.solver
@@ -1519,7 +1486,7 @@ def test_solver_ordered_b2_from_partially_ordered_configuration(load_database):
     # (NI, TI) on each of the two equivalent sublattices, then VA, with 0.05 more Ni on the first sublattice than in
     # disorder
     compset.update(np.array([0.56, 0.44, 0.46, 0.54, 1.0]), 1.0, np.array([101325.0, 300.0]))
-    assert Solver().solve([compset], conds).converged
+    assert local_equilibrium([compset], equilibrium_problem(conds, compset.phase_record)).converged
     # The order parameter is the only freedom at fixed composition. G is largest when disordered and smallest at full
     # order.
     assert_allclose(compset.energy, -43131.3475, atol=1e-3)
@@ -1667,7 +1634,7 @@ def test_solver_two_orderings_at_one_composition_do_not_share_the_amount(load_da
     # (AL, FE, VA) on each of the two equivalent sublattices, then VA
     compsets[0].update(np.array([0.78, 0.22, 1e-12, 0.02, 0.98, 1e-12, 1.0]), 0.2, statevars)
     compsets[1].update(np.array([0.02, 0.98, 1e-12, 0.78, 0.22, 1e-12, 1.0]), 0.8, statevars)
-    assert Solver().solve(compsets, conds).converged
+    assert local_equilibrium(compsets, equilibrium_problem(conds, compsets[0].phase_record)).converged
     assert_allclose(sorted(compset.NP for compset in compsets), [0.0, 1.0], atol=1e-10)
 
 
@@ -1742,7 +1709,7 @@ def test_solver_melting_point_at_a_jump_of_the_energies(load_database):
         compsets[0].update(np.ones(prf["FCC_A1"].phase_dof), 1.0, np.array([101325.0, start]))
         compsets[1].update(np.ones(prf["LIQUID"].phase_dof), 0.0, np.array([101325.0, start]))
         compsets[1].fixed = True
-        assert Solver().solve(compsets, {v.N: 1, v.P: 101325}).converged
+        assert local_equilibrium(compsets, equilibrium_problem({v.N: 1, v.P: 101325}, prf)).converged
         assert_allclose(compsets[0].dof[1], 600.65, rtol=1e-8)
 
 
@@ -1763,7 +1730,8 @@ def test_solver_fixed_phase_is_not_on_the_hyperplane_by_what_it_does_not_have(lo
         compsets[0].fixed = True
         compsets[1].update(np.array([0.968, 1e-3, 0.031]), 0.69, statevars)
         compsets[2].update(np.array([1.0, 1.0]), 0.31, statevars)
-        result = Solver().solve(compsets, {v.N: 1, v.P: 101325, v.T: T, v.X("Y"): 0.1})
+        result = local_equilibrium(compsets, equilibrium_problem({v.N: 1, v.P: 101325, v.T: T, v.X("Y"): 0.1},
+                                                                 compsets[0].phase_record))
         assert result.converged == converges
         if converges:
             assert_allclose(result.chemical_potentials, [-37091.107, -134122.560, -230377.031], atol=1e-2)
@@ -1843,7 +1811,8 @@ def test_solver_starts_from_the_chemical_potentials_of_its_composition_sets(load
     # A step of a map along the liquidus, with the compound at zero amount and more lithium in the liquid
     compound.fixed = True
     compound.NP, liquid.NP = 0.0, 1.0
-    result = Solver().solve([compound, liquid], {**state, v.MU("CL"): -200000, v.X("LI"): liquid.X[2] + 0.01})
+    result = local_equilibrium([compound, liquid], equilibrium_problem(
+        {**state, v.MU("CL"): -200000, v.X("LI"): liquid.X[2] + 0.01}, liquid.phase_record))
     assert result.converged
     # The liquidus has this much lithium at two compositions. The other one has X(ND) = 0.068.
     assert_allclose(liquid.X, [0.61318, 0.16277, 0.11087, 0.11318], atol=1e-5)

@@ -1,6 +1,12 @@
 from pycalphad.core.compset_refinement cimport CompositionSetWork
 from pycalphad.core.problem cimport EquilibriumProblem
 
+cdef class Equilibrium:
+    cdef readonly list composition_sets
+    cdef readonly EquilibriumProblem problem
+    cdef readonly object chemical_potentials
+    cdef readonly bint converged
+
 cdef class LocalEquilibriumWork:
     cdef int size
     cdef double[::1, :] matrix

@@ -13,7 +13,8 @@ from pycalphad.core.compset_refinement cimport CompositionSetWork, at_lower_limi
     slope_of_step, refine_site_fractions, largest_relative_step, is_vacant_lattice, unbounded_vacant_lattice, \
     free_energy_gradient
 from pycalphad.core.problem cimport EquilibriumProblem
-from pycalphad.core.equilibrium_system cimport LocalEquilibriumState, fill_equilibrium_system, take_solve_work, \
+from pycalphad.core.equilibrium_system cimport Equilibrium, LocalEquilibriumState, fill_equilibrium_system, \
+    take_solve_work, \
     release_solve_work, \
     equilibrium_system_size, construct_equilibrium_system
 from pycalphad.core.tolerances cimport MIN_DRIVING_FORCE, COMPOSITION_RESOLUTION, COMP_DIFFERENCE_TOL, \
@@ -78,6 +79,22 @@ cdef bint check_convergence(EquilibriumProblem problem, LocalEquilibriumState st
         (solution.largest_phase_residual < ALLOWED_PHASE_RESIDUAL) and
         mass_residuals_converged and components_present
     )
+
+
+cpdef Equilibrium local_equilibrium(list composition_sets, EquilibriumProblem problem):
+    """
+    The equilibrium among the composition sets under the conditions of the problem. The function decides alone which
+    composition sets are stable, and adds none. The equilibrium can be metastable. The composition sets change in place:
+    those that leave the equilibrium keep their last state with no amount.
+    """
+    cdef int MAX_ITERATIONS = 100
+    cdef LocalEquilibriumState state = LocalEquilibriumState(problem, composition_sets)
+    cdef bint converged = minimize(problem, state, MAX_ITERATIONS)
+    state.update_composition_sets(problem)
+    stable = [composition_sets[idx] for idx in state.stable_compset_indices]
+    chemical_potentials = np.array(state.chemical_potentials)
+    state.release()
+    return Equilibrium(stable, problem, chemical_potentials, converged)
 
 
 cpdef bint minimize(EquilibriumProblem problem, LocalEquilibriumState state, int max_iterations):
