@@ -179,14 +179,14 @@ cdef bint amounts_from_lower_hull(list composition_sets, EquilibriumProblem prob
     conditions, the hull is of the composition sets and of the grid (if a grid is given), and the grid points of the
     hull join the composition sets, refined at the chemical potentials of the hull. Returns whether a hull exists.
     """
-    num_comps = problem.num_elements
+    num_elements = problem.num_elements
     system_amount = problem.system_amount
     if len(composition_sets) <= 1:
         return True
     coefficients, rhs = problem.of_mole_fractions()
-    # As in the grid, the first points are one fictitious point for each pure component, and these points are the
+    # As in the grid, the first points are one fictitious point for each element, and these points are the
     # first simplex
-    other_points = [(np.eye(num_comps), np.full(num_comps, FICTITIOUS_ENERGY))]
+    other_points = [(np.eye(num_elements), np.full(num_elements, FICTITIOUS_ENERGY))]
     if grid is not None:
         other_points.append((grid.compositions, grid.energies))
     for compositions, energies in other_points:
@@ -194,25 +194,25 @@ cdef bint amounts_from_lower_hull(list composition_sets, EquilibriumProblem prob
         compositions = np.concatenate([compositions, [np.asarray(compset.X) for compset in composition_sets]])
         chemical_potentials, simplex, fractions = hull_of(
             problem, compositions, np.concatenate([energies, [compset.energy for compset in composition_sets]]))
-        simplex = simplex[:num_comps - len(hull_fixed_indices(problem))]
+        simplex = simplex[:num_elements - len(hull_fixed_indices(problem))]
         fractions = fractions[:len(simplex)]
         points = compositions[simplex]
         hull = fractions @ points
         unneeded = np.array([abs(fraction) < NEWTON_RTOL
                              and rows_met(coefficients, rhs, (hull - fraction * point) / (1 - fraction), 1)
                              for fraction, point in zip(fractions, points)])
-        # With fewer composition sets than components, the simplex keeps fictitious points with zero amount
-        if np.all(np.isfinite(fractions)) and np.all(unneeded[simplex < num_comps]) \
+        # With fewer composition sets than elements, the simplex keeps fictitious points with zero amount
+        if np.all(np.isfinite(fractions)) and np.all(unneeded[simplex < num_elements]) \
                 and np.all((fractions >= 0) | unneeded):
             break
     else:
         return False
-    # The hull gives fractions. The solver meets the prescribed amounts other than the amount of the system.
+    # The hull gives fractions. The solver meets the fixed amounts other than the amount of the system.
     fractions[unneeded] = 0
     for idx, compset in enumerate(composition_sets):
         compset.NP = system_amount * fractions[simplex == num_points + idx].sum()
     for idx, fraction in zip(simplex, fractions):
-        if num_comps <= idx < num_points:
+        if num_elements <= idx < num_points:
             compset = grid_composition_set(grid, idx, system_amount * fraction)
             refine(compset, problem, chemical_potentials)
             composition_sets.append(compset)

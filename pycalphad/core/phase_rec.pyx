@@ -231,22 +231,22 @@ cdef class PhaseRecord:
     def internal_cons_jac(self, double[:, ::1] out, const double[::1] dof):
         self.constraint_jacobian(&out[0, 0], &dof[0])
 
-    def _element(self, FastFunction func, double[::1] out, const double[::1] dof, int comp_idx, size_t size):
+    def _element(self, FastFunction func, double[::1] out, const double[::1] dof, int element, size_t size):
         "The `size` values of one element from a function of all elements, for callers that use one element at a time."
         cdef double* values = <double *> calloc(self.num_elements * size, sizeof(double))
         self.call(func, values, &dof[0])
-        memcpy(&out[0], values + comp_idx * size, size * sizeof(double))
+        memcpy(&out[0], values + element * size, size * sizeof(double))
         free(values)
 
-    def formulamole_obj(self, double[::1] out, const double[::1] dof, int comp_idx):
-        self._element(self._moles, out, dof, comp_idx, 1)
+    def formulamole_obj(self, double[::1] out, const double[::1] dof, int element):
+        self._element(self._moles, out, dof, element, 1)
 
-    def formulamole_grad(self, double[::1] out, const double[::1] dof, int comp_idx):
-        self._element(self._moles_jacobian, out, dof, comp_idx, self.num_statevars + self.phase_dof)
+    def formulamole_grad(self, double[::1] out, const double[::1] dof, int element):
+        self._element(self._moles_jacobian, out, dof, element, self.num_statevars + self.phase_dof)
 
-    def formulamole_hess(self, double[:, ::1] out, const double[::1] dof, int comp_idx):
+    def formulamole_hess(self, double[:, ::1] out, const double[::1] dof, int element):
         cdef int num_dof = self.num_statevars + self.phase_dof
         if self.linear_moles:
             out[:, :] = 0
         else:
-            self._element(self._moles_hessian, np.asarray(out).reshape(-1), dof, comp_idx, num_dof ** 2)
+            self._element(self._moles_hessian, np.asarray(out).reshape(-1), dof, element, num_dof ** 2)

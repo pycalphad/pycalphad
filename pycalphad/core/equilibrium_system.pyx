@@ -53,21 +53,21 @@ cdef bint configuration_matters(CompositionSetWork csst, double* coefficients, d
     by more than the rounding error of the sum. For example, no such step changes the mole fraction of the element
     alone on a sublattice of a compound.
     """
-    cdef int comp_idx, j
+    cdef int el, j
     cdef double weight, magnitude, moles
     for j in range(csst.c_G.shape[0]):
         weight = magnitude = 0
-        for comp_idx in range(csst.masses.shape[0]):
-            moles = csst.mass_jac[comp_idx, num_statevars + j]
-            weight += (coefficients[comp_idx] - value) * csst.free_mass_jac[comp_idx, j]
-            magnitude += fabs(coefficients[comp_idx] - value) * (fabs(moles) + fabs(moles - csst.free_mass_jac[comp_idx, j]))
+        for el in range(csst.masses.shape[0]):
+            moles = csst.mass_jac[el, num_statevars + j]
+            weight += (coefficients[el] - value) * csst.free_mass_jac[el, j]
+            magnitude += fabs(coefficients[el] - value) * (fabs(moles) + fabs(moles - csst.free_mass_jac[el, j]))
         if fabs(weight) > SUM_RTOL * magnitude:
             return True
     return False
 
 
 @cython.boundscheck(False)
-cdef void write_row_prescribed_moles(double[:] out_row, double* out_rhs, double* coefficients, double value,
+cdef void write_row_fixed_moles(double[:] out_row, double* out_rhs, double* coefficients, double value,
                                      double per_amount, EquilibriumProblem problem, LocalEquilibriumState state,
                                      int idx, int column, int num_stable):
     """
@@ -83,12 +83,12 @@ cdef void write_row_prescribed_moles(double[:] out_row, double* out_rhs, double*
     cdef int num_elements = problem.num_elements
     cdef int num_present = problem.present_element_indices.shape[0]
     cdef int first_statevar = num_present + num_stable
-    cdef int i, j, comp_idx
+    cdef int i, j, el
     cdef double term
     cdef double weight = 0
     cdef double magnitude = 0
-    for comp_idx in range(num_elements):
-        term = (coefficients[comp_idx] - value) * csst.masses[comp_idx]
+    for el in range(num_elements):
+        term = (coefficients[el] - value) * csst.masses[el]
         weight += term
         magnitude += fabs(term)
     if fabs(weight) > SUM_RTOL * magnitude:
@@ -97,11 +97,11 @@ cdef void write_row_prescribed_moles(double[:] out_row, double* out_rhs, double*
         return
     for j in range(csst.c_G.shape[0]):
         weight = 0
-        for comp_idx in range(num_elements):
-            weight += (coefficients[comp_idx] - value) * csst.mass_jac[comp_idx, num_statevars + j]
+        for el in range(num_elements):
+            weight += (coefficients[el] - value) * csst.mass_jac[el, num_statevars + j]
         weight *= per_amount * state.phase_amt[idx]
         for i in range(num_present):
-            out_row[i] += weight * csst.c_component[problem.present_element_indices[i], j]
+            out_row[i] += weight * csst.c_chempots[problem.present_element_indices[i], j]
         for i in range(num_statevars):
             out_row[first_statevar + i] += weight * csst.c_statevars[j, i]
         out_rhs[0] -= weight * csst.c_G[j]
@@ -146,7 +146,7 @@ cdef void fill_equilibrium_system(double[::1,:] equilibrium_matrix, double[::1] 
     fixed mole fractions, amounts and combinations of chemical potentials, then of the fixed chemical potentials of
     single elements, state variables and amounts of fixed composition sets (fill_rows_of_fixed_values).
     """
-    cdef int i, idx, comp_idx, cond_idx
+    cdef int i, idx, el, cond_idx
     cdef int num_elements = problem.num_elements
     cdef int num_present = problem.present_element_indices.shape[0]
     cdef int num_free = free_stable.shape[0]
@@ -160,27 +160,27 @@ cdef void fill_equilibrium_system(double[::1,:] equilibrium_matrix, double[::1] 
         write_row_stable_phase(equilibrium_matrix[i, :], &equilibrium_rhs[i], problem, state.cs_states[idx], num_stable)
         for cond_idx in range(num_fractions):
             value = 0
-            for comp_idx in range(num_elements):
-                value += problem.fraction_coefficients[cond_idx, comp_idx] * state.mole_fractions[comp_idx]
-            write_row_prescribed_moles(equilibrium_matrix[row + cond_idx, :], &equilibrium_rhs[row + cond_idx],
+            for el in range(num_elements):
+                value += problem.fraction_coefficients[cond_idx, el] * state.mole_fractions[el]
+            write_row_fixed_moles(equilibrium_matrix[row + cond_idx, :], &equilibrium_rhs[row + cond_idx],
                                        &problem.fraction_coefficients[cond_idx, 0], value, 1 / state.system_amount, problem,
                                        state, idx, num_present + i, num_stable)
         for cond_idx in range(num_amounts):
-            write_row_prescribed_moles(equilibrium_matrix[row + num_fractions + cond_idx, :],
+            write_row_fixed_moles(equilibrium_matrix[row + num_fractions + cond_idx, :],
                                        &equilibrium_rhs[row + num_fractions + cond_idx],
                                        &problem.amount_coefficients[cond_idx, 0], 0, 1, problem, state, idx,
                                        num_present + i, num_stable)
     # The right-hand side of each combination is the fixed value minus the current value
     for cond_idx in range(num_fractions):
         value = -problem.fraction_rhs[cond_idx]
-        for comp_idx in range(num_elements):
-            value += problem.fraction_coefficients[cond_idx, comp_idx] * state.mole_fractions[comp_idx]
+        for el in range(num_elements):
+            value += problem.fraction_coefficients[cond_idx, el] * state.mole_fractions[el]
         equilibrium_rhs[row + cond_idx] -= value
     row += num_fractions
     for cond_idx in range(num_amounts):
         value = -problem.amount_rhs[cond_idx]
-        for comp_idx in range(num_elements):
-            value += problem.amount_coefficients[cond_idx, comp_idx] * state.mole_fractions[comp_idx] * state.system_amount
+        for el in range(num_elements):
+            value += problem.amount_coefficients[cond_idx, el] * state.mole_fractions[el] * state.system_amount
         equilibrium_rhs[row + cond_idx] -= value
     fill_rows_of_fixed_values(equilibrium_matrix, equilibrium_rhs, row + num_amounts, problem, state, num_free)
 
@@ -268,7 +268,7 @@ cdef double[:, ::1] starting_dof(EquilibriumProblem problem, list compsets):
 cdef void start_on_hyperplane(LocalEquilibriumState state, EquilibriumProblem problem):
     """
     Start from the hyperplane through the composition sets. The solver changes the chemical potentials only as much as
-    the equilibrium needs, so a chemical potential that it leaves undetermined stays near this start. A component that
+    the equilibrium needs, so a chemical potential that it leaves undetermined stays near this start. An element that
     is dilute in each composition set does not tilt the hyperplane.
     """
     cdef CompositionSet compset
@@ -279,7 +279,7 @@ cdef void start_on_hyperplane(LocalEquilibriumState state, EquilibriumProblem pr
     cdef double[::1] energies = np.zeros(num_rows)
     cdef bint finite = True
     cdef bint linear_moles = True
-    cdef int idx, i, comp_idx, rank
+    cdef int idx, i, el, rank
     for idx in range(len(state.compsets)):
         compset = state.compsets[idx]
         csst = state.cs_states[idx]
@@ -287,8 +287,8 @@ cdef void start_on_hyperplane(LocalEquilibriumState state, EquilibriumProblem pr
             compositions[idx, i] = csst.masses[problem.free_chempot_indices[i]] / csst.moles_normalization
         energies[idx] = csst.energy
         for i in range(problem.fixed_chempot_indices.shape[0]):
-            comp_idx = problem.fixed_chempot_indices[i]
-            energies[idx] -= state.chemical_potentials[comp_idx] * csst.masses[comp_idx]
+            el = problem.fixed_chempot_indices[i]
+            energies[idx] -= state.chemical_potentials[el] * csst.masses[el]
         energies[idx] /= csst.moles_normalization
         finite = finite and fabs(energies[idx]) < INFINITY
         linear_moles = linear_moles and compset.phase_record.linear_moles
@@ -347,7 +347,7 @@ cdef class LocalEquilibriumState:
     def __init__(self, EquilibriumProblem problem, list compsets):
         cdef CompositionSet compset
         cdef CompositionSetWork csst
-        cdef int idx, comp_idx
+        cdef int idx, el
         self.amounts_residual = INFINITY
         self.compsets = compsets
         self.fixed_stable_compset_indices = np.array([i for i, compset in enumerate(compsets) if compset.fixed],
@@ -380,9 +380,9 @@ cdef class LocalEquilibriumState:
             # The driving force of a composition set outside the equilibrium needs its energy
             csst.evaluate_energy(compset, self.dof[idx, :compset.dof.shape[0]])
             csst.moles_normalization = 0
-            for comp_idx in range(problem.num_elements):
-                self.phase_compositions[idx, comp_idx] = csst.masses[comp_idx]
-                csst.moles_normalization += csst.masses[comp_idx]
+            for el in range(problem.num_elements):
+                self.phase_compositions[idx, el] = csst.masses[el]
+                csst.moles_normalization += csst.masses[el]
             # The amounts of the state are in formula units, those of the composition sets in moles of atoms
             self.phase_amt[idx] /= csst.moles_normalization
         for idx in range(self.fixed_stable_compset_indices.shape[0]):
@@ -421,15 +421,15 @@ cdef class LocalEquilibriumState:
         cdef CompositionSet compset
         cdef CompositionSetWork csst
         cdef double[::1] x
-        cdef int i, idx, comp_idx
+        cdef int i, idx, el
         for i in range(self.stable_compset_indices.shape[0]):
             idx = self.stable_compset_indices[i]
             compset = self.compsets[idx]
             csst = self.cs_states[idx]
             x = self.dof[idx, :compset.dof.shape[0]]
             csst.evaluate(compset, x, self.chemical_potentials, curvature_correction)
-            for comp_idx in range(problem.num_elements):
-                self.phase_compositions[idx, comp_idx] = csst.masses[comp_idx]
+            for el in range(problem.num_elements):
+                self.phase_compositions[idx, el] = csst.masses[el]
         self.sum_amounts()
 
     @cython.boundscheck(False)
@@ -439,32 +439,32 @@ cdef class LocalEquilibriumState:
         cdef CompositionSetWork csst
         cdef double[::1] x
         cdef double moles
-        cdef int idx, comp_idx
+        cdef int idx, el
         for idx in range(len(self.compsets)):
             compset = self.compsets[idx]
             csst = self.cs_states[idx]
             x = self.dof[idx, :compset.dof.shape[0]]
             csst.evaluate_energy(compset, x)
             moles = 0
-            for comp_idx in range(problem.num_elements):
-                moles += csst.masses[comp_idx]
+            for el in range(problem.num_elements):
+                moles += csst.masses[el]
             compset.update(x[problem.num_statevars:], self.phase_amt[idx] * moles, x[:problem.num_statevars])
 
     @cython.boundscheck(False)
     cdef void sum_amounts(self):
         "The system's amount and mole fractions, from the amounts of the composition sets in the equilibrium."
         cdef CompositionSetWork csst
-        cdef int i, idx, comp_idx
+        cdef int i, idx, el
         self.mole_fractions[:] = 0
         self.system_amount = 0
         for i in range(self.stable_compset_indices.shape[0]):
             idx = self.stable_compset_indices[i]
             csst = self.cs_states[idx]
-            for comp_idx in range(self.mole_fractions.shape[0]):
-                self.mole_fractions[comp_idx] += self.phase_amt[idx] * csst.masses[comp_idx]
-                self.system_amount += self.phase_amt[idx] * csst.masses[comp_idx]
-        for comp_idx in range(self.mole_fractions.shape[0]):
-            self.mole_fractions[comp_idx] /= self.system_amount
+            for el in range(self.mole_fractions.shape[0]):
+                self.mole_fractions[el] += self.phase_amt[idx] * csst.masses[el]
+                self.system_amount += self.phase_amt[idx] * csst.masses[el]
+        for el in range(self.mole_fractions.shape[0]):
+            self.mole_fractions[el] /= self.system_amount
 
 cdef int equilibrium_system_size(EquilibriumProblem problem, LocalEquilibriumState state, int num_free_stable) except -1:
     """
@@ -496,7 +496,7 @@ cdef tuple construct_equilibrium_system(EquilibriumProblem problem, LocalEquilib
 cdef list configuration_weights(EquilibriumProblem problem, LocalEquilibriumState state):
     """
     For each composition set, the coefficients of the changes of its site fractions in each row of the equilibrium
-    system (write_row_prescribed_moles): zero but in the rows of the fixed mole fractions and amounts of the stable
+    system (write_row_fixed_moles): zero but in the rows of the fixed mole fractions and amounts of the stable
     composition sets.
     """
     cdef CompositionSetWork csst
@@ -548,7 +548,7 @@ cdef class EquilibriumSensitivities:
         self.num_stable = state.stable_compset_indices.shape[0]
         self.stable = np.concatenate([state.free_stable_compset_indices, state.fixed_stable_compset_indices]).astype(int)
         self.phase_amounts = np.array(state.phase_amt)
-        self.responses = [(np.array(csst.c_component), np.array(csst.c_statevars), csst.moles_normalization,
+        self.responses = [(np.array(csst.c_chempots), np.array(csst.c_statevars), csst.moles_normalization,
                            np.array(csst.moles_normalization_grad)) for csst in state.cs_states]
         self.inverse_phase_matrices = [np.array(csst.full_e_matrix)[:csst.delta_y.shape[0], :csst.delta_y.shape[0]]
                                        for csst in state.cs_states]
@@ -593,7 +593,7 @@ cdef class EquilibriumSensitivities:
         rhs = np.zeros(self.matrix.shape[0])
         rhs[row] = 1
         solution = self._solve(rhs)[:, np.newaxis]
-        moved = [np.zeros((c_component.shape[1], 1)) for c_component, _, _, _ in self.responses]
+        moved = [np.zeros((c_chempots.shape[1], 1)) for c_chempots, _, _, _ in self.responses]
         delta_chemical_potentials, delta_statevars, delta_phase_amounts, delta_site_fractions = \
             self._deltas(solution, moved)
         return (delta_chemical_potentials[:, 0], delta_statevars[:, 0], delta_phase_amounts[:, 0],
@@ -604,7 +604,7 @@ cdef class EquilibriumSensitivities:
         The changes of the chemical potentials, state variables, amounts and site fractions (as in of_parameters) for a
         unit change of each unknown of the equilibrium system.
         """
-        moved = [np.zeros((c_component.shape[1], self.matrix.shape[1])) for c_component, _, _, _ in self.responses]
+        moved = [np.zeros((c_chempots.shape[1], self.matrix.shape[1])) for c_chempots, _, _, _ in self.responses]
         return self._deltas(np.eye(self.matrix.shape[1]), moved)
 
     def determines(self, responses):
@@ -639,8 +639,8 @@ cdef class EquilibriumSensitivities:
         delta_chemical_potentials = np.zeros((self.num_elements, solutions.shape[1]))
         delta_chemical_potentials[np.asarray(self.problem.present_element_indices)] = solutions[:num_present]
         delta_statevars = solutions[num_present + self.num_stable:]
-        delta_site_fractions = [c_statevars @ delta_statevars + c_component.T @ delta_chemical_potentials + move
-                                for (c_component, c_statevars, _, _), move in zip(self.responses, moved)]
+        delta_site_fractions = [c_statevars @ delta_statevars + c_chempots.T @ delta_chemical_potentials + move
+                                for (c_chempots, c_statevars, _, _), move in zip(self.responses, moved)]
         delta_phase_amounts = np.zeros((len(self.responses), solutions.shape[1]))
         for i in range(self.num_stable):
             idx = self.stable[i]

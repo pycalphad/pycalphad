@@ -26,16 +26,16 @@ def _cached(method):
 
 def _elements(species: v.Species, species_by_name: dict[str, v.Species]) -> set[str]:
     """
-    The names of the elements of a species. A constituent of a species can be a species too (the ions of an MQMQA
-    quadruplet). Then its elements are found in species_by_name.
+    The names of the elements of a species. A species can be made of other species (the ions of an MQMQA quadruplet).
+    Then the elements of those species are found in species_by_name.
     """
     elements = set()
     for name in species.constituents:
-        constituent = species_by_name.get(name)
-        if constituent is None or name in constituent.constituents:
+        part = species_by_name.get(name)
+        if part is None or name in part.constituents:
             elements.add(name)
         else:
-            elements |= _elements(constituent, species_by_name)
+            elements |= _elements(part, species_by_name)
     return elements
 
 

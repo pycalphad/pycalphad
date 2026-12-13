@@ -26,10 +26,10 @@ cdef class CompositionSetWork:
     cdef double[:,::1] full_e_matrix
     cdef double[::1] c_G
     cdef double[:, ::1] c_statevars
-    cdef double[:, ::1] c_component
+    cdef double[:, ::1] c_chempots
     cdef double[::1] delta_y
     cdef int[::1] held
-    cdef int[::1] absent
+    cdef int[::1] fixed_constituent
     cdef double[::1] gradient
     cdef double[::1] gradient_scale
     cdef double[::1] limit_step

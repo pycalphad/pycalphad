@@ -14,7 +14,7 @@ FICTITIOUS_ENERGY = constants.FICTITIOUS_ENERGY
 POTENTIAL_SCALE = 8192
 # The relative resolution of the Newton iterations, which keeps half the digits of the arithmetic. It applies to the
 # Newton step of a site fraction, to a free state variable (bracket_state_variables), and to the residual of a
-# prescribed amount relative to the magnitudes of its terms, so that trace amounts have a relative tolerance too
+# fixed amount relative to the magnitudes of its terms, so that trace amounts have a relative tolerance too
 NEWTON_RTOL = sqrt(DBL_EPSILON)
 # The largest distance (J per mole of formula units) of a stable composition set from the hyperplane of the chemical
 # potentials

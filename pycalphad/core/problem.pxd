@@ -1,6 +1,6 @@
 from pycalphad.core.phase_rec cimport PhaseRecord
 
-cdef int[::1] absent_constituents(PhaseRecord phase_record, const int[::1] absent_elements)
+cdef int[::1] constituents_to_fix(PhaseRecord phase_record, const int[::1] absent_elements)
 
 cdef class PhaseConditions:
     cdef readonly int[::1] fixed_constituents

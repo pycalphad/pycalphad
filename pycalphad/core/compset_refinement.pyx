@@ -104,7 +104,7 @@ cdef void compute_phase_matrix(double[:, ::1] phase_matrix, double[:, ::1] hess,
     "Compute the LHS of Eq. 41, Sundman 2015."
     cdef int num_statevars = compset.phase_record.num_statevars
     cdef int num_dof = compset.phase_record.phase_dof
-    cdef int comp_idx, i, j
+    cdef int el, i, j
     for i in range(num_dof):
         for j in range(num_dof):
             phase_matrix[i, j] = hess[num_statevars + i, num_statevars + j]
@@ -112,10 +112,10 @@ cdef void compute_phase_matrix(double[:, ::1] phase_matrix, double[:, ::1] hess,
     # of the last iteration, is then part of the expansion of G - mu.N (Eq. 37 of Sundman 2015 expands only G).
     if not compset.phase_record.linear_moles:
         compset.phase_record.moles_hessian(&mass_hess[0, 0, 0], &x[0])
-        for comp_idx in range(chemical_potentials.shape[0]):
+        for el in range(chemical_potentials.shape[0]):
             for i in range(num_dof):
                 for j in range(num_dof):
-                    phase_matrix[i, j] -= chemical_potentials[comp_idx] * mass_hess[comp_idx, num_statevars + i, num_statevars + j]
+                    phase_matrix[i, j] -= chemical_potentials[el] * mass_hess[el, num_statevars + i, num_statevars + j]
     for i in range(constraint_jac.shape[0]):
         for j in range(num_dof):
             phase_matrix[num_dof + i, j] = phase_matrix[j, num_dof + i] = constraint_jac[i, num_statevars + j]
@@ -124,40 +124,40 @@ cdef void compute_phase_matrix(double[:, ::1] phase_matrix, double[:, ::1] hess,
 @cython.boundscheck(False)
 cdef void compute_free_mass_jac(CompositionSetWork csst, int num_statevars) noexcept nogil:
     "The moles that each constituent adds, without the part along the constraints, which no step of the site fractions has."
-    cdef int comp_idx, i, j
+    cdef int el, i, j
     cdef int num_dof = csst.free_mass_jac.shape[1]
     cdef double projection
-    for comp_idx in range(csst.free_mass_jac.shape[0]):
+    for el in range(csst.free_mass_jac.shape[0]):
         for i in range(num_dof):
-            csst.free_mass_jac[comp_idx, i] = csst.mass_jac[comp_idx, num_statevars + i]
+            csst.free_mass_jac[el, i] = csst.mass_jac[el, num_statevars + i]
         for j in range(csst.constraint_basis.shape[0]):
             projection = 0
             for i in range(num_dof):
-                projection += csst.constraint_basis[j, i] * csst.mass_jac[comp_idx, num_statevars + i]
+                projection += csst.constraint_basis[j, i] * csst.mass_jac[el, num_statevars + i]
             for i in range(num_dof):
-                csst.free_mass_jac[comp_idx, i] -= projection * csst.constraint_basis[j, i]
+                csst.free_mass_jac[el, i] -= projection * csst.constraint_basis[j, i]
 
 
 @cython.boundscheck(False)
 cdef void compute_gradient(CompositionSetWork csst, int num_statevars, double[::1] chemical_potentials) noexcept nogil:
     "The gradient of G - mu.N in the site fractions in c_G, and the sum of the magnitudes of its terms in gradient_scale."
-    cdef int comp_idx, i
+    cdef int el, i
     for i in range(csst.c_G.shape[0]):
         csst.c_G[i] = csst.grad[num_statevars + i]
         csst.gradient_scale[i] = fabs(csst.grad[num_statevars + i])
-        for comp_idx in range(chemical_potentials.shape[0]):
-            csst.c_G[i] -= chemical_potentials[comp_idx] * csst.mass_jac[comp_idx, num_statevars + i]
-            csst.gradient_scale[i] += fabs(chemical_potentials[comp_idx] * csst.mass_jac[comp_idx, num_statevars + i])
+        for el in range(chemical_potentials.shape[0]):
+            csst.c_G[i] -= chemical_potentials[el] * csst.mass_jac[el, num_statevars + i]
+            csst.gradient_scale[i] += fabs(chemical_potentials[el] * csst.mass_jac[el, num_statevars + i])
 
 
 @cython.boundscheck(False)
 cdef void compute_responses(CompositionSetWork csst, int num_statevars) noexcept nogil:
     "The terms of the site fraction step of Eq. 43, Sundman 2015, from the inverse phase matrix, and the moles."
     cdef int num_dof = csst.c_G.shape[0]
-    cdef int comp_idx, i, j, statevar_idx
+    cdef int el, i, j, statevar_idx
     csst.c_G[:] = 0
     csst.c_statevars[:, :] = 0
-    csst.c_component[:, :] = 0
+    csst.c_chempots[:, :] = 0
     csst.moles_normalization = 0
     csst.moles_normalization_grad[:] = 0
     for i in range(num_dof):
@@ -167,14 +167,14 @@ cdef void compute_responses(CompositionSetWork csst, int num_statevars) noexcept
         for j in range(num_dof):
             for statevar_idx in range(num_statevars):
                 csst.c_statevars[i, statevar_idx] -= csst.full_e_matrix[i, j] * csst.hess[num_statevars + j, statevar_idx]
-    for comp_idx in range(csst.c_component.shape[0]):
+    for el in range(csst.c_chempots.shape[0]):
         for i in range(num_dof):
             for j in range(num_dof):
-                csst.c_component[comp_idx, i] += csst.mass_jac[comp_idx, num_statevars + j] * csst.full_e_matrix[i, j]
-    for comp_idx in range(csst.c_component.shape[0]):
-        csst.moles_normalization += csst.masses[comp_idx]
+                csst.c_chempots[el, i] += csst.mass_jac[el, num_statevars + j] * csst.full_e_matrix[i, j]
+    for el in range(csst.c_chempots.shape[0]):
+        csst.moles_normalization += csst.masses[el]
         for i in range(num_dof + num_statevars):
-            csst.moles_normalization_grad[i] += csst.mass_jac[comp_idx, i]
+            csst.moles_normalization_grad[i] += csst.mass_jac[el, i]
 
 
 @cython.boundscheck(False)
@@ -184,13 +184,13 @@ cdef void keep_at_lower_limit(CompositionSetWork csst, double[::1] y, double[::1
     (invert_with_lower_limits) or if the step would lower it.
     """
     cdef int num_dof = csst.c_G.shape[0]
-    cdef int comp_idx, i, j
+    cdef int el, i, j
     cdef double step
     for i in range(num_dof):
         if at_lower_limit(y[i]):
             step = csst.c_G[i]
-            for comp_idx in range(chemical_potentials.shape[0]):
-                step += csst.c_component[comp_idx, i] * chemical_potentials[comp_idx]
+            for el in range(chemical_potentials.shape[0]):
+                step += csst.c_chempots[el, i] * chemical_potentials[el]
             for j in range(csst.constraints.shape[0]):
                 step -= csst.full_e_matrix[num_dof + j, i] * csst.constraints[j]
             if csst.held[i] or step < 0:
@@ -198,17 +198,17 @@ cdef void keep_at_lower_limit(CompositionSetWork csst, double[::1] y, double[::1
 
 
 @cython.boundscheck(False)
-cdef int without_absent_constituents(CompositionSetWork csst, PhaseRecord phase_record,
+cdef int without_fixed_constituents(CompositionSetWork csst, PhaseRecord phase_record,
                                      const int[::1] fixed_constituents) noexcept nogil:
     """
-    The phase matrix without the constituents that the conditions fix at the lower limit (csst.absent), which then do
+    The phase matrix without the constituents that the conditions fix at the lower limit (csst.fixed_constituent), which then do
     not change the steps of the other constituents. Returns the number of the other constituents.
     """
     cdef int i
     cdef int num_constituents = phase_record.phase_dof
     for i in range(phase_record.phase_dof):
-        csst.absent[i] = fixed_constituents.shape[0] > 0 and fixed_constituents[i]
-        if csst.absent[i]:
+        csst.fixed_constituent[i] = fixed_constituents.shape[0] > 0 and fixed_constituents[i]
+        if csst.fixed_constituent[i]:
             csst.phase_matrix[i, :] = 0
             csst.phase_matrix[:, i] = 0
             csst.phase_matrix[i, i] = 1
@@ -218,18 +218,18 @@ cdef int without_absent_constituents(CompositionSetWork csst, PhaseRecord phase_
 
 
 @cython.boundscheck(False)
-cdef void absent_constituents_to_limit(CompositionSetWork csst, double[::1] y) noexcept nogil:
+cdef void fixed_constituents_to_limit(CompositionSetWork csst, double[::1] y) noexcept nogil:
     """
-    The steps that take the absent constituents (csst.absent) to the lower limit, at any chemical potentials. A
+    The steps that take the fixed constituents (csst.fixed_constituent) to the lower limit, at any chemical potentials. A
     decrease of a site fraction is y * exp(delta_y / y) (step_site_fractions), so the full step
     y * ln(MIN_SITE_FRACTION / y) ends at the lower limit.
     """
     cdef int i
     for i in range(y.shape[0]):
-        if csst.absent[i]:
+        if csst.fixed_constituent[i]:
             csst.c_G[i] = y[i] * log(MIN_SITE_FRACTION / y[i])
             csst.c_statevars[i, :] = 0
-            csst.c_component[:, i] = 0
+            csst.c_chempots[:, i] = 0
 
 
 @cython.boundscheck(False)
@@ -366,34 +366,34 @@ cdef class CompositionSetWork:
     "Energy, moles, their derivatives and the inverse phase matrix of a composition set, with work arrays for its steps."
 
     def __init__(self, tuple shape):
-        cdef int num_statevars, num_components, num_dof, num_cons
+        cdef int num_statevars, num_elements, num_dof, num_cons
         cdef bint linear_moles
-        num_statevars, num_components, num_dof, num_cons, linear_moles = shape
+        num_statevars, num_elements, num_dof, num_cons, linear_moles = shape
         self.shape = shape
         self.energy = 0
         self.grad = np.zeros(num_statevars + num_dof)
         self.hess = np.zeros((num_statevars + num_dof, num_statevars + num_dof))
-        self.masses = np.zeros(num_components)
-        self.mass_jac = np.zeros((num_components, num_statevars + num_dof))
-        self.free_mass_jac = np.zeros((num_components, num_dof))
+        self.masses = np.zeros(num_elements)
+        self.mass_jac = np.zeros((num_elements, num_statevars + num_dof))
+        self.free_mass_jac = np.zeros((num_elements, num_dof))
         self.phase_matrix = np.zeros((num_dof + num_cons, num_dof + num_cons))
         self.full_e_matrix = np.zeros((num_dof + num_cons, num_dof + num_cons))
         self.c_G = np.zeros(num_dof)
         self.c_statevars = np.zeros((num_dof, num_statevars))
-        self.c_component = np.zeros((num_components, num_dof))
+        self.c_chempots = np.zeros((num_elements, num_dof))
         self.moles_normalization = 0.0
         self.constraints = np.zeros(num_cons)
         self.moles_normalization_grad = np.zeros(num_statevars + num_dof)
         self.ipiv = np.empty(num_dof + num_cons, dtype=np.int32)
         self.delta_y = np.zeros(num_dof)
         self.held = np.zeros(num_dof, dtype=np.int32)
-        self.absent = np.zeros(num_dof, dtype=np.int32)
+        self.fixed_constituent = np.zeros(num_dof, dtype=np.int32)
         self.gradient = np.zeros(num_dof)
         self.gradient_scale = np.zeros(num_dof)
         self.limit_step = np.zeros(num_dof + num_cons)
         self.free_phase_matrix = np.zeros((num_dof + num_cons, num_dof + num_cons))
         self.constraint_jac = np.zeros((num_cons, num_statevars + num_dof))
-        self.mass_hess_tmp = np.zeros((0 if linear_moles else num_components,
+        self.mass_hess_tmp = np.zeros((0 if linear_moles else num_elements,
                                        num_statevars + num_dof, num_statevars + num_dof))
         self.previous_y = np.zeros(num_dof)
         self.negative_curvature_step = np.zeros(num_dof)
@@ -402,8 +402,8 @@ cdef class CompositionSetWork:
         self.restoring_factor = np.zeros((num_cons, num_cons), order='F')
         self.constraint_basis = np.zeros((num_cons, num_dof))
         self.restoring_multipliers = np.zeros(num_cons)
-        self.condition_moles = np.zeros(num_components)
-        self.condition_moles_jac = np.zeros((num_components, num_statevars + num_dof))
+        self.condition_moles = np.zeros(num_elements)
+        self.condition_moles_jac = np.zeros((num_elements, num_statevars + num_dof))
         self.no_statevar_change = np.zeros(num_statevars)
 
     @cython.boundscheck(False)
@@ -520,10 +520,10 @@ cdef class CompositionSetWork:
         self.independent_constraints(compset.phase_record.phase_dof, False)
         compute_free_mass_jac(self, num_statevars)
         compute_gradient(self, num_statevars, chemical_potentials)
-        num_constituents = without_absent_constituents(self, compset.phase_record, self.phase.fixed_constituents)
+        num_constituents = without_fixed_constituents(self, compset.phase_record, self.phase.fixed_constituents)
         self.invert_with_lower_limits(x[num_statevars:], num_constituents, curvature_correction)
         compute_responses(self, num_statevars)
-        absent_constituents_to_limit(self, x[num_statevars:])
+        fixed_constituents_to_limit(self, x[num_statevars:])
         keep_at_lower_limit(self, x[num_statevars:], chemical_potentials)
 
     @cython.boundscheck(False)
@@ -576,7 +576,7 @@ cdef class CompositionSetWork:
             for idx in range(delta_statevars.shape[0]):
                 self.delta_y[i] += self.c_statevars[i, idx] * delta_statevars[idx]
             for idx in range(chemical_potentials.shape[0]):
-                self.delta_y[i] += self.c_component[idx, i] * chemical_potentials[idx]
+                self.delta_y[i] += self.c_chempots[idx, i] * chemical_potentials[idx]
             for idx in range(self.constraints.shape[0]):
                 self.delta_y[i] -= self.full_e_matrix[num_dof + idx, i] * self.constraints[idx]
 
@@ -649,11 +649,11 @@ cdef double free_energy(CompositionSetWork csst, double[::1] chemical_potentials
     the rounding error of the difference.
     """
     cdef double result = csst.energy
-    cdef int comp_idx
+    cdef int el
     resolution[0] = fabs(csst.energy)
-    for comp_idx in range(chemical_potentials.shape[0]):
-        result -= chemical_potentials[comp_idx] * csst.masses[comp_idx]
-        resolution[0] += fabs(chemical_potentials[comp_idx] * csst.masses[comp_idx])
+    for el in range(chemical_potentials.shape[0]):
+        result -= chemical_potentials[el] * csst.masses[el]
+        resolution[0] += fabs(chemical_potentials[el] * csst.masses[el])
     resolution[0] *= 100 * DBL_EPSILON
     return result
 
@@ -662,10 +662,10 @@ cdef double free_energy(CompositionSetWork csst, double[::1] chemical_potentials
 cdef double free_energy_gradient(CompositionSetWork csst, double[::1] chemical_potentials, int k) noexcept nogil:
     "Derivative of G - mu.N in site fraction k."
     cdef int num_statevars = csst.grad.shape[0] - csst.delta_y.shape[0]
-    cdef int comp_idx
+    cdef int el
     cdef double gradient = csst.grad[num_statevars + k]
-    for comp_idx in range(chemical_potentials.shape[0]):
-        gradient -= chemical_potentials[comp_idx] * csst.mass_jac[comp_idx, num_statevars + k]
+    for el in range(chemical_potentials.shape[0]):
+        gradient -= chemical_potentials[el] * csst.mass_jac[el, num_statevars + k]
     return gradient
 
 

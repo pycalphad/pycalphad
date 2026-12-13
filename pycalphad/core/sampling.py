@@ -19,14 +19,14 @@ def point_sample(comp_count, pdof=10):
     by 'comp_count'. Points are sampled quasi-randomly from a Halton sequence.
     A Halton sequence is like a uniform random distribution, but the
     result will always be the same for a given 'comp_count' and 'pdof'.
-    Note: For systems with only one component, only one point will be
+    Note: For a phase with one constituent on each sublattice, only one point will be
     returned, regardless of 'pdof'. This is because the degrees of freedom
     are zero for that case.
 
     Parameters
     ----------
     comp_count : list
-        Number of components in each sublattice.
+        Number of constituents on each sublattice.
     pdof : int
         Number of points to sample per degree of freedom.
 
@@ -36,8 +36,8 @@ def point_sample(comp_count, pdof=10):
 
     Examples
     --------
-    >>> comps = [8,1] # 8 components in sublattice 1; only 1 in sublattice 2
-    >>> pts = point_sample(comps, pdof=20) # 7 d.o.f, returns a 140x7 ndarray
+    >>> counts = [8, 1]  # 8 constituents on sublattice 1; only 1 on sublattice 2
+    >>> pts = point_sample(counts, pdof=20) # 7 d.o.f, returns a 140x7 ndarray
     """
     # Generate Halton sequence with appropriate dimensions and size
     pts = halton(sum(comp_count),
@@ -58,13 +58,13 @@ def point_sample(comp_count, pdof=10):
 
 def endmember_matrix(dof, vacancy_indices=None):
     """
-    Accept the number of components in each sublattice.
+    Accept the number of constituents on each sublattice.
     Return a matrix corresponding to the compositions of all endmembers.
 
     Parameters
     ----------
     dof : list of int
-        Number of components in each sublattice.
+        Number of constituents on each sublattice.
     vacancy_indices, list of list of int, optional
         If vacancies are present in every sublattice, specify their indices
         in each sublattice to ensure the "pure vacancy" endmembers are excluded.
@@ -104,12 +104,12 @@ def _line_positions(num_points, with_endmembers):
     return np.linspace(0, 1, num_points + 2)[1:-1]
 
 
-def _neutral_endmembers(endmembers, species_charge):
+def _neutral_endmembers(endmembers, charge_row):
     """
     The neutral endmembers, and the neutral points between each positive and each negative endmember, or None if no
     point can balance the charge.
     """
-    Q = np.dot(endmembers, species_charge)
+    Q = np.dot(endmembers, charge_row)
     neutral = [endmembers[idx] for idx in range(endmembers.shape[0]) if abs(Q[idx]) <= ALLOWED_NET_CHARGE]
     positive = [idx for idx in range(endmembers.shape[0]) if Q[idx] > ALLOWED_NET_CHARGE]
     negative = [idx for idx in range(endmembers.shape[0]) if Q[idx] < -ALLOWED_NET_CHARGE]
@@ -154,7 +154,7 @@ def _constrained_points(points, constraint_jac, constraint_rhs, num_local_condit
     return points
 
 
-def sample_constitution(sublattice_dof, vacancy_indices, species_charge, constraint_jac, constraint_rhs,
+def sample_constitution(sublattice_dof, vacancy_indices, charge_row, constraint_jac, constraint_rhs,
                         num_local_conditions, sampler, fixed_grid, pdens):
     """
     Sample the internal degrees of freedom of a phase.
@@ -165,7 +165,7 @@ def sample_constitution(sublattice_dof, vacancy_indices, species_charge, constra
         Number of constituents of each sublattice
     vacancy_indices : list of list of int
         Indices of the vacancies within each sublattice
-    species_charge : ndarray or None
+    charge_row : ndarray or None
         Charge of each constituent times the site ratio of its sublattice, if the phase has a charge balance, else None
     constraint_jac, constraint_rhs : ndarray or None
         The linear constraints of the site fractions, constraint_jac . y = constraint_rhs: the internal constraints, then
@@ -185,12 +185,12 @@ def sample_constitution(sublattice_dof, vacancy_indices, species_charge, constra
     """
     # Add all endmembers to guarantee their presence
     points = endmember_matrix(sublattice_dof, vacancy_indices=vacancy_indices)
-    charge_constrained = species_charge is not None
+    charge_constrained = charge_row is not None
     # A phase is linearly constrained if constraints other than the site fraction balances, which the default sampler
     # meets, restrict its configurations
     linearly_constrained = charge_constrained or num_local_conditions > 0
     if charge_constrained:
-        points = _neutral_endmembers(points, species_charge)
+        points = _neutral_endmembers(points, charge_row)
         if points is None:
             # This phase cannot form. Return a size zero array of the correct shape
             return np.full((0, sum(sublattice_dof)), np.nan)
@@ -240,13 +240,13 @@ def _configuration_space(phase_record):
         phase_record.internal_cons_func(values, origin)
     is_balance = np.array([np.any(row != 0) and np.array_equal(row, constituent_sublattice == constituent_sublattice[np.argmax(row != 0)])
                            for row in jac[:, num_statevars:]], dtype=bool)
-    species_charge = None
+    charge_row = None
     if phase_record.linear_moles and np.any(np.asarray(phase_record.constituent_charge) != 0):
-        species_charge = jac[np.flatnonzero(~is_balance)[0], num_statevars:] if np.any(~is_balance) else np.zeros(num_dof)
+        charge_row = jac[np.flatnonzero(~is_balance)[0], num_statevars:] if np.any(~is_balance) else np.zeros(num_dof)
     space = (tuple(int(np.count_nonzero(constituent_sublattice == s)) for s in sublattices),
              tuple(tuple(int(i) for i in np.flatnonzero(is_vacancy[constituent_sublattice == s, idx]))
                    for idx, s in enumerate(sublattices)),
-             None if species_charge is None else tuple(species_charge), jac[:, num_statevars:], -values)
+             None if charge_row is None else tuple(charge_row), jac[:, num_statevars:], -values)
     _CONFIGURATION_SPACES[phase_record] = space
     return space
 
@@ -259,7 +259,7 @@ def sample_phase_record(phase_record, phase_conditions=None, sampler=point_sampl
     those of the starting grid of an equilibrium. The samples of a configuration space are kept, so the returned array is
     read-only.
     """
-    sublattice_dof, vacancy_indices, species_charge, constraint_rows, constraint_rhs = _configuration_space(phase_record)
+    sublattice_dof, vacancy_indices, charge_row, constraint_rows, constraint_rhs = _configuration_space(phase_record)
     num_statevars, num_dof = phase_record.num_statevars, phase_record.phase_dof
     rows, rhs = [constraint_rows], [constraint_rhs]
     num_local_conditions = 0 if phase_conditions is None else phase_conditions.num_conditions
@@ -279,16 +279,16 @@ def sample_phase_record(phase_record, phase_conditions=None, sampler=point_sampl
         rows.append(site_fraction_rows)
         rhs.append(np.asarray(phase_conditions.site_fraction_values))
     rows = np.concatenate(rows)
-    return _sample(sublattice_dof, vacancy_indices, species_charge, tuple(rows.ravel()), rows.shape,
+    return _sample(sublattice_dof, vacancy_indices, charge_row, tuple(rows.ravel()), rows.shape,
                    tuple(np.concatenate(rhs)), num_local_conditions, sampler, fixed_grid, pdens)
 
 
 @functools.lru_cache(maxsize=1024)
-def _sample(sublattice_dof, vacancy_indices, species_charge, rows, shape, rhs, num_local_conditions, sampler,
+def _sample(sublattice_dof, vacancy_indices, charge_row, rows, shape, rhs, num_local_conditions, sampler,
             fixed_grid, pdens):
     "sample_constitution of a configuration space, kept for each configuration space and density"
     points = sample_constitution(list(sublattice_dof), [list(indices) for indices in vacancy_indices],
-                                 None if species_charge is None else np.array(species_charge),
+                                 None if charge_row is None else np.array(charge_row),
                                  np.array(rows).reshape(shape), np.array(rhs), num_local_conditions, sampler,
                                  fixed_grid, pdens)
     points.flags.writeable = False

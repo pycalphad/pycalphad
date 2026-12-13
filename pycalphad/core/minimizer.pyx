@@ -72,7 +72,7 @@ cdef bint potentials_converged(EquilibriumProblem problem, LocalEquilibriumState
 
 cdef bint check_convergence(EquilibriumProblem problem, LocalEquilibriumState state):
     """
-    Whether the state meets the prescribed amounts, and each stable composition set is on the hyperplane of the
+    Whether the state meets the fixed amounts, and each stable composition set is on the hyperplane of the
     chemical potentials and in internal equilibrium with them, within the tolerances. While the residual of the amounts
     still decreases and is above its rounding error (SUM_RTOL), the free chemical potentials must also have converged
     (potentials_converged). The chemical potentials of a phase near a stoichiometric composition follow from dilute
@@ -80,12 +80,12 @@ cdef bint check_convergence(EquilibriumProblem problem, LocalEquilibriumState st
     """
     cdef double previous_residual = state.amounts_residual
     cdef bint mass_residuals_converged = amounts_met(problem, state)
-    cdef bint components_present = undetermined_potentials_add_nothing(problem, state)
+    cdef bint undetermined_add_nothing = undetermined_potentials_add_nothing(problem, state)
     state.amounts_residual = largest_amounts_residual(problem, state)
     return (
         (state.work.largest_internal_step < NEWTON_RTOL) and
         (state.work.largest_phase_residual < ALLOWED_PHASE_RESIDUAL) and
-        mass_residuals_converged and components_present and
+        mass_residuals_converged and undetermined_add_nothing and
         (not SUM_RTOL < state.amounts_residual < previous_residual or potentials_converged(problem, state))
     )
 
@@ -563,7 +563,7 @@ cdef bint merge_composition_sets(EquilibriumProblem problem, LocalEquilibriumSta
 
 
 cdef bint amounts_met(EquilibriumProblem problem, LocalEquilibriumState state) noexcept:
-    "Whether the system's amounts and mole fractions (LocalEquilibriumState.sum_amounts) are the prescribed ones."
+    "Whether the system's amounts and mole fractions (LocalEquilibriumState.sum_amounts) are the fixed ones."
     return rows_met(problem.amount_coefficients, problem.amount_rhs, state.mole_fractions, state.system_amount) and \
         rows_met(problem.fraction_coefficients, problem.fraction_rhs, state.mole_fractions, 1)
 
@@ -579,14 +579,14 @@ cdef double largest_amounts_residual(EquilibriumProblem problem, LocalEquilibriu
 cdef double largest_row_residual(double[:, ::1] coefficients, double[::1] rhs, double[::1] mole_fractions,
                                  double system_amount) noexcept:
     "The largest residual of coefficients . (system_amount * x) = rhs, relative to the sum of the magnitudes of the terms."
-    cdef int row_idx, comp_idx
+    cdef int row_idx, el
     cdef double residual, scale, term
     cdef double largest = 0
     for row_idx in range(rhs.shape[0]):
         residual = -rhs[row_idx]
         scale = 0
-        for comp_idx in range(mole_fractions.shape[0]):
-            term = coefficients[row_idx, comp_idx] * mole_fractions[comp_idx] * system_amount
+        for el in range(mole_fractions.shape[0]):
+            term = coefficients[row_idx, el] * mole_fractions[el] * system_amount
             residual += term
             scale += fabs(term)
         if scale > 0:
@@ -601,14 +601,14 @@ cdef bint rows_met(double[:, ::1] coefficients, double[::1] rhs, double[::1] mol
     Whether coefficients . (system_amount * x) = rhs holds to NEWTON_RTOL of the sum of the magnitudes of the terms of
     each row.
     """
-    cdef int row_idx, comp_idx
+    cdef int row_idx, el
     cdef double residual, scale, term
     cdef bint met = True
     for row_idx in range(rhs.shape[0]):
         residual = -rhs[row_idx]
         scale = 0
-        for comp_idx in range(mole_fractions.shape[0]):
-            term = coefficients[row_idx, comp_idx] * mole_fractions[comp_idx] * system_amount
+        for el in range(mole_fractions.shape[0]):
+            term = coefficients[row_idx, el] * mole_fractions[el] * system_amount
             residual += term
             scale += fabs(term)
         met = met and fabs(residual) < NEWTON_RTOL * scale
@@ -624,7 +624,7 @@ cdef void merge_same_compositions(EquilibriumProblem problem, LocalEquilibriumSt
     with equivalent sublattices and two phases of a database that describe the same phase.
     """
     cdef CompositionSetWork csst, other
-    cdef int i, j, comp_idx, idx, other_idx
+    cdef int i, j, el, idx, other_idx
     cdef double x, other_x, moles, other_moles
     cdef bint same
     for i in range(state.free_stable_compset_indices.shape[0]):
@@ -634,9 +634,9 @@ cdef void merge_same_compositions(EquilibriumProblem problem, LocalEquilibriumSt
             other_idx = state.free_stable_compset_indices[j]
             other = state.cs_states[other_idx]
             same = True
-            for comp_idx in range(problem.num_elements):
-                x = csst.masses[comp_idx] / csst.moles_normalization
-                other_x = other.masses[comp_idx] / other.moles_normalization
+            for el in range(problem.num_elements):
+                x = csst.masses[el] / csst.moles_normalization
+                other_x = other.masses[el] / other.moles_normalization
                 same = same and (fabs(x - other_x) < COMPOSITION_RESOLUTION or
                                  fabs(x - other_x) < NEWTON_RTOL * fmax(x, other_x))
             if not same:
@@ -662,19 +662,19 @@ cdef void release_negligible_amounts(EquilibriumProblem problem, LocalEquilibriu
     element stays.
     """
     cdef CompositionSetWork csst
-    cdef int i, idx, comp_idx
+    cdef int i, idx, el
     cdef bint negligible
     cdef double[::1] released = np.zeros(problem.num_elements)
     for i in range(state.free_stable_compset_indices.shape[0]):
         idx = state.free_stable_compset_indices[i]
         csst = state.cs_states[idx]
         negligible = True
-        for comp_idx in range(problem.num_elements):
-            negligible = negligible and released[comp_idx] + state.phase_amt[idx] * csst.masses[comp_idx] <= \
-                fmax(NEWTON_RTOL * state.mole_fractions[comp_idx], COMPOSITION_RESOLUTION) * state.system_amount
+        for el in range(problem.num_elements):
+            negligible = negligible and released[el] + state.phase_amt[idx] * csst.masses[el] <= \
+                fmax(NEWTON_RTOL * state.mole_fractions[el], COMPOSITION_RESOLUTION) * state.system_amount
         if negligible:
-            for comp_idx in range(problem.num_elements):
-                released[comp_idx] += state.phase_amt[idx] * csst.masses[comp_idx]
+            for el in range(problem.num_elements):
+                released[el] += state.phase_amt[idx] * csst.masses[el]
             state.phase_amt[idx] = 0
     state.sum_amounts()
 
@@ -682,23 +682,23 @@ cdef void release_negligible_amounts(EquilibriumProblem problem, LocalEquilibriu
 @cython.boundscheck(False)
 cdef void scale_to_system_amount(EquilibriumProblem problem, LocalEquilibriumState state):
     """
-    Scale the amounts of the free composition sets so that the system has the first prescribed amount to rounding
+    Scale the amounts of the free composition sets so that the system has the first fixed amount to rounding
     error, where amounts_met accepts it to NEWTON_RTOL. The amount of the system is only a scale.
     """
-    cdef int i, idx, comp_idx
+    cdef int i, idx, el
     cdef double factor, coefficient
     cdef double free_amount = 0
     cdef double amount = 0
     cdef CompositionSetWork csst
     if problem.amount_rhs.shape[0] == 0:
         return
-    for comp_idx in range(problem.num_elements):
-        coefficient = problem.amount_coefficients[0, comp_idx]
-        amount += coefficient * state.mole_fractions[comp_idx] * state.system_amount
+    for el in range(problem.num_elements):
+        coefficient = problem.amount_coefficients[0, el]
+        amount += coefficient * state.mole_fractions[el] * state.system_amount
         for i in range(state.free_stable_compset_indices.shape[0]):
             idx = state.free_stable_compset_indices[i]
             csst = state.cs_states[idx]
-            free_amount += coefficient * state.phase_amt[idx] * csst.masses[comp_idx]
+            free_amount += coefficient * state.phase_amt[idx] * csst.masses[el]
     if not free_amount > 0:
         return
     factor = (problem.amount_rhs[0] - (amount - free_amount)) / free_amount
@@ -710,7 +710,7 @@ cdef void scale_to_system_amount(EquilibriumProblem problem, LocalEquilibriumSta
 cdef int ratio_test(EquilibriumProblem problem, LocalEquilibriumState state, list stable, int entering_cs_idx):
     """
     The composition set of `stable` that the entering composition set replaces, or -1. By the simplex ratio test, it is
-    the first whose amount becomes zero as the entering composition set grows under the prescribed amounts and
+    the first whose amount becomes zero as the entering composition set grows under the fixed amounts and
     compositions, which are rows of the equilibrium system. The amounts move to that pivot, so that no amount is lost.
     """
     cdef int num_stable = len(stable)

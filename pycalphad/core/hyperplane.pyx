@@ -31,8 +31,8 @@ cdef void simplex_fractions(const double[:,::1] compositions, int* trial_simplex
                             double[:,::1] fixed_lincomb_molefrac_coefs, double[::1] fixed_lincomb_molefrac_rhs,
                             double* out_fractions, double* f_matrix, int* int_tmp) noexcept nogil:
     """
-    Amounts of the points of the simplex that meet the prescribed (linear combinations of) mole fractions. The number of
-    rows of the prescribed fractions equals the number of points. f_matrix and int_tmp are work arrays for
+    Amounts of the points of the simplex that meet the fixed (linear combinations of) mole fractions. The number of
+    rows of the fixed fractions equals the number of points. f_matrix and int_tmp are work arrays for
     simplex_size**2 and simplex_size values.
     """
     cdef int i, j, row
@@ -48,7 +48,7 @@ cdef void simplex_fractions(const double[:,::1] compositions, int* trial_simplex
 cdef bint same_free_composition(const double[:,::1] compositions, int point, int other, int* free_chempot_indices,
                                 int num_free) nogil:
     """
-    Whether two points have the free components in the same proportions. The other components have prescribed chemical
+    Whether two points have the free composition axes in the same proportions. The other axes have fixed chemical
     potentials, so their amounts can change freely.
     """
     cdef int i
@@ -65,12 +65,12 @@ cdef bint same_free_composition(const double[:,::1] compositions, int point, int
 
 
 @cython.boundscheck(False)
-cdef int free_components(size_t[::1] fixed_chempot_indices, int num_components, int* out) noexcept nogil:
-    "The components whose chemical potentials are not prescribed, in `out`"
+cdef int free_axes(size_t[::1] fixed_chempot_indices, int num_axes, int* out) noexcept nogil:
+    "The composition axes whose chemical potentials are not fixed, in `out`"
     cdef int i, j
     cdef int num_free = 0
     cdef bint fixed
-    for i in range(num_components):
+    for i in range(num_axes):
         fixed = False
         for j in range(fixed_chempot_indices.shape[0]):
             fixed = fixed or i == fixed_chempot_indices[j]
@@ -85,7 +85,7 @@ cdef void simplex_potentials(const double[:,::1] compositions, double[::1] energ
                              size_t[::1] fixed_chempot_indices, int* simplex, int* free_chempot_indices,
                              int simplex_size, double* out_potentials, double* f_matrix, int* int_tmp) noexcept nogil:
     """
-    The free chemical potentials of the hyperplane through the points of the simplex, at the prescribed chemical
+    The free chemical potentials of the hyperplane through the points of the simplex, at the fixed chemical
     potentials. f_matrix and int_tmp are work arrays for simplex_size**2 and simplex_size values.
     """
     cdef Py_ssize_t i, ici, idx, chempot_idx
@@ -116,7 +116,7 @@ cdef void write_trial_simplices(int* trial_simplices, int* simplex, int simplex_
     The trial simplices are the simplex with each vertex replaced by the trial point. Exactly one of them contains a
     given test point, except in edge cases. A point at the composition of a point of the simplex replaces only that
     point, because a simplex with both points has no extent and no hyperplane goes through it. The amounts cannot
-    identify that case where a chemical potential is prescribed, because the two points can differ in the component of
+    identify that case where a chemical potential is fixed, because the two points can differ along the axis of
     that chemical potential and so in their amounts under the conditions.
     """
     cdef int i
@@ -176,15 +176,15 @@ cdef double hyperplane(const double[:,::1] compositions,
     Notes
     -----
     M: number of energy points that have been sampled
-    N: number of components
+    N: number of composition axes, the elements or the vectors of potential_basis
     P: N+1, max phases by gibbs phase rule that we can find in a point calculations
     """
     cdef Py_ssize_t num_points = compositions.shape[0]
-    cdef Py_ssize_t num_components = compositions.shape[1]
+    cdef Py_ssize_t num_axes = compositions.shape[1]
     cdef Py_ssize_t num_fixed_chempots = fixed_chempot_indices.shape[0]
-    cdef Py_ssize_t simplex_size = num_components - num_fixed_chempots
+    cdef Py_ssize_t simplex_size = num_axes - num_fixed_chempots
     cdef int max_iterations = 1000
-    cdef Py_ssize_t iteration, i, ici, chempot_idx, saved_trial, min_df, idx, comp_idx
+    cdef Py_ssize_t iteration, i, ici, chempot_idx, saved_trial, min_df, idx, axis
     cdef double lowest_df, driving_force
     cdef double out_energy = 0
     if fixed_lincomb_molefrac_rhs.shape[0] != simplex_size:
@@ -199,8 +199,8 @@ cdef double hyperplane(const double[:,::1] compositions,
     cdef double* smallest_fractions = free_candidate_potentials + simplex_size
     cdef double* fractions = smallest_fractions + simplex_size
     cdef double* f_candidate_tieline = fractions + simplex_size * simplex_size
-    cdef double* candidate_potentials = <double*>malloc(num_components * sizeof(double))
-    free_components(fixed_chempot_indices, num_components, best_guess_simplex)
+    cdef double* candidate_potentials = <double*>malloc(num_axes * sizeof(double))
+    free_axes(fixed_chempot_indices, num_axes, best_guess_simplex)
     for i in range(simplex_size):
         free_chempot_indices[i] = best_guess_simplex[i]
         candidate_simplex[i] = best_guess_simplex[i]
@@ -231,8 +231,8 @@ cdef double hyperplane(const double[:,::1] compositions,
         min_df = -1
         for idx in range(num_points):
             driving_force = energies[idx]
-            for comp_idx in range(num_components):
-                driving_force -= candidate_potentials[comp_idx] * compositions[idx, comp_idx]
+            for axis in range(num_axes):
+                driving_force -= candidate_potentials[axis] * compositions[idx, axis]
             if driving_force < lowest_df:
                 lowest_df = driving_force
                 min_df = idx

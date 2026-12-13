@@ -16,7 +16,7 @@ cdef bint holds_absent_element(PhaseRecord phase_record, int i, const int[::1] a
 
 
 @cython.boundscheck(False)
-cdef int[::1] absent_constituents(PhaseRecord phase_record, const int[::1] absent_elements):
+cdef int[::1] constituents_to_fix(PhaseRecord phase_record, const int[::1] absent_elements):
     """
     The constituents that hold an absent element where another constituent of their sublattice holds no absent element,
     so that they stay at the lower limit.
@@ -39,7 +39,7 @@ def phase_absence(PhaseRecord phase_record, const int[::1] absent_elements, doub
     """
     The PhaseConditions of a phase with absent elements and with its phase-local conditions. The constituents that
     hold an absent element are fixed at the lower limit where another constituent of their sublattice can take their
-    place (absent_constituents). Where every constituent of a sublattice holds an absent element, either every
+    place (constituents_to_fix). Where every constituent of a sublattice holds an absent element, either every
     configuration of the phase holds it, and the phase cannot form, or a site ratio of zero removes it from the phase,
     for example the cations of an ionic liquid of neutral species. The site ratios vary only where the moles are not
     linear in the site fractions. Then the constituents that the moles of that absent element depend on, for example
@@ -48,7 +48,7 @@ def phase_absence(PhaseRecord phase_record, const int[::1] absent_elements, doub
     """
     cdef int i, j, k
     cdef int num_dof = phase_record.num_statevars + phase_record.phase_dof
-    fixed = np.asarray(absent_constituents(phase_record, absent_elements))
+    fixed = np.asarray(constituents_to_fix(phase_record, absent_elements))
     unfixable = sorted({absent_elements[k] for i in range(phase_record.phase_dof) for k in range(absent_elements.shape[0])
                         if not fixed[i] and phase_record.constituent_holds_element[i, absent_elements[k]]})
     can_form = len(unfixable) == 0 or not phase_record.linear_moles

@@ -43,7 +43,7 @@ def _fraction_row(key, value: float, numerator: np.ndarray, denominator: np.ndar
     """
     The row of the condition `key` = value on a fraction, (numerator - value * denominator) . x = 0, with its
     right-hand side and name. The mole fraction of one element among all atoms is numerator . x = value, so that
-    the problem can use the balance of a dependent element. A row with coefficients of one sign has no
+    the problem can use the balance of the dependent component. A row with coefficients of one sign has no
     composition of the elements and raises a ConditionError.
     """
     plain = np.all(denominator == 1) and sorted(numerator)[-2:] == [0, 1]
