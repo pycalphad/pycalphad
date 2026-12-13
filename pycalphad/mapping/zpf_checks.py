@@ -4,10 +4,9 @@ import logging
 import numpy as np
 
 from pycalphad import variables as v
-from pycalphad.core.constants import COMP_DIFFERENCE_TOL
 from pycalphad.core.composition_set import CompositionSet
 
-from pycalphad.mapping.primitives import ZPFLine, Point, ZPFState
+from pycalphad.mapping.primitives import ZPFLine, Point, ZPFState, NEAR_STATE_TOL
 import pycalphad.mapping.utils as map_utils
 import pycalphad.mapping.zpf_equilibrium as zeq
 
@@ -588,7 +587,7 @@ def check_similar_phase_composition(zpf_line: ZPFLine, step_results: tuple[Point
             if comp_sets[i].phase_record.phase_name != comp_sets[j].phase_record.phase_name:
                 continue
             diff = np.asarray(comp_sets[i].X) - np.asarray(comp_sets[j].X)
-            same_comp = np.allclose(diff, 0, atol=10*COMP_DIFFERENCE_TOL)
+            same_comp = np.allclose(diff, 0, atol=NEAR_STATE_TOL)
             crossed = len(prev_comp_sets) == len(comp_sets) and np.dot(diff, np.asarray(prev_comp_sets[i].X) - np.asarray(prev_comp_sets[j].X)) < 0
             retraces = kwargs["tielines_in_plane"] or not (comp_sets[i].fixed or comp_sets[j].fixed)
             if (same_comp or crossed) and retraces:

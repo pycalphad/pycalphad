@@ -14,10 +14,10 @@ from pycalphad.core.problem import EquilibriumProblem
 from pycalphad.core.global_minimization import find_candidates, same_state
 from pycalphad.core.compset_refinement import refine
 from pycalphad.core.constants import STARTING_GRID_DENSITY, STARTING_GRID_LINE_POINTS
-from pycalphad.core.constants import COMP_DIFFERENCE_TOL, MIN_DRIVING_FORCE
+from pycalphad.core.constants import MIN_DRIVING_FORCE
 from pycalphad.property_framework.computed_property import JanssonDerivative
 
-from pycalphad.mapping.primitives import Node, Point
+from pycalphad.mapping.primitives import Node, Point, NEAR_STATE_TOL
 import pycalphad.mapping.utils as map_utils
 
 _log = logging.getLogger(__name__)
@@ -263,7 +263,7 @@ def _detect_degenerate_phase(comp_sets: list[CompositionSet], new_cs: Compositio
         if new_cs.phase_record.phase_name != cs.phase_record.phase_name:
             continue
 
-        if np.allclose(cs.dof[num_sv:], new_cs.dof[num_sv:], atol=10*COMP_DIFFERENCE_TOL):
+        if np.allclose(cs.dof[num_sv:], new_cs.dof[num_sv:], atol=NEAR_STATE_TOL):
             return False
     return True
     
