@@ -11,7 +11,7 @@ from runtype.pytypes import Dict, List, Sequence, SumType, Mapping, NoneType
 from pycalphad.property_framework.computed_property import JanssonDerivative
 import pycalphad.variables as v
 from pycalphad.core.utils import unpack_species, unpack_condition, unpack_phases, filter_phases, instantiate_models
-from pycalphad import calculate
+from pycalphad.core.calculate import starting_grids
 from pycalphad.core.starting_point import starting_point
 from pycalphad.codegen.phase_record_factory import PhaseRecordFactory
 from pycalphad.core.global_minimization import _solve_eq_at_conditions
@@ -22,7 +22,6 @@ from pycalphad.model import Model
 from pycalphad.io.database import Database
 from pycalphad.variables import Species, StateVariable
 from pycalphad.core.conditions import Conditions, ConditionError
-from pycalphad.core.constants import STARTING_GRID_DENSITY, STARTING_GRID_LINE_POINTS
 from pycalphad.property_framework import ComputableProperty, as_property
 from pycalphad.property_framework.units import as_quantity, Q_, to_display_units
 
@@ -349,26 +348,11 @@ class Workspace:
     def recompute(self):
         # Assumes implementation units from this point
         unitless_conds = OrderedDict((key, as_quantity(key, value).to(key.implementation_units).magnitude) for key, value in self.conditions.items())
-        str_conds = OrderedDict((str(key), value) for key, value in unitless_conds.items())
-        local_conds = {key: as_quantity(key, value).to(key.implementation_units).magnitude
-                       for key, value in self.conditions.items()
-                       if getattr(key, 'phase_name', None) is not None}
         state_variables = self.phase_record_factory.state_variables
         self.phase_record_factory.update_parameters(self.parameters.unwrap())
-
-        # 'calculate' accepts conditions through its keyword arguments
-        grid_opts = self.calc_opts.copy()
-        statevar_strings = [str(x) for x in state_variables]
-        grid_opts.update({key: value for key, value in str_conds.items() if key in statevar_strings})
-
-        grid_opts.setdefault('pdens', STARTING_GRID_DENSITY)
-        grid_opts.setdefault('grid_points', STARTING_GRID_LINE_POINTS)
-
-        grid = calculate(self.database, self.components, self.phases, model=self.models.unwrap(), fake_points=True,
-                        phase_records=self.phase_record_factory, output='GM', parameters=self.parameters.unwrap(),
-                        to_xarray=False, conditions=local_conds, **grid_opts)
-        properties = starting_point(unitless_conds, state_variables, self.phase_record_factory, grid)
-        return _solve_eq_at_conditions(properties, self.phase_record_factory, grid,
+        grids = starting_grids(self.models.unwrap(), self.phase_record_factory, unitless_conds, self.calc_opts.unwrap())
+        properties = starting_point(unitless_conds, state_variables, self.phase_record_factory, grids)
+        return _solve_eq_at_conditions(properties, self.phase_record_factory, grids,
                                        list(unitless_conds.keys()), state_variables,
                                        self.verbose, solver=self.solver)
 

@@ -21,7 +21,8 @@ from pycalphad.core.utils import endmember_matrix, extract_parameters, \
     get_pure_elements, filter_phases, instantiate_models, point_sample, \
     unpack_species, unpack_condition, unpack_kwarg
 from pycalphad.core.constants import MIN_SITE_FRACTION, MAX_ENDMEMBER_PAIRS, MAX_EXTRA_POINTS, ALLOWED_NET_CHARGE, \
-    FICTITIOUS_ENERGY
+    FICTITIOUS_ENERGY, STARTING_GRID_DENSITY, STARTING_GRID_LINE_POINTS
+from pycalphad.core.grid import Grid
 
 
 def _jacobian_from_constraints(constraints, variables):
@@ -190,6 +191,66 @@ def _sample_phase_constitution(model, sampler, fixed_grid, pdens, phase_local_co
     # Ensure that points has the correct dimensions and dtype
     points = np.atleast_2d(np.asarray(points, dtype=np.float64))
     return points
+
+
+def _phase_points(mod, phase_records, phase_local_conditions, sampler, fixed_grid, pdens):
+    """
+    Site fractions of the configurations of a phase (_sample_phase_constitution), with leading dimensions for the values
+    of the phase-local conditions, a dict of each condition to its values.
+    """
+    plc_shape = tuple(len(values) for values in phase_local_conditions.values())
+    collected_points_arrays = []
+    for index in np.ndindex(plc_shape):
+        if len(index) == 0:
+            break
+        # The values of the phase-local conditions of this phase at the index
+        cur_phase_local_conditions = {key: values[idx] for idx, (key, values) in zip(index, phase_local_conditions.items())
+                                      if key.phase_name == mod.phase_name}
+        constraints = phase_local_constraints(mod, cur_phase_local_conditions, phase_records)
+        collected_points_arrays.append(_sample_phase_constitution(mod, sampler, fixed_grid, pdens, constraints))
+    if len(collected_points_arrays) == 0:
+        return _sample_phase_constitution(mod, sampler, fixed_grid, pdens, {})
+    # Assumes all points arrays for this phase will be the same shape (no zero-solutions)
+    return np.array(collected_points_arrays).reshape(plc_shape + collected_points_arrays[0].shape)
+
+
+def starting_grids(models, phase_records, conditions, calc_opts=None):
+    """
+    The grids of the starting points of an equilibrium calculation under the conditions, a dict of each condition to its
+    values. The grids are by the index of the values of the phase-local conditions, then of the state variables, each in
+    the order of their names. calc_opts are the options 'pdens', 'points', 'sampler' and 'grid_points' of calculate,
+    with the defaults of an equilibrium calculation.
+    """
+    calc_opts = dict(calc_opts or {})
+    pdens_dict = unpack_kwarg(calc_opts.pop('pdens', STARTING_GRID_DENSITY), default_arg=STARTING_GRID_DENSITY)
+    points_dict = unpack_kwarg(calc_opts.pop('points', None), default_arg=None)
+    sampler_dict = unpack_kwarg(calc_opts.pop('sampler', None), default_arg=None)
+    fixedgrid_dict = unpack_kwarg(calc_opts.pop('grid_points', STARTING_GRID_LINE_POINTS),
+                                  default_arg=STARTING_GRID_LINE_POINTS)
+    phase_local_conditions = {key: unpack_condition(value) for key, value in sorted(conditions.items(), key=str)
+                              if getattr(key, 'phase_name', None) is not None}
+    state_variables = [statevar for statevar in phase_records.state_variables if statevar in conditions]
+    if len(state_variables) < len(phase_records.state_variables):
+        raise ConditionError(f'The starting grid needs the state variables {phase_records.state_variables} as conditions')
+    if len(phase_records.keys()) == 0:
+        raise ConditionError('None of the phases of the calculation are active')
+    plc_shape = tuple(len(values) for values in phase_local_conditions.values())
+    phase_points = {name: points_dict[name] if points_dict[name] is not None else
+                    _phase_points(models[name], phase_records, phase_local_conditions,
+                                  sampler_dict[name] or point_sample, fixedgrid_dict[name], pdens_dict[name])
+                    for name in sorted(phase_records.keys())}
+    grids = {}
+    for plc_index in np.ndindex(plc_shape):
+        configurations = {}
+        for name, points in phase_points.items():
+            points = np.atleast_2d(points)
+            configurations[name] = points[plc_index] if points.ndim > 2 else points
+        base = Grid(phase_records, configurations)
+        statevar_values = [np.atleast_1d(conditions[statevar]) for statevar in state_variables]
+        for statevar_index in np.ndindex(tuple(len(values) for values in statevar_values)):
+            grids[plc_index + statevar_index] = base.at([values[idx] for idx, values in zip(statevar_index,
+                                                                                            statevar_values)])
+    return grids
 
 
 def _repeated(array, shape):
@@ -488,37 +549,14 @@ def calculate(dbf, comps, phases, mode=None, output='GM', fake_points=False, bro
                                   for key, value in sorted(conditions.items(), key=lambda x: str(x[0]))
                                   if isinstance(key, v.StateVariable) and hasattr(key, 'phase_name')}
     str_phase_local_conditions = {str(k): v for k, v in phase_local_conditions.items()}
-    plc_shape = tuple(len(x) for x in phase_local_conditions.values())
-    # TODO: move state variable conditions into conditions dict
 
     for phase_name in sorted(active_phases):
         mod = models[phase_name]
         phase_record = phase_records[phase_name]
         points = points_dict[phase_name]
         if points is None:
-            collected_points_arrays = []
-            for index in np.ndindex(plc_shape):
-                if len(index) == 0:
-                    break
-                cur_phase_local_conditions = OrderedDict(zip(phase_local_conditions.keys(),
-                                                             [b[a]
-                                                              for a, b in zip(index, phase_local_conditions.values())]))
-                # Filter down to PLCs that are for this phase
-                cur_phase_local_conditions = {k: v for k, v in cur_phase_local_conditions.items()
-                                              if k.phase_name == phase_name}
-                constraints = phase_local_constraints(mod, cur_phase_local_conditions, phase_records)
-                cur_points = _sample_phase_constitution(mod, sampler_dict[phase_name] or point_sample,
-                                                        fixedgrid_dict[phase_name], pdens_dict[phase_name], constraints)
-                # Collect all points arrays for all PLCs
-                collected_points_arrays.append(cur_points)
-            if len(collected_points_arrays) == 0:
-                # No phase-local conditions, can use standard approach
-                points = _sample_phase_constitution(mod, sampler_dict[phase_name] or point_sample,
-                                                    fixedgrid_dict[phase_name], pdens_dict[phase_name],
-                                                    {})
-            else:
-                # Assumes all points arrays for this phase will be the same shape (no zero-solutions)
-                points = np.array(collected_points_arrays).reshape(plc_shape + collected_points_arrays[0].shape)
+            points = _phase_points(mod, phase_records, phase_local_conditions, sampler_dict[phase_name] or point_sample,
+                                   fixedgrid_dict[phase_name], pdens_dict[phase_name])
         points = np.atleast_2d(points)
 
         fp = fake_points and (phase_name == sorted(active_phases)[0])

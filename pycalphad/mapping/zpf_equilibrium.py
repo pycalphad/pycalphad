@@ -3,7 +3,10 @@ import logging
 
 import numpy as np
 
-from pycalphad import calculate, variables as v
+from pycalphad import variables as v
+from pycalphad.core.calculate import _sample_phase_constitution
+from pycalphad.core.grid import Grid
+from pycalphad.core.utils import point_sample
 from pycalphad.core.solver import Solver
 from pycalphad.core.composition_set import CompositionSet
 from pycalphad.core.global_minimization import CandidateSearch
@@ -146,6 +149,16 @@ def update_equilibrium_with_new_conditions(point: Point, new_conditions: dict[v.
     new_point = Point(new_conditions, np.array(results.chemical_potentials), [cs for cs in comp_sets if cs.fixed], [cs for cs in comp_sets if not cs.fixed])
     return new_point, orig_cs
 
+def _grid(system_info: dict, pdens: int):
+    "The grid of the global minimum check, sampled once for each density as the starting grid of an equilibrium calculation."
+    grids = system_info.setdefault("grids", {})
+    if pdens not in grids:
+        models = system_info["models"]
+        grids[pdens] = Grid(system_info["phase_records"],
+                            {name: _sample_phase_constitution(models[name], point_sample, STARTING_GRID_LINE_POINTS, pdens, {})
+                             for name in system_info["phase_records"].keys()})
+    return grids[pdens]
+
 def _find_global_min_cs(point: Point, system_info: dict, pdens = None, tol = 1e-5, known = ()):
     """
     The composition set that an equilibrium calculation would add to the point, if any. The candidates are the grid
@@ -173,12 +186,7 @@ def _find_global_min_cs(point: Point, system_info: dict, pdens = None, tol = 1e-
 
     None : if no composition set was found below the current chemical potential hyperplane
     """
-    models = system_info["models"]
     phase_records = system_info["phase_records"]
-    state_conds = {str(key): point.global_conditions[key] for key in point.global_conditions if map_utils.is_state_variable(key)}
-    grid = calculate(system_info["dbf"], system_info["comps"], system_info["phases"], model=models, phase_records=phase_records,
-                     output="GM", to_xarray=False, pdens=STARTING_GRID_DENSITY if pdens is None else pdens,
-                     grid_points=STARTING_GRID_LINE_POINTS, **state_conds)
     chemical_potentials = np.array(np.atleast_1d(np.squeeze(point.chemical_potentials)), dtype=np.float64)
     composition_sets = list(point.stable_composition_sets)
     absent_elements = system_info.get("absent_elements", np.zeros(0, dtype=np.int32))
@@ -188,8 +196,9 @@ def _find_global_min_cs(point: Point, system_info: dict, pdens = None, tol = 1e-
         cs.update(known_cs.dof[len(state_variables):], 0.0, state_variables)
         refine(cs, chemical_potentials, absent_elements)
         composition_sets.append(cs)
-    CandidateSearch(phase_records, grid, (0,) * (grid.GM.ndim - 1), state_variables, {}, absent_elements,
-                    {}).add_candidates(composition_sets, chemical_potentials)
+    grid = _grid(system_info, STARTING_GRID_DENSITY if pdens is None else pdens).at(state_variables)
+    CandidateSearch(phase_records, grid, state_variables, {}, absent_elements, {}).add_candidates(composition_sets,
+                                                                                                chemical_potentials)
     cs = None
     dG = 0
     for test_cs in composition_sets[len(point.stable_composition_sets):]:

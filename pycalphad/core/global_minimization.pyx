@@ -10,6 +10,7 @@ cimport numpy as np
 cimport cython
 from libc.math cimport INFINITY
 from pycalphad.core.composition_set cimport CompositionSet
+from pycalphad.core.grid cimport Grid
 from pycalphad.core.compset_refinement import CompsetState, refine
 from pycalphad.core.conditions import Conditions
 from pycalphad.core.condition_rows import equilibrium_problem
@@ -117,10 +118,9 @@ cdef class CandidateSearch:
     Parameters
     ----------
     phase_records : PhaseRecordFactory
-    grid : LightDataset or None
-        The grid of the starting point. None if there is no grid, for example for lower_hull(with_grid=False) alone.
-    grid_index : tuple of int
-        The index of the point in the grid, by the phase-local conditions and the state variables of the conditions
+    grid : Grid or None
+        The grid of the starting point, at the state variables of the point. None if there is no grid, for example for
+        lower_hull(with_grid=False) alone.
     state_variables : ndarray
         The values of the state variables of the point
     conditions : dict
@@ -133,18 +133,17 @@ cdef class CandidateSearch:
         True if the energies of the grid are at the state variables of the point. False if a state variable is free.
         Then the grid points do not have a lower convex hull at the conditions.
     """
-    cdef readonly object phase_records, grid
-    cdef readonly tuple grid_index
+    cdef readonly object phase_records
+    cdef readonly Grid grid
     cdef readonly double[::1] state_variables
     cdef readonly const int[::1] absent_elements
     cdef readonly dict phase_local_conditions, work, last_searches
     cdef readonly bint grid_at_state_variables, verbose
 
-    def __init__(self, phase_records, grid, grid_index, state_variables, conditions, absent_elements, work,
+    def __init__(self, phase_records, grid, state_variables, conditions, absent_elements, work,
                  grid_at_state_variables=True, verbose=False):
         self.phase_records = phase_records
         self.grid = grid
-        self.grid_index = tuple(grid_index)
         self.state_variables = state_variables
         self.phase_local_conditions = {key: value for key, value in conditions.items()
                                        if getattr(key, 'phase_name', None) is not None}
@@ -180,10 +179,10 @@ cdef class CandidateSearch:
         potential. A phase is searched again only if the largest driving force of its last search plus the largest
         increase of a chemical potential since that search is at least MIN_DRIVING_FORCE.
         """
-        cdef const double[:, ::1] compositions = self.grid.X[(*self.grid_index, Ellipsis)]
-        cdef const double[:, ::1] site_fractions = self.grid.Y[(*self.grid_index, Ellipsis)]
+        cdef const double[:, ::1] compositions = self.grid.compositions
+        cdef const double[:, ::1] site_fractions = self.grid.site_fractions
         cdef double[::1] driving_forces = np.dot(compositions, chemical_potentials) - candidate_energies(
-            np.asarray(compositions), self.grid.GM[(*self.grid_index, Ellipsis)], np.asarray(self.absent_elements))
+            np.asarray(compositions), self.grid.energies, np.asarray(self.absent_elements))
         cdef double largest
         cdef bint added = False
         cdef dict rises = {}
@@ -217,7 +216,7 @@ cdef class CandidateSearch:
         cdef bint added = False
         cdef int NUM_MINIMA = 2
         cdef int MAX_STARTS = 4
-        phase_indices = self.grid.attrs['phase_indices'].get(phase_name, slice(0, 0))
+        phase_indices = self.grid.phase_slices.get(phase_name, slice(0, 0))
         for _ in range(MAX_STARTS):
             if len(minima) == NUM_MINIMA:
                 break
@@ -261,7 +260,7 @@ cdef class CandidateSearch:
         # first simplex
         other_points = [(np.eye(num_comps), np.full(num_comps, FICTITIOUS_ENERGY))]
         if with_grid:
-            other_points.append((self.grid.X[(*self.grid_index, Ellipsis)], self.grid.GM[(*self.grid_index, Ellipsis)]))
+            other_points.append((self.grid.compositions, self.grid.energies))
         for compositions, energies in other_points:
             num_points = len(energies)
             fractions = np.zeros(num_comps + 1)
@@ -289,9 +288,9 @@ cdef class CandidateSearch:
             compset.NP = system_amount * fractions[simplex == num_points + idx].sum()
         for idx, fraction in zip(simplex, fractions):
             if num_comps <= idx < num_points:
-                phase_name = str(self.grid.Phase[(*self.grid_index, idx)])
+                phase_name = self.grid.phase_name(idx)
                 num_dof = self.phase_records[phase_name].phase_dof
-                compset = self.new_composition_set(phase_name, self.grid.Y[(*self.grid_index, idx, slice(0, num_dof))],
+                compset = self.new_composition_set(phase_name, self.grid.site_fractions[idx, :num_dof],
                                                    system_amount * fraction)
                 refine(compset, chemical_potentials, rows.absent_element_indices, self.work[phase_name])
                 composition_sets.append(compset)
@@ -421,7 +420,7 @@ def write_equilibrium(properties, tuple index, list composition_sets, chemical_p
         properties.GM[index] += compset.NP * compset.energy / system_amount
 
 
-def _solve_eq_at_conditions(properties, phase_records, grid, conds_keys, state_variables, verbose, solver=None):
+def _solve_eq_at_conditions(properties, phase_records, grids, conds_keys, state_variables, verbose, solver=None):
     """
     Compute equilibrium for the given conditions.
     This private function is meant to be called from a worker subprocess.
@@ -434,8 +433,8 @@ def _solve_eq_at_conditions(properties, phase_records, grid, conds_keys, state_v
         Will be modified! Thermodynamic properties and conditions.
     phase_records : dict of PhaseRecord
         Details on phase callables.
-    grid : Dataset
-        Sample of energy landscape of the system.
+    grids : dict of Grid
+        The grids at the values of the phase-local conditions and of the state variables (calculate.starting_grids)
     conds_keys : List[v.StateVariable]
         List of conditions sorted in dimension order.
     state_variables : List[v.StateVariable]
@@ -454,7 +453,7 @@ def _solve_eq_at_conditions(properties, phase_records, grid, conds_keys, state_v
     cdef np.ndarray[ndim=1, dtype=np.float64_t] chemical_potentials
     cdef CandidateSearch search
     iter_solver = solver if solver is not None else Solver(verbose=verbose, remove_metastable=True)
-    str_state_variables = [str(k) for k in state_variables if str(k) in grid.coords.keys()]
+    str_state_variables = [str(k) for k in state_variables if k in conds_keys]
     grid_at_state_variables = len(str_state_variables) == len(state_variables)
     it = np.nditer(properties.GM, flags=['multi_index'])
     work = {}  # phase name -> CompsetState, reused for every refinement of the phase
@@ -471,7 +470,7 @@ def _solve_eq_at_conditions(properties, phase_records, grid, conds_keys, state_v
         chemical_potentials = properties.MU[it.multi_index]
         rows = equilibrium_problem(cur_conds, phase_records)
         chemical_potentials[np.asarray(rows.fixed_chempot_indices)] = rows.fixed_chempot_values
-        search = CandidateSearch(phase_records, grid, grid_index, state_variable_values, cur_conds,
+        search = CandidateSearch(phase_records, grids[tuple(grid_index)], state_variable_values, cur_conds,
                                  rows.absent_element_indices, work, grid_at_state_variables, verbose)
         composition_sets = starting_composition_sets(properties, it.multi_index, search, chemical_potentials, cur_conds,
                                                      not iter_solver.ignore_convergence)

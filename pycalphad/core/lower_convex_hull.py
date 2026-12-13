@@ -50,15 +50,15 @@ def potential_basis(rows: EquilibriumProblem, chemical_potentials: np.ndarray) -
     return basis, potentials, np.array(sorted(fixed), dtype=np.uintp)
 
 
-def lower_convex_hull(global_grid, state_variables, conds_keys, phase_record_factory, result_array):
+def lower_convex_hull(grids, state_variables, conds_keys, phase_record_factory, result_array):
     """
     Find the simplices on the lower convex hull satisfying the specified
     conditions in the result array.
 
     Parameters
     ----------
-    global_grid : Dataset
-        A sample of the energy surface of the system.
+    grids : dict of Grid
+        The grids at the values of the phase-local conditions and of the state variables (calculate.starting_grids)
     state_variables : List[v.StateVariable]
         A list of the state variables (e.g., P, T) used in this calculation.
     conds_keys : List
@@ -94,10 +94,6 @@ def lower_convex_hull(global_grid, state_variables, conds_keys, phase_record_fac
     result_array_X_values = result_array.X
     result_array_Y_values = result_array.Y
     result_array_Phase_values = result_array.Phase
-    global_grid_GM_values = global_grid.GM
-    global_grid_X_values = global_grid.X
-    global_grid_Y_values = global_grid.Y
-    global_grid_Phase_values = global_grid.Phase
     num_comps = len(result_array.coords['component'])
 
     basis_compositions = {}
@@ -118,9 +114,10 @@ def lower_convex_hull(global_grid, state_variables, conds_keys, phase_record_fac
                 # free state variable
                 grid_index.append(0)
         grid_index = tuple(grid_index)
+        grid = grids[grid_index]
 
-        idx_global_grid_X_values = global_grid_X_values[grid_index]
-        idx_global_grid_GM_values = global_grid_GM_values[grid_index]
+        idx_global_grid_X_values = grid.compositions
+        idx_global_grid_GM_values = grid.energies
         idx_result_array_MU_values = result_array_MU_values[it.multi_index]
         point_conds = {conds_keys[str_conds_keys.index(str_cond_key)]: result_array.coords[str_cond_key][primary_index[coord_idx]]
                        for coord_idx, str_cond_key in enumerate(sorted(result_array.coords.keys())) if str_cond_key in str_conds_keys}
@@ -162,10 +159,11 @@ def lower_convex_hull(global_grid, state_variables, conds_keys, phase_record_fac
                            idx_result_array_NP_values, idx_result_array_points_values)
         # Copy phase values out
         points = result_array_points_values[it.multi_index]
-        result_array_Phase_values[it.multi_index][:num_comps] = global_grid_Phase_values[grid_index].take(points, axis=0)[:num_comps]
-        result_array_X_values[it.multi_index][:num_comps] = global_grid_X_values[grid_index].take(points, axis=0)[:num_comps]
-        result_array_Y_values[it.multi_index][:num_comps,:global_grid_Y_values.shape[-1]] = \
-            global_grid_Y_values[grid_index].take(points, axis=0)[:num_comps]
+        result_array_Phase_values[it.multi_index][:num_comps] = [grid.phase_name(point) or '_FAKE_'
+                                                                 for point in points[:num_comps]]
+        result_array_X_values[it.multi_index][:num_comps] = grid.compositions.take(points, axis=0)[:num_comps]
+        result_array_Y_values[it.multi_index][:num_comps,:grid.site_fractions.shape[-1]] = \
+            grid.site_fractions.take(points, axis=0)[:num_comps]
         # Special case: Sometimes fictitious points slip into the result
         if '_FAKE_' in result_array_Phase_values[it.multi_index]:
             new_energy = 0.
@@ -178,7 +176,7 @@ def lower_convex_hull(global_grid, state_variables, conds_keys, phase_record_fac
                     result_array_Y_values[midx] = np.nan
                     idx_result_array_NP_values[idx] = np.nan
                 else:
-                    new_energy += idx_result_array_NP_values[idx] * global_grid.GM[np.index_exp[grid_index + (points[idx],)]]
+                    new_energy += idx_result_array_NP_values[idx] * grid.energies[points[idx]]
                     molesum += idx_result_array_NP_values[idx]
             if molesum != 0:
                 result_array_GM_values[it.multi_index] = new_energy / molesum

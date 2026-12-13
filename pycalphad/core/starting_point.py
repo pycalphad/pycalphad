@@ -35,7 +35,7 @@ def global_min_is_possible(conditions, state_variables):
     return global_min
 
 
-def starting_point(conditions, state_variables, phase_records, grid):
+def starting_point(conditions, state_variables, phase_records, grids):
     """
     Find a starting point for the solution using a sample of the system energy surface.
 
@@ -47,9 +47,8 @@ def starting_point(conditions, state_variables, phase_records, grid):
         A list of the state variables (e.g., N, P, T) used in this calculation.
     phase_records : dict
         Mapping of phase names (strings) to PhaseRecords.
-    grid : Dataset
-        A sample of the energy surface of the system. The sample should at least
-        cover the same state variable space as specified in the conditions.
+    grids : dict of Grid
+        The grids at the values of the phase-local conditions and of the state variables (calculate.starting_grids)
 
     Returns
     -------
@@ -101,7 +100,7 @@ def starting_point(conditions, state_variables, phase_records, grid):
     result = LightDataset(ds_vars, coords=coord_dict, attrs={'engine': 'pycalphad %s' % pycalphad_version})
 
     if global_min_enabled:
-        result = lower_convex_hull(grid, state_variables, sorted(conditions.keys(), key=str), phase_records, result)
+        result = lower_convex_hull(grids, state_variables, sorted(conditions.keys(), key=str), phase_records, result)
     else:
         raise NotImplementedError('Conditions not yet supported')
 

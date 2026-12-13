@@ -8,7 +8,8 @@ try:
 except ImportError:
     from typing_extensions import deprecated
 import numpy as np
-from pycalphad import calculate, variables as v
+from pycalphad import variables as v
+from pycalphad.core.calculate import starting_grids
 from pycalphad.codegen.phase_record_factory import PhaseRecordFactory
 from pycalphad.core.global_minimization import _solve_eq_at_conditions
 from pycalphad.core.workspace import _adjust_conditions
@@ -117,9 +118,8 @@ def map_binary(dbf, comps, phases, conds, eq_kwargs=None, calc_kwargs=None,
         eq_conds = deepcopy(curr_conds)
         Xmax_visited = 0.0
         hull_time = time.time()
-        grid = calculate(dbf, comps, phases, fake_points=True, output='GM',
-                         T=T, P=unitless_conds[v.P], N=1, model=models,
-                         parameters=parameters, to_xarray=False, **calc_kwargs)
+        grid = starting_grids(models, prxs, {v.T: [float(T)], v.P: unitless_conds[v.P]},
+                              {'pdens': 2000, 'grid_points': True, **calc_kwargs})
         hull = starting_point(eq_conds, statevars, prxs, grid)
         convex_hull_time += time.time() - hull_time
         convex_hulls_calculated += 1
