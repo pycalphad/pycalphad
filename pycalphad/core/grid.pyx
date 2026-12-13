@@ -12,7 +12,7 @@ cdef class Grid:
     Configurations of each phase, the first after one fictitious point for each element, with their mole fractions and,
     after `at`, their Gibbs energies per mole of atoms at given state variables. The fictitious points are the pure
     elements at FICTITIOUS_ENERGY, above every phase, and they make the first simplex of a lower convex hull. The
-    configurations do not change, but more can be added between calculations (add).
+    configurations do not change.
 
     Parameters
     ----------
@@ -58,14 +58,6 @@ cdef class Grid:
         self.site_fractions = np.concatenate(site_fractions)
         self.compositions = np.concatenate(compositions)
         self.point_phases = np.concatenate(point_phases)
-
-    def add(self, str phase_name, site_fractions):
-        "Add configurations of a phase. The grid must not be in use by a calculation."
-        points = np.atleast_2d(np.asarray(site_fractions, dtype=np.float64))
-        self.configurations[phase_name] = np.concatenate([self.configurations[phase_name], points])
-        self._arrange()
-        if self.state_variables is not None:
-            self.energies = self._energies(self.state_variables)
 
     def at(self, state_variables):
         "The grid with the energies of its configurations at the state variables. The arrays of points are shared."

@@ -22,14 +22,6 @@ from pycalphad.core.tolerances cimport MIN_DRIVING_FORCE, COMPOSITION_RESOLUTION
     POTENTIAL_SCALE, NEWTON_RTOL, ALLOWED_PHASE_RESIDUAL, BACKTRACKING_FACTOR, SUFFICIENT_DECREASE, SUM_RTOL
 
 
-cdef class Solution:
-    "The solution of the equilibrium system at one state (solve_state), and the residuals of that state."
-    cdef double[::1] x  # the changes of the unknowns of the equilibrium system (equilibrium_system_size)
-    cdef double largest_internal_step  # the largest Newton step of a site fraction, relative to the site fraction
-    cdef double largest_phase_residual  # the largest distance of a stable composition set from the hyperplane
-    cdef double[::1] unreached_distances  # the distances of the stable composition sets that the solution leaves
-
-
 cdef bint held_by_stable_compset(LocalEquilibriumState state, int el) noexcept:
     "Whether a stable composition set holds more of the element than the lower limit of its site fractions leaves"
     cdef CompositionSetWork csst
@@ -68,7 +60,7 @@ cdef bint undetermined_potentials_add_nothing(EquilibriumProblem problem, LocalE
     return True
 
 
-cdef bint check_convergence(EquilibriumProblem problem, LocalEquilibriumState state, Solution solution):
+cdef bint check_convergence(EquilibriumProblem problem, LocalEquilibriumState state):
     """
     Whether the state meets the prescribed amounts, and each stable composition set is on the hyperplane of the
     chemical potentials and in internal equilibrium with them, within the tolerances.
@@ -76,8 +68,8 @@ cdef bint check_convergence(EquilibriumProblem problem, LocalEquilibriumState st
     cdef bint mass_residuals_converged = amounts_met(problem, state)
     cdef bint components_present = undetermined_potentials_add_nothing(problem, state)
     return (
-        (solution.largest_internal_step < NEWTON_RTOL) and
-        (solution.largest_phase_residual < ALLOWED_PHASE_RESIDUAL) and
+        (state.work.largest_internal_step < NEWTON_RTOL) and
+        (state.work.largest_phase_residual < ALLOWED_PHASE_RESIDUAL) and
         mass_residuals_converged and components_present
     )
 
@@ -105,14 +97,13 @@ cdef bint minimize(EquilibriumProblem problem, LocalEquilibriumState state, int 
     force. Composition sets leave when their amount runs out (remove_depleted_phase) and enter at convergence
     (add_metastable_phase).
     """
-    cdef Solution solution
     cdef bint converged = False
     cdef size_t iteration
     cdef double step_size
     for iteration in range(max_iterations if state.stable_compset_indices.shape[0] > 0 else 0):
         state.iteration = iteration
-        solution = solve_state(problem, state)
-        if check_convergence(problem, state, solution):
+        solve_state(problem, state)
+        if check_convergence(problem, state):
             if leave_saddle_points(problem, state):
                 continue
             if not add_metastable_phase(problem, state, True):
@@ -121,9 +112,9 @@ cdef bint minimize(EquilibriumProblem problem, LocalEquilibriumState state, int 
                 release_negligible_amounts(problem, state)
                 scale_to_system_amount(problem, state)
                 break
-        elif not (replace_unreachable_phase(problem, state, solution) or remove_depleted_phase(problem, state, solution.x)):
-            step_size = compute_step(problem, state, solution.x)
-            advance_state(problem, state, solution.x, step_size)
+        elif not (replace_unreachable_phase(problem, state) or remove_depleted_phase(problem, state, state.work.step)):
+            step_size = compute_step(problem, state, state.work.step)
+            advance_state(problem, state, state.work.step, step_size)
             if np.sum(state.phase_amt) <= 0 or not merge_composition_sets(problem, state):
                 # The composition sets cannot meet the conditions
                 break
@@ -338,11 +329,11 @@ cdef int write_newton_system(EquilibriumProblem problem, LocalEquilibriumState s
 
 
 @cython.boundscheck(False)
-cdef Solution solve_state(EquilibriumProblem problem, LocalEquilibriumState state):
+cdef void solve_state(EquilibriumProblem problem, LocalEquilibriumState state):
     """
     Solve the linearized equilibrium conditions at the current state (write_newton_system) for the changes of the
     chemical potentials, then of the amounts of the stable composition sets, then of the state variables, in the layout
-    of the equilibrium system (equilibrium_system_size).
+    of the equilibrium system (equilibrium_system_size), into state.work (LocalEquilibriumWork).
     """
     cdef double[::1,:] equilibrium_matrix
     cdef double[::1] equilibrium_soln
@@ -350,50 +341,53 @@ cdef Solution solve_state(EquilibriumProblem problem, LocalEquilibriumState stat
     cdef int num_phase_rows = state.stable_compset_indices.shape[0]
     cdef int num_free_chempots = problem.free_chempot_indices.shape[0]
     cdef int num_free = state.free_stable_compset_indices.shape[0]
-    cdef Solution solution = Solution()
+    cdef double internal_step
+    cdef double[::1] step = np.zeros(equilibrium_system_size(problem, state, num_free))
+    cdef LocalEquilibriumWork work
     state.recompute(problem, curvature_correction=True)
-    solution.largest_internal_step = largest_internal_step(problem, state)
-    solution.x = np.zeros(equilibrium_system_size(problem, state, num_free))
-    size = write_newton_system(problem, state, solution.x)
-    equilibrium_matrix = state.work.matrix
-    equilibrium_soln = state.work.rhs
+    internal_step = largest_internal_step(problem, state)
+    size = write_newton_system(problem, state, step)
+    work = state.work
+    work.step = step
+    work.largest_internal_step = internal_step
+    equilibrium_matrix = work.matrix
+    equilibrium_soln = work.rhs
     # The first rows are the distances of the stable composition sets from the hyperplane, and the last rows the
     # residuals of the fixed combinations of chemical potentials
-    solution.largest_phase_residual = 0
+    work.largest_phase_residual = 0
     for row in range(num_phase_rows):
-        solution.largest_phase_residual = fmax(solution.largest_phase_residual, fabs(equilibrium_soln[row]))
+        work.largest_phase_residual = fmax(work.largest_phase_residual, fabs(equilibrium_soln[row]))
     for row in range(size - problem.chempot_rhs.shape[0], size):
-        solution.largest_phase_residual = fmax(solution.largest_phase_residual, fabs(equilibrium_soln[row]))
+        work.largest_phase_residual = fmax(work.largest_phase_residual, fabs(equilibrium_soln[row]))
     # The changes of the free chemical potentials in units of POTENTIAL_SCALE
     for i in range(num_free_chempots):
         for row in range(size):
             equilibrium_matrix[row, i] *= POTENTIAL_SCALE
-    solution.unreached_distances = np.zeros(num_phase_rows)
+    work.unreached_distances = np.zeros(num_phase_rows)
     for row in range(num_phase_rows):
-        solution.unreached_distances[row] = equilibrium_soln[row]
+        work.unreached_distances[row] = equilibrium_soln[row]
         for i in range(size):
-            state.work.phase_rows[row, i] = equilibrium_matrix[row, i]
+            work.phase_rows[row, i] = equilibrium_matrix[row, i]
     rank = lstsq(&equilibrium_matrix[0,0], size, size, &equilibrium_soln[0], size * DBL_EPSILON)
     # The distances that the solution leaves are rounding error unless the solve dropped a direction of the system.
     # Then the composition sets cannot all be on one hyperplane.
     for row in range(num_phase_rows):
         for i in range(size):
-            solution.unreached_distances[row] -= state.work.phase_rows[row, i] * equilibrium_soln[i]
+            work.unreached_distances[row] -= work.phase_rows[row, i] * equilibrium_soln[i]
     if rank == size:
-        solution.unreached_distances[:] = 0
+        work.unreached_distances[:] = 0
     for i in range(num_free_chempots):
         equilibrium_soln[i] *= POTENTIAL_SCALE
     # The solution in the layout of the equilibrium system
     num_present = problem.present_element_indices.shape[0]
     for i in range(num_free_chempots):
-        solution.x[problem.element_columns[problem.free_chempot_indices[i]]] = equilibrium_soln[i]
+        work.step[problem.element_columns[problem.free_chempot_indices[i]]] = equilibrium_soln[i]
     for i in range(num_free):
-        solution.x[num_present + i] = equilibrium_soln[num_free_chempots + i]
+        work.step[num_present + i] = equilibrium_soln[num_free_chempots + i]
     for i in range(problem.free_statevar_indices.shape[0]):
-        solution.x[num_present + num_phase_rows + problem.free_statevar_indices[i]] = \
+        work.step[num_present + num_phase_rows + problem.free_statevar_indices[i]] = \
             equilibrium_soln[num_free_chempots + num_free + i]
-    bracket_state_variables(problem, state, solution.x)
-    return solution
+    bracket_state_variables(problem, state, work.step)
 
 
 @cython.boundscheck(False)
@@ -698,7 +692,7 @@ cdef int ratio_test(EquilibriumProblem problem, LocalEquilibriumState state, lis
     return leaving_cs_idx
 
 
-cdef bint replace_unreachable_phase(EquilibriumProblem problem, LocalEquilibriumState state, Solution solution):
+cdef bint replace_unreachable_phase(EquilibriumProblem problem, LocalEquilibriumState state):
     """
     If the solution leaves stable composition sets off the hyperplane, their compositions are linearly dependent and
     their energies do not agree with that dependence, for example two phases of a database that describe the same
@@ -710,8 +704,8 @@ cdef bint replace_unreachable_phase(EquilibriumProblem problem, LocalEquilibrium
     cdef double largest_distance = 0
     cdef list stable = list(state.free_stable_compset_indices)
     for i in range(len(stable)):
-        largest_distance = fmax(largest_distance, fabs(solution.unreached_distances[i]))
-        if solution.unreached_distances[i] < solution.unreached_distances[lowest]:
+        largest_distance = fmax(largest_distance, fabs(state.work.unreached_distances[i]))
+        if state.work.unreached_distances[i] < state.work.unreached_distances[lowest]:
             lowest = i
     if largest_distance < ALLOWED_PHASE_RESIDUAL or len(stable) < 2:
         return False

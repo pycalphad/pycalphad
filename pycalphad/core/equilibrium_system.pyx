@@ -212,7 +212,13 @@ cdef class Equilibrium:
 
 
 cdef class LocalEquilibriumWork:
-    "The equilibrium system of a Newton step, its solution and a copy of the rows of the stable composition sets."
+    """
+    The equilibrium system of a Newton step, its solution and a copy of the rows of the stable composition sets. After
+    the solve (minimizer.solve_state), `step` has the changes of the unknowns in the layout of the equilibrium system
+    (equilibrium_system_size), `largest_internal_step` the largest Newton step of a site fraction relative to the site
+    fraction, `largest_phase_residual` the largest distance of a stable composition set from the hyperplane, and
+    `unreached_distances` the distances of the stable composition sets that the step leaves.
+    """
     def __init__(self, int size):
         self.size = size
         self.matrix = np.zeros((size, size), order='F')  # Fortran ordering required by call into lapack

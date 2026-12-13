@@ -21,6 +21,8 @@ cdef class LocalEquilibriumWork:
     cdef double[::1, :] matrix
     cdef double[::1] rhs
     cdef double[:, ::1] phase_rows
+    cdef double[::1] step, unreached_distances
+    cdef double largest_internal_step, largest_phase_residual
 
 cdef LocalEquilibriumWork take_solve_work(int size)
 cdef void release_solve_work(LocalEquilibriumWork work)
