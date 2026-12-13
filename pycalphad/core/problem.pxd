@@ -8,6 +8,7 @@ cdef class PhaseConditions:
     cdef readonly int[::1] site_fraction_indices
     cdef readonly double[::1] site_fraction_values
     cdef readonly int num_conditions
+    cdef readonly bint can_form
 
 cdef class EquilibriumProblem:
     cdef readonly int num_statevars, num_elements
@@ -18,6 +19,7 @@ cdef class EquilibriumProblem:
     cdef readonly double[::1] balance_rhs
     cdef readonly tuple condition_names
     cdef readonly int[::1] fixed_chempot_indices, free_chempot_indices, absent_element_indices
+    cdef readonly int[::1] present_element_indices, element_columns
     cdef readonly double[::1] fixed_chempot_values
     cdef readonly int[::1] fixed_statevar_indices, free_statevar_indices
     cdef readonly double[::1] fixed_statevar_values

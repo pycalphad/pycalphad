@@ -11,8 +11,7 @@ from libc.math cimport INFINITY
 from pycalphad.core.composition_set cimport CompositionSet
 from pycalphad.core.grid cimport Grid
 from pycalphad.core.problem cimport EquilibriumProblem, PhaseConditions
-from pycalphad.core.problem import constituents_holding_absent_elements
-from pycalphad.core.constants import ABSENT_POTENTIAL
+from pycalphad.core.problem import phase_absence
 from pycalphad.core.compset_refinement import refine
 from pycalphad.core.tolerances cimport COMP_DIFFERENCE_TOL, COMPOSITION_RESOLUTION, FICTITIOUS_ENERGY, MIN_DRIVING_FORCE, \
     MIN_PHASE_AMOUNT, NEWTON_RTOL
@@ -162,6 +161,8 @@ cdef class CandidateSearch:
         cdef bint added = False
         cdef dict rises = {}
         for phase_name in self.grid.phase_names:
+            if not self.problem.of_phase(phase_name).can_form:
+                continue
             if phase_name in self.last_searches:
                 largest, potentials = self.last_searches[phase_name]
                 if id(potentials) not in rises:
@@ -228,7 +229,7 @@ cdef class CandidateSearch:
             return True
         chemical_potentials = rows.chemical_potentials()
         coefficients, rhs = rows.of_mole_fractions()
-        fixed_chempot_indices = np.asarray(rows.fixed_chempot_indices).astype(np.uintp)
+        fixed_chempot_indices = hull_fixed_indices(rows)
         # As in the grid, the first points are one fictitious point for each pure component, and these points are the
         # first simplex
         other_points = [(np.eye(num_comps), np.full(num_comps, FICTITIOUS_ENERGY))]
@@ -270,10 +271,17 @@ cdef class CandidateSearch:
         return True
 
 
+cdef object hull_fixed_indices(EquilibriumProblem problem):
+    """
+    The elements whose chemical potentials a hyperplane keeps: the fixed chemical potentials and the absent elements,
+    whose chemical potentials are zero in the calculation, so that the hull is in the space of the other elements.
+    """
+    return np.union1d(problem.fixed_chempot_indices, problem.absent_element_indices).astype(np.uintp)
+
+
 cdef bint at_one_chemical_potential(EquilibriumProblem problem) noexcept:
-    "Whether the conditions fix the chemical potential of one element that is not absent, and no other chemical potential."
-    return problem.chempot_rhs.shape[0] == 0 and \
-        problem.fixed_chempot_indices.shape[0] == problem.absent_element_indices.shape[0] + 1
+    "Whether the conditions fix the chemical potential of one element, and no other chemical potential."
+    return problem.chempot_rhs.shape[0] == 0 and problem.fixed_chempot_indices.shape[0] == 1
 
 
 def equilibrate(list composition_sets, EquilibriumProblem problem, CandidateSearch search):
@@ -290,12 +298,11 @@ def equilibrate(list composition_sets, EquilibriumProblem problem, CandidateSear
     MAX_ROUNDS = 20
     ROUNDS_BEFORE_COMPOSITION_SEARCH = 2
     cdef Equilibrium result
-    potential_conditions = problem.fixed_chempot_indices.shape[0] > problem.absent_element_indices.shape[0] or \
-        problem.chempot_rhs.shape[0] > 0
+    potential_conditions = problem.fixed_chempot_indices.shape[0] > 0 or problem.chempot_rhs.shape[0] > 0
     for round_idx in range(MAX_ROUNDS):
         result = local_equilibrium(composition_sets, problem)
         composition_sets[:] = result.composition_sets
-        chemical_potentials = np.array(result.chemical_potentials)
+        chemical_potentials = problem.internal_potentials(result.chemical_potentials)
         # Composition sets that cannot reach an equilibrium miss a composition set too
         if not (np.all(np.isfinite(chemical_potentials)) and
                 search.add_candidates(composition_sets, chemical_potentials)):
@@ -322,13 +329,11 @@ cdef EquilibriumProblem closed_problem(EquilibriumProblem problem, int element, 
     absent = np.array(problem.absent_element_indices)
     phases = problem.phases
     if mole_fraction == 0:
-        fixed_indices = np.append(fixed_indices, element).astype(np.int32)
-        fixed_values = np.append(fixed_values, ABSENT_POTENTIAL)
         absent = np.append(absent, element).astype(np.int32)
-        phases = {name: PhaseConditions(constituents_holding_absent_elements(phase_record, absent),
-                                        problem.of_phase(name).moles_coefficients,
-                                        problem.of_phase(name).site_fraction_indices,
-                                        problem.of_phase(name).site_fraction_values)
+        # The phase-local conditions of a phase are the first rows of its moles, and the rows of the absence follow
+        phases = {name: phase_absence(phase_record, absent, problem.of_phase(name).moles_coefficients,
+                                      problem.of_phase(name).site_fraction_indices,
+                                      problem.of_phase(name).site_fraction_values)
                   for name, phase_record in grid.phase_records.items()}
     else:
         fractions = np.concatenate([fractions, np.eye(problem.num_elements)[element:element + 1]])
@@ -351,9 +356,8 @@ def at_fixed_chemical_potential(list composition_sets, EquilibriumProblem proble
     POTENTIAL_TOLERANCE = 1e-2  # J/mol
     MINIMUM_COMPOSITION = 1e-10
     cdef CompositionSet compset
-    absent = set(np.asarray(problem.absent_element_indices).tolist())
-    (fixed_idx, element), = [(k, el) for k, el in enumerate(problem.fixed_chempot_indices) if el not in absent]
-    target = problem.fixed_chempot_values[fixed_idx]
+    element = problem.fixed_chempot_indices[0]
+    target = problem.fixed_chempot_values[0]
     plain = [row for row in range(problem.fraction_rhs.shape[0])
              if sorted(problem.fraction_coefficients[row])[-2:] == [0, 1]]
     cdef double lower = MINIMUM_COMPOSITION
@@ -365,10 +369,12 @@ def at_fixed_chemical_potential(list composition_sets, EquilibriumProblem proble
     mole_fraction = float(np.eye(problem.num_elements)[element] @ moles / (np.ones(problem.num_elements) @ moles))
     for _ in range(MAX_STEPS):
         closed = closed_problem(problem, element, mole_fraction, search.grid)
-        if search.grid_at_state_variables:
+        # The candidates are minima under the conditions of the closed problem, which can make the element absent
+        closed_search = CandidateSearch(search.grid, closed)
+        if closed_search.grid_at_state_variables:
             # The composition sets were found at another composition
-            search.lower_hull(composition_sets, closed)
-        result, converged = equilibrate(composition_sets, closed, search)
+            closed_search.lower_hull(composition_sets, closed)
+        result, converged = equilibrate(composition_sets, closed, closed_search)
         residual = target - result.chemical_potentials[element]
         if not converged or abs(residual) < POTENTIAL_TOLERANCE:
             return converged
@@ -387,16 +393,14 @@ def find_candidates(list composition_sets, EquilibriumProblem problem, chemical_
     of the given list are not candidates, nor are candidates in the same state as one of them.
     """
     candidates = list(composition_sets)
-    CandidateSearch(grid, problem).add_candidates(candidates, np.asarray(chemical_potentials, dtype=np.float64))
+    CandidateSearch(grid, problem).add_candidates(candidates, problem.internal_potentials(chemical_potentials))
     return candidates[len(composition_sets):]
 
 
 def candidate_energies(compositions: np.ndarray, energies: np.ndarray, absent_element_indices: np.ndarray) -> np.ndarray:
     """
-    The energies of the points for hyperplane(). The energy is infinite where a point holds an absent element. The
-    fixed chemical potential ABSENT_POTENTIAL of an absent element alone does not keep such a point out of a search
-    that starts from fictitious points with an energy a thousand times larger. The first points are the fictitious
-    points.
+    The energies of the points for hyperplane(). The energy is infinite where a point holds an absent element, which
+    is no part of the calculation. The first points are the fictitious points.
     """
     if len(absent_element_indices) == 0:
         return energies
@@ -416,7 +420,7 @@ def potential_basis(EquilibriumProblem problem, chemical_potentials):
     num_elements = problem.num_elements
     basis = np.eye(num_elements)
     potentials = np.array(chemical_potentials, dtype=np.float64)
-    fixed = [int(idx) for idx in problem.fixed_chempot_indices]
+    fixed = [int(idx) for idx in hull_fixed_indices(problem)]
     for coefficients, rhs in zip(np.asarray(problem.chempot_coefficients), np.asarray(problem.chempot_rhs)):
         coordinates = coefficients @ np.linalg.inv(basis)
         free = [idx for idx in range(num_elements) if idx not in fixed]
@@ -455,8 +459,8 @@ def grid_hull(EquilibriumProblem problem, Grid grid, dict basis_compositions):
                    np.ascontiguousarray(coefficients @ basis.T), rhs, fractions, simplex)
         chemical_potentials = np.linalg.solve(basis, potentials)
     else:
-        hyperplane(grid.compositions, energies, chemical_potentials,
-                   np.asarray(problem.fixed_chempot_indices).astype(np.uintp), coefficients, rhs, fractions, simplex)
+        hyperplane(grid.compositions, energies, chemical_potentials, hull_fixed_indices(problem), coefficients, rhs,
+                   fractions, simplex)
     return chemical_potentials, simplex, fractions
 
 
@@ -499,8 +503,7 @@ cdef Equilibrium global_equilibrium_from(list composition_sets, EquilibriumProbl
         if len(composition_sets) == 0:
             return Equilibrium([], problem, np.full(problem.num_elements, np.nan), False)
     composition_sets = list(composition_sets)
-    if problem.fixed_chempot_indices.shape[0] == problem.absent_element_indices.shape[0] and \
-            problem.chempot_rhs.shape[0] == 0:
+    if problem.fixed_chempot_indices.shape[0] == 0 and problem.chempot_rhs.shape[0] == 0:
         # The refined points of the starting hull have their own hull, and that hull does not need the grid
         search.lower_hull(composition_sets, problem, with_grid=False)
     result, converged = equilibrate(composition_sets, problem, search)

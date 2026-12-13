@@ -13,6 +13,16 @@ import collections
 from collections.abc import Iterable, Mapping, KeysView
 
 
+def potential_sum(chemical_potentials, amounts):
+    """
+    The sum of the chemical potentials times the amounts of the elements, mu . n. The chemical potential of an absent
+    element is -inf and its amount is zero, so its term is zero, as y ln y is zero at y = 0.
+    """
+    chemical_potentials = np.asarray(chemical_potentials, dtype=np.float64)
+    present = np.isfinite(chemical_potentials) | np.isnan(chemical_potentials)
+    return np.dot(np.where(present, chemical_potentials, 0.0), np.asarray(amounts, dtype=np.float64))
+
+
 def sizeof_fmt(num, suffix='B'):
     """
     Human-readable string for a number of bytes.

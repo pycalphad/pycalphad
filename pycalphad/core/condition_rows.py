@@ -4,9 +4,9 @@ The conditions at one point as an EquilibriumProblem, with linear rows over the 
 import numpy as np
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING
-from pycalphad.core.constants import ABSENT_POTENTIAL, COMPOSITION_RESOLUTION
+from pycalphad.core.constants import COMPOSITION_RESOLUTION
 from pycalphad.core.errors import ConditionError
-from pycalphad.core.problem import EquilibriumProblem, PhaseConditions, constituents_holding_absent_elements
+from pycalphad.core.problem import EquilibriumProblem, PhaseConditions, phase_absence
 import pycalphad.variables as v
 
 if TYPE_CHECKING:
@@ -83,7 +83,7 @@ def equilibrium_problem(conds: Mapping, phase_records: "PhaseRecordFactory | Pha
     part of the rows. `phase_records` has the basis of the components, S, with one row over the elements for each
     component. From the `coefficients` of a property, the row of an amount is numerator . n = value and the row of a
     fraction is (numerator - value * denominator) . x = 0. The row of MU(c) = k is S[c] . mu = k. The elements that
-    only components with no amount have get the chemical potential ABSENT_POTENTIAL.
+    only components with no amount are absent, and the absence of each phase is in its PhaseConditions.
     """
     phase_records = getattr(phase_records, 'phase_record_factory', phase_records)
     elements = list(phase_records.nonvacant_elements)
@@ -91,7 +91,7 @@ def equilibrium_problem(conds: Mapping, phase_records: "PhaseRecordFactory | Pha
     basis = np.asarray(phase_records.component_basis)
     conds, absent = without_absent_components(conds, phase_records.basis_components)
     absent_elements, fractions = _absent_elements(phase_records, absent)
-    fixed_chempots = [(el, ABSENT_POTENTIAL) for el in absent_elements]
+    fixed_chempots = []
     amounts, chempots, values = [], [], {}
     system_amount = 1.0
     for key, value in conds.items():
@@ -150,8 +150,6 @@ def phase_conditions(conds: Mapping, phase_records: "PhaseRecordFactory", absent
     phases = {}
     for name in (phase_records.keys() if len(absent_elements) > 0 else local.keys()):
         phase_record = phase_records[name]
-        fixed = constituents_holding_absent_elements(phase_record, np.asarray(absent_elements, dtype=np.int32)) \
-            if len(absent_elements) > 0 else np.zeros(0, dtype=np.int32)
         rows, indices, values = [], [], []
         for key, value in local.get(name, []):
             if isinstance(key, v.SiteFraction):
@@ -162,7 +160,8 @@ def phase_conditions(conds: Mapping, phase_records: "PhaseRecordFactory", absent
             if denominator is None:
                 raise ValueError(f'Unsupported phase-local condition: {key}')
             rows.append(numerator - value * denominator)
-        phases[name] = PhaseConditions(fixed, np.array(rows, dtype=np.float64).reshape(-1, phase_record.num_elements),
-                                       np.array(indices, dtype=np.int32), np.array(values, dtype=np.float64))
+        phases[name] = phase_absence(phase_record, np.asarray(absent_elements, dtype=np.int32),
+                                     np.array(rows, dtype=np.float64).reshape(-1, phase_record.num_elements),
+                                     np.array(indices, dtype=np.int32), np.array(values, dtype=np.float64))
     return phases
 

@@ -819,13 +819,15 @@ cpdef double refine(CompositionSet compset, EquilibriumProblem problem, double[:
     """
     Minimize the Gibbs energy of a composition set over its site fractions at fixed chemical potentials and state
     variables, under the conditions of the problem on its phase (refine_site_fractions). Returns the driving force per
-    mole of atoms, which is positive below the hyperplane. The function changes the composition set.
+    mole of atoms, which is positive below the hyperplane. The function changes the composition set. The chemical
+    potentials of the absent elements, which are no part of the calculation, do not count.
     """
     cdef int num_statevars = compset.phase_record.num_statevars
     cdef double[::1] x = compset.dof
     cdef double driving_force
+    cdef double[::1] potentials = problem.internal_potentials(chemical_potentials)
     cdef CompositionSetWork work = take_work(compset, problem.of_phase(compset.phase_record.phase_name))
-    driving_force = refine_site_fractions(work, compset, x, chemical_potentials, problem.absent_element_indices)
+    driving_force = refine_site_fractions(work, compset, x, potentials, problem.absent_element_indices)
     release_work(work)
     compset.update(x[num_statevars:], compset.NP, x[:num_statevars])
     return driving_force

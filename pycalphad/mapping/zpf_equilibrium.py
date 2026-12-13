@@ -6,6 +6,7 @@ import numpy as np
 from pycalphad import variables as v
 from pycalphad.core.grid import Grid
 from pycalphad.core.sampling import point_sample, sample_phase_record
+from pycalphad.core.utils import potential_sum
 from pycalphad.core.minimizer import local_equilibrium
 from pycalphad.core.composition_set import CompositionSet
 from pycalphad.core.condition_rows import equilibrium_problem
@@ -61,7 +62,7 @@ def _continues(cs: CompositionSet, point: Point, problem: EquilibriumProblem = N
         return True
     for other in point.stable_composition_sets:
         if other.phase_record is phase_record and np.max(np.abs(np.asarray(moved.X) - np.asarray(other.X))) < COMP_DIFFERENCE_TOL \
-                and abs(driving_force - np.dot(chemical_potentials, other.X) + other.energy) < MIN_DRIVING_FORCE:
+                and abs(driving_force - potential_sum(chemical_potentials, other.X) + other.energy) < MIN_DRIVING_FORCE:
             return True
     _log.info(f"{cs} refined at the conditions of the other point is {moved}, which is not a state of that point")
     return False
@@ -201,7 +202,7 @@ def _find_global_min_cs(point: Point, system_info: dict, pdens = None, tol = 1e-
     cs = None
     dG = 0
     for test_cs in refined_known + candidates:
-        test_dg = np.dot(test_cs.X, chemical_potentials) - test_cs.energy
+        test_dg = potential_sum(chemical_potentials, test_cs.X) - test_cs.energy
         _log.debug(f"Testing phase {test_cs.phase_record.phase_name} with dG={test_dg} for global min.")
         if test_dg > dG:
             dG = test_dg

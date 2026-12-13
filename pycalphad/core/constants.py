@@ -6,8 +6,6 @@ Note that modifying these may yield unpredictable results.
 # Force zero values to this amount, for numerical stability
 MIN_SITE_FRACTION = 1e-14
 MIN_PHASE_FRACTION = 1e-6
-# Chemical potential (J/mol) of an absent component, at which no phase holds more of it than MIN_SITE_FRACTION
-ABSENT_POTENTIAL = -1e7
 # Phase amounts below the resolution of the mass balance are zero
 MIN_PHASE_AMOUNT = 1e-14
 # A composition set enters the equilibrium when its driving force (J/mol-atom) is larger than MIN_DRIVING_FORCE

@@ -4,6 +4,7 @@ from pycalphad.core.compset_refinement import refine
 from pycalphad.core.condition_rows import equilibrium_problem
 from pycalphad.core.composition_set import CompositionSet
 from pycalphad.core.minimizer import local_equilibrium
+from pycalphad.core.utils import potential_sum
 if TYPE_CHECKING:
     from pycalphad.core.workspace import Workspace
 from pycalphad.property_framework.computed_property import as_property, ComputableProperty
@@ -84,7 +85,7 @@ class DrivingForce:
         driving_force = float('nan')
         seen_phases = 0
         for _, compset in self.filtered(compsets):
-            driving_force = np.dot(chemical_potentials, compset.X) - compset.energy
+            driving_force = potential_sum(chemical_potentials, compset.X) - compset.energy
             seen_phases += 1
         if seen_phases > 1:
             raise ValueError('DrivingForce was passed multiple stable valid CompositionSets')
@@ -101,6 +102,9 @@ class DrivingForce:
             deltas_singlephase = copy(deltas)
             deltas_singlephase.delta_sitefracs = [deltas.delta_sitefracs[cs_idx]]
             for el_idx, el in enumerate(compsets[0].phase_record.pure_elements):
+                if not np.isfinite(chemical_potentials[el_idx]):
+                    # The term of an absent element is zero (potential_sum)
+                    continue
                 jansson_derivative += chemical_potentials[el_idx] * \
                     as_property('X({0},{1})'.format(self.phase_name, el)).jansson_derivative(compsets, cur_conds, chemical_potentials, deltas)
             jansson_derivative -= as_property('GM({0})'.format(self.phase_name)).jansson_derivative(compsets, cur_conds, chemical_potentials, deltas)
