@@ -312,6 +312,24 @@ def sensitivities_to(sensitivities, compsets, condition):
     return sensitivities.of_state_variable(sorted(state_variables, key=str).index(condition))
 
 
+def jansson_deltas(deltas):
+    "The JanssonDerivativeDeltas of each column of the changes of the chemical potentials, state variables, amounts and site fractions."
+    delta_chemical_potentials, delta_statevars, delta_phase_amounts, delta_site_fractions = deltas
+    return [JanssonDerivativeDeltas(delta_chemical_potentials=delta_chemical_potentials[:, k],
+                                    delta_statevars=delta_statevars[:, k], delta_phase_amounts=delta_phase_amounts[:, k],
+                                    delta_sitefracs=[delta_y[:, k] for delta_y in delta_site_fractions],
+                                    delta_parameters=None)
+            for k in range(delta_chemical_potentials.shape[1])]
+
+
+def determined(prop, sensitivities, compsets, cur_conds, chemical_potentials):
+    "Whether the equilibrium of the sensitivities determines the differentiable property `prop`."
+    if sensitivities.null_space.shape[0] == 0:
+        return True
+    return sensitivities.determines([prop.jansson_derivative(compsets, cur_conds, chemical_potentials, deltas)
+                                     for deltas in jansson_deltas(sensitivities.of_unknowns())])
+
+
 def parameter_sensitivities(equilibrium):
     """
     The derivatives of the chemical potentials, state variables, amounts and site fractions of a live Equilibrium with
@@ -380,6 +398,8 @@ class JanssonDerivative:
         deltas = JanssonDerivativeDeltas(delta_chemical_potentials=delta_chemical_potentials,
                                          delta_statevars=delta_statevars, delta_phase_amounts=delta_phase_amounts,
                                          delta_sitefracs=delta_sitefracs, delta_parameters=None)
+        if not determined(self.numerator, sensitivities, compsets, cur_conds, chemical_potentials):
+            return np.nan
         return self.numerator.jansson_derivative(compsets, cur_conds, chemical_potentials, deltas)
 
     def __str__(self):

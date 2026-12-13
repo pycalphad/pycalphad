@@ -12,6 +12,7 @@ cdef class EquilibriumSensitivities:
     cdef readonly EquilibriumProblem problem
     cdef readonly int num_elements, num_statevars, num_stable, rank
     cdef readonly object matrix, row_scale, U, singular_values, Vt, undetermined, stable, phase_amounts
+    cdef readonly object null_space, single_rows, single_columns
     cdef list responses, inverse_phase_matrices, configuration_weights
     cdef tuple snapshot
 

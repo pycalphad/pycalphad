@@ -528,9 +528,10 @@ cdef class EquilibriumSensitivities:
     system (Sundman et al., 2015, Eqs. 73, 74 and 78). Each condition is a row of the system, so a unit change of the
     right-hand side of its row gives the changes of the chemical potentials of all elements, of the state variables, of
     the amounts of the composition sets (moles of atoms) and of their site fractions, with the phases held fixed. Where
-    the equilibrium does not determine an unknown, its sensitivity is NaN, and where the change of a condition has no
-    solution, all sensitivities to it are NaN. Each sensitivity checks that the composition sets and chemical potentials
-    of the equilibrium and the parameters of its phases did not change.
+    the equilibrium does not determine an unknown, the sensitivities are the least-norm solution, and `null_space` has
+    the changes of the unknowns that the equilibrium leaves free (rows). Where the change of a condition has no solution,
+    all sensitivities to it are NaN. Each sensitivity checks that the composition sets and chemical potentials of the
+    equilibrium and the parameters of its phases did not change.
     """
     def __init__(self, Equilibrium equilibrium):
         cdef LocalEquilibriumState state
@@ -561,8 +562,12 @@ cdef class EquilibriumSensitivities:
         rank = int(np.count_nonzero(self.singular_values > SENSITIVITY_RCOND * self.singular_values[0])) \
             if self.singular_values.shape[0] > 0 else 0
         self.rank = rank
-        null_space = self.Vt[rank:]
-        self.undetermined = np.any(np.abs(null_space) > sqrt(DBL_EPSILON), axis=0)
+        self.null_space = self.Vt[rank:]
+        self.undetermined = np.any(np.abs(self.null_space) > sqrt(DBL_EPSILON), axis=0)
+        # The rows that determine one unknown alone (fill_rows_of_fixed_values) give it exactly
+        single = np.count_nonzero(self.matrix, axis=1) == 1
+        self.single_rows = np.flatnonzero(single)
+        self.single_columns = np.argmax(self.matrix[single] != 0, axis=1)
         self.snapshot = self._state(equilibrium)
 
     def _state(self, Equilibrium equilibrium):
@@ -585,37 +590,66 @@ cdef class EquilibriumSensitivities:
         composition sets (moles of atoms) and of the site fractions of each composition set for a unit change of the
         right-hand side of `row` of the equilibrium system.
         """
-        cdef int i, j, idx
-        cdef int num_present = self.problem.present_element_indices.shape[0]
         rhs = np.zeros(self.matrix.shape[0])
         rhs[row] = 1
-        solution = self._solve(rhs)
-        # The chemical potential of an absent element is -inf, which no condition changes
-        delta_chemical_potentials = np.zeros(self.num_elements)
-        delta_chemical_potentials[np.asarray(self.problem.present_element_indices)] = solution[:num_present]
-        delta_statevars = solution[num_present + self.num_stable:]
-        delta_phase_amounts = np.zeros(len(self.responses))
-        delta_site_fractions = []
-        for idx, (c_component, c_statevars, moles, moles_grad) in enumerate(self.responses):
-            delta_y = c_statevars @ delta_statevars + delta_chemical_potentials @ c_component
-            delta_site_fractions.append(delta_y)
-        for i in range(self.num_stable):
-            idx = self.stable[i]
-            c_component, c_statevars, moles, moles_grad = self.responses[idx]
-            # From the change of the amount in formula units to the change of NP = amount * M, with M the moles per
-            # formula unit
-            delta_phase_amounts[idx] = solution[num_present + i] * moles + \
-                self.phase_amounts[idx] * (moles_grad[self.num_statevars:] @ delta_site_fractions[idx])
-        return delta_chemical_potentials, delta_statevars, delta_phase_amounts, delta_site_fractions
+        solution = self._solve(rhs)[:, np.newaxis]
+        moved = [np.zeros((c_component.shape[1], 1)) for c_component, _, _, _ in self.responses]
+        delta_chemical_potentials, delta_statevars, delta_phase_amounts, delta_site_fractions = \
+            self._deltas(solution, moved)
+        return (delta_chemical_potentials[:, 0], delta_statevars[:, 0], delta_phase_amounts[:, 0],
+                [delta_y[:, 0] for delta_y in delta_site_fractions])
+
+    def of_unknowns(self):
+        """
+        The changes of the chemical potentials, state variables, amounts and site fractions (as in of_parameters) for a
+        unit change of each unknown of the equilibrium system.
+        """
+        moved = [np.zeros((c_component.shape[1], self.matrix.shape[1])) for c_component, _, _, _ in self.responses]
+        return self._deltas(np.eye(self.matrix.shape[1]), moved)
+
+    def determines(self, responses):
+        """
+        Whether the equilibrium determines a property, from the changes of the property for a unit change of each
+        unknown (of_unknowns). The property is determined if it does not change along the null space.
+        """
+        responses = np.asarray(responses, dtype=np.float64)
+        return not np.any(np.abs(self.null_space @ responses) > sqrt(DBL_EPSILON) * np.linalg.norm(responses))
 
     def _solve(self, rhs):
-        "The solution of the equilibrium system for the right-hand side, with NaN where the system determines nothing."
+        """
+        The least-norm solution of the equilibrium system for the right-hand side, where a row that determines one
+        unknown alone gives it exactly, or NaN if the change of the conditions has no solution.
+        """
         projected = self.U[:, :self.rank].T @ (rhs * self.row_scale)
         solution = self.Vt[:self.rank].T @ (projected / self.singular_values[:self.rank])
         if np.sum(np.square(self.matrix @ solution - rhs)) > INFEASIBLE_RESIDUAL:
             solution[:] = np.nan
-        solution[self.undetermined] = np.nan
+        solution[self.single_columns] = rhs[self.single_rows] / self.matrix[self.single_rows, self.single_columns]
         return solution
+
+    def _deltas(self, solutions, moved):
+        """
+        The changes of the chemical potentials, state variables, amounts and site fractions for each column of the
+        solutions of the equilibrium system, with `moved`, the changes of the site fractions of each composition set at
+        fixed chemical potentials and state variables.
+        """
+        cdef int i, idx
+        cdef int num_present = self.problem.present_element_indices.shape[0]
+        # The chemical potential of an absent element is -inf, which no condition changes
+        delta_chemical_potentials = np.zeros((self.num_elements, solutions.shape[1]))
+        delta_chemical_potentials[np.asarray(self.problem.present_element_indices)] = solutions[:num_present]
+        delta_statevars = solutions[num_present + self.num_stable:]
+        delta_site_fractions = [c_statevars @ delta_statevars + c_component.T @ delta_chemical_potentials + move
+                                for (c_component, c_statevars, _, _), move in zip(self.responses, moved)]
+        delta_phase_amounts = np.zeros((len(self.responses), solutions.shape[1]))
+        for i in range(self.num_stable):
+            idx = self.stable[i]
+            _, _, moles, moles_grad = self.responses[idx]
+            # From the change of the amount in formula units to the change of NP = amount * M, with M the moles per
+            # formula unit
+            delta_phase_amounts[idx] = solutions[num_present + i] * moles + \
+                self.phase_amounts[idx] * (moles_grad[self.num_statevars:] @ delta_site_fractions[idx])
+        return delta_chemical_potentials, delta_statevars, delta_phase_amounts, delta_site_fractions
 
     def of_parameters(self, list energy_gradients, list mixed_hessians):
         """
@@ -627,7 +661,6 @@ cdef class EquilibriumSensitivities:
         each composition set by -E d(grad G)/dp, with E the inverse phase matrix.
         """
         cdef int i, idx
-        cdef int num_present = self.problem.present_element_indices.shape[0]
         num_parameters = energy_gradients[0].shape[0] if len(energy_gradients) > 0 else 0
         moved = [-inverse @ hessian for inverse, hessian in zip(self.inverse_phase_matrices, mixed_hessians)]
         rhs = np.zeros((self.matrix.shape[0], num_parameters))
@@ -636,18 +669,7 @@ cdef class EquilibriumSensitivities:
             rhs[i] = energy_gradients[idx]
             rhs -= self.configuration_weights[idx] @ moved[idx]
         solutions = np.stack([self._solve(rhs[:, k]) for k in range(num_parameters)], axis=1)
-        delta_chemical_potentials = np.zeros((self.num_elements, num_parameters))
-        delta_chemical_potentials[np.asarray(self.problem.present_element_indices)] = solutions[:num_present]
-        delta_statevars = solutions[num_present + self.num_stable:]
-        delta_site_fractions = [c_statevars @ delta_statevars + c_component.T @ delta_chemical_potentials + move
-                                for (c_component, c_statevars, _, _), move in zip(self.responses, moved)]
-        delta_phase_amounts = np.zeros((len(self.responses), num_parameters))
-        for i in range(self.num_stable):
-            idx = self.stable[i]
-            c_component, c_statevars, moles, moles_grad = self.responses[idx]
-            delta_phase_amounts[idx] = solutions[num_present + i] * moles + \
-                self.phase_amounts[idx] * (moles_grad[self.num_statevars:] @ delta_site_fractions[idx])
-        return delta_chemical_potentials, delta_statevars, delta_phase_amounts, delta_site_fractions
+        return self._deltas(solutions.reshape(self.matrix.shape[1], num_parameters), moved)
 
     def of_condition(self, str name):
         "The sensitivities (of_row) to the condition of that name, a fixed fraction, amount or combination of potentials."

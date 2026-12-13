@@ -22,7 +22,8 @@ from pycalphad.core.problem import EquilibriumProblem
 from pycalphad.core.sampling import sample_phase_record
 from pycalphad.core.utils import instantiate_models
 from pycalphad.property_framework import as_property
-from pycalphad.property_framework.computed_property import parameter_sensitivities, sensitivities_to
+from pycalphad.property_framework.computed_property import JanssonDerivative, parameter_sensitivities, \
+    sensitivities_to
 from pycalphad.tests.fixtures import load_database, select_database
 
 # The modules of the core, which read phases only through phase records and are neutral to their language
@@ -164,6 +165,26 @@ def test_sensitivities_of_equivalent_conditions_follow_the_chain_rule(load_datab
     of_fraction = sensitivities_to(by_fraction.sensitivities(), by_fraction.composition_sets, v.X("ZN"))[0]
     of_amount = sensitivities_to(by_amounts.sensitivities(), by_amounts.composition_sets, v.Moles("ZN"))[0]
     assert_allclose(of_amount, of_fraction * (1 - 0.5) / 1, rtol=1e-8)
+
+
+@select_database("cumg.tdb")
+def test_sensitivities_are_nan_only_for_properties_that_the_equilibrium_does_not_determine(load_database):
+    """
+    On the boundary of the line compound CUMG2 with HCP_A3 at a fixed X(MG), the equilibrium does not determine T or the
+    chemical potentials, but it determines the composition and the amount of CUMG2.
+    """
+    dbf = load_database()
+    wks = Workspace(dbf, ["CU", "MG", "VA"], ["CUMG2", "HCP_A3"], {v.N: 1, v.P: 101325, v.T: 600, v.X("MG"): 0.8})
+    compsets = wks.get_composition_sets()
+    for compset in compsets:
+        compset.fixed = compset.phase_record.phase_name == "HCP_A3"
+        compset.NP = 0.0 if compset.fixed else 1.0
+    chemical_potentials = np.squeeze(wks.get("MU(CU)", "MU(MG)"))
+    conditions = {v.N: 1, v.P: 101325, v.X("MG"): 2 / 3}
+    derivatives = [JanssonDerivative(prop, v.N).compute_property(compsets, conditions, chemical_potentials)
+                   for prop in ("T", "MU(MG)", "X(CUMG2,MG)", "NP(CUMG2)")]
+    assert np.all(np.isnan(derivatives[:2]))
+    assert_allclose(derivatives[2:], [0, 1], atol=1e-12)
 
 
 class CuMgLiquidSource:
