@@ -364,9 +364,6 @@ cdef void release_work(CompositionSetWork work):
 cdef class CompositionSetWork:
     "Energy, moles, their derivatives and the inverse phase matrix of a composition set, with work arrays for its steps."
 
-    def __cinit__(self, *args, **kwargs):
-        self.energy_view = <double[:1]>&self.energy
-
     def __init__(self, tuple shape):
         cdef int num_statevars, num_components, num_dof, num_cons
         cdef bint linear_moles

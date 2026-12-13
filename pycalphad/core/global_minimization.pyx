@@ -205,9 +205,7 @@ cdef class CandidateSearch:
         system_amount = rows.system_amount
         if len(composition_sets) == 1:
             return True
-        chemical_potentials = rows.chemical_potentials()
         coefficients, rhs = rows.of_mole_fractions()
-        fixed_chempot_indices = hull_fixed_indices(rows)
         # As in the grid, the first points are one fictitious point for each pure component, and these points are the
         # first simplex
         other_points = [(np.eye(num_comps), np.full(num_comps, FICTITIOUS_ENERGY))]
@@ -215,13 +213,10 @@ cdef class CandidateSearch:
             other_points.append((self.grid.compositions, self.grid.energies))
         for compositions, energies in other_points:
             num_points = len(energies)
-            fractions = np.zeros(num_comps + 1)
-            simplex = np.zeros(num_comps + 1, dtype=np.int32)
             compositions = np.concatenate([compositions, [np.asarray(compset.X) for compset in composition_sets]])
-            energies = np.concatenate([energies, [compset.energy for compset in composition_sets]])
-            hyperplane(compositions, candidate_energies(compositions, energies, np.asarray(rows.absent_element_indices)),
-                       chemical_potentials, fixed_chempot_indices, coefficients, rhs, fractions, simplex)
-            simplex = simplex[:num_comps - len(fixed_chempot_indices)]
+            chemical_potentials, simplex, fractions = hull_of(
+                rows, compositions, np.concatenate([energies, [compset.energy for compset in composition_sets]]))
+            simplex = simplex[:num_comps - len(hull_fixed_indices(rows))]
             fractions = fractions[:len(simplex)]
             points = compositions[simplex]
             hull = fractions @ points
@@ -247,6 +242,20 @@ cdef class CandidateSearch:
                 refine(compset, rows, chemical_potentials)
                 composition_sets.append(compset)
         return True
+
+
+cdef tuple hull_of(EquilibriumProblem problem, compositions, energies):
+    """
+    The lower convex hull of the points under the conditions of the problem (hyperplane): the chemical potentials of its
+    hyperplane, the points of its simplex and their fractions.
+    """
+    chemical_potentials = problem.chemical_potentials()
+    coefficients, rhs = problem.of_mole_fractions()
+    fractions = np.zeros(problem.num_elements + 1)
+    simplex = np.zeros(problem.num_elements + 1, dtype=np.int32)
+    hyperplane(compositions, candidate_energies(compositions, energies, np.asarray(problem.absent_element_indices)),
+               chemical_potentials, hull_fixed_indices(problem), coefficients, rhs, fractions, simplex)
+    return chemical_potentials, simplex, fractions
 
 
 cdef object hull_fixed_indices(EquilibriumProblem problem):
@@ -404,31 +413,23 @@ def potential_basis(EquilibriumProblem problem, chemical_potentials):
 def grid_hull(EquilibriumProblem problem, Grid grid, dict basis_compositions):
     """
     The lower convex hull of the grid under the conditions of the problem: the chemical potentials of its hyperplane,
-    the points of its simplex and their fractions, or None if the conditions fix a negative mole fraction of an
-    element. hyperplane() fixes chemical potentials along composition axes. In the basis of potential_basis, each fixed
+    the points of its simplex and their fractions. hyperplane() fixes chemical potentials along composition axes. In the basis of potential_basis, each fixed
     combination of chemical potentials is the chemical potential of an axis. In that basis the compositions are
     x inv(basis), a condition c.x = rhs is (c basis.T).y = rhs, and the chemical potentials are basis mu.
     basis_compositions keeps the compositions of the grid in that basis, which is the same for all points of a grid.
     """
-    num_elements = problem.num_elements
-    chemical_potentials = problem.chemical_potentials()
+    if problem.chempot_rhs.shape[0] == 0:
+        return hull_of(problem, grid.compositions, grid.energies)
     coefficients, rhs = problem.of_mole_fractions()
-    if problem.fixes_negative_composition():
-        return None
-    fractions = np.zeros(num_elements + 1)
-    simplex = np.zeros(num_elements + 1, dtype=np.int32)
-    energies = candidate_energies(grid.compositions, grid.energies, np.asarray(problem.absent_element_indices))
-    if problem.chempot_rhs.shape[0] > 0:
-        basis, potentials, fixed = potential_basis(problem, chemical_potentials)
-        if 'compositions' not in basis_compositions:
-            basis_compositions['compositions'] = np.ascontiguousarray(grid.compositions @ np.linalg.inv(basis))
-        hyperplane(basis_compositions['compositions'], energies, potentials, fixed,
-                   np.ascontiguousarray(coefficients @ basis.T), rhs, fractions, simplex)
-        chemical_potentials = np.linalg.solve(basis, potentials)
-    else:
-        hyperplane(grid.compositions, energies, chemical_potentials, hull_fixed_indices(problem), coefficients, rhs,
-                   fractions, simplex)
-    return chemical_potentials, simplex, fractions
+    fractions = np.zeros(problem.num_elements + 1)
+    simplex = np.zeros(problem.num_elements + 1, dtype=np.int32)
+    basis, potentials, fixed = potential_basis(problem, problem.chemical_potentials())
+    if 'compositions' not in basis_compositions:
+        basis_compositions['compositions'] = np.ascontiguousarray(grid.compositions @ np.linalg.inv(basis))
+    hyperplane(basis_compositions['compositions'],
+               candidate_energies(grid.compositions, grid.energies, np.asarray(problem.absent_element_indices)),
+               potentials, fixed, np.ascontiguousarray(coefficients @ basis.T), rhs, fractions, simplex)
+    return np.linalg.solve(basis, potentials), simplex, fractions
 
 
 def starting_composition_sets(EquilibriumProblem problem, Grid grid, dict basis_compositions):
@@ -439,10 +440,7 @@ def starting_composition_sets(EquilibriumProblem problem, Grid grid, dict basis_
     cdef double amount
     cdef CompositionSet compset
     cdef CandidateSearch search = CandidateSearch(grid, problem)
-    hull = grid_hull(problem, grid, basis_compositions)
-    if hull is None:
-        return []
-    chemical_potentials, simplex, fractions = hull
+    chemical_potentials, simplex, fractions = grid_hull(problem, grid, basis_compositions)
     chemical_potentials[np.asarray(problem.fixed_chempot_indices)] = problem.fixed_chempot_values
     composition_sets = []
     # The simplex has one point for each free chemical potential, and the first points are fictitious

@@ -17,7 +17,6 @@ cdef class CompositionSetWork:
     cdef double[::1] condition_moles
     cdef double[:, ::1] condition_moles_jac
     cdef double energy
-    cdef double[::1] energy_view
     cdef double[::1] grad
     cdef double[:,::1] hess
     cdef double[::1] masses

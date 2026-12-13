@@ -34,10 +34,10 @@ cdef int[::1] absent_constituents(PhaseRecord phase_record, const int[::1] absen
     return fixed
 
 
-def phase_absence(PhaseRecord phase_record, const int[::1] absent_elements, moles_coefficients=None,
-                  site_fraction_indices=None, site_fraction_values=None):
+def phase_absence(PhaseRecord phase_record, const int[::1] absent_elements, double[:, ::1] moles_coefficients,
+                  int[::1] site_fraction_indices, double[::1] site_fraction_values):
     """
-    The PhaseConditions of a phase with absent elements, and the phase-local conditions if given. The constituents that
+    The PhaseConditions of a phase with absent elements and with its phase-local conditions. The constituents that
     hold an absent element are fixed at the lower limit where another constituent of their sublattice can take their
     place (absent_constituents). Where every constituent of a sublattice holds an absent element, either every
     configuration of the phase holds it, and the phase cannot form, or a site ratio of zero removes it from the phase,
@@ -66,10 +66,8 @@ def phase_absence(PhaseRecord phase_record, const int[::1] absent_elements, mole
             if carries[i] and not holds[i] and any(sublattices[j] == sublattices[i] and not carries[j] and not holds[j]
                                                    for j in range(phase_record.phase_dof)):
                 fixed[i] = 1
-    rows = np.zeros((0, phase_record.num_elements)) if moles_coefficients is None else np.asarray(moles_coefficients)
-    return PhaseConditions(fixed.astype(np.int32), np.ascontiguousarray(rows, dtype=np.float64),
-                           np.zeros(0, dtype=np.int32) if site_fraction_indices is None else site_fraction_indices,
-                           np.zeros(0) if site_fraction_values is None else site_fraction_values, can_form)
+    return PhaseConditions(fixed.astype(np.int32), moles_coefficients, site_fraction_indices, site_fraction_values,
+                           can_form)
 
 
 cdef class PhaseConditions:
@@ -204,12 +202,8 @@ cdef class EquilibriumProblem:
         positive fractions of the elements, for example X(O2) = -0.1 in the basis AO2, B2O3, O2.
         """
         coefficients, rhs = self.of_mole_fractions()
-        if coefficients.shape[0] != coefficients.shape[1]:
-            return False
-        try:
-            return bool(np.any(np.linalg.solve(coefficients, rhs) < -COMPOSITION_RESOLUTION))
-        except np.linalg.LinAlgError:
-            return False
+        return coefficients.shape[0] == coefficients.shape[1] and \
+            bool(np.any(np.linalg.solve(coefficients, rhs) < -COMPOSITION_RESOLUTION))
 
     def of_mole_fractions(self):
         """

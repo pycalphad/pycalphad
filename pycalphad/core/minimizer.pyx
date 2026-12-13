@@ -556,20 +556,15 @@ cdef bint amounts_met(EquilibriumProblem problem, LocalEquilibriumState state) n
     "Whether the system's amounts and mole fractions (LocalEquilibriumState.sum_amounts) are the prescribed ones."
     cdef int row_idx, comp_idx
     cdef double residual, scale, term
-    cdef double largest
     cdef bint met = True
     for row_idx in range(problem.amount_rhs.shape[0]):
         residual = -problem.amount_rhs[row_idx]
         scale = 0
-        largest = 0
         for comp_idx in range(problem.num_elements):
             term = problem.amount_coefficients[row_idx, comp_idx] * state.mole_fractions[comp_idx] * state.system_amount
             residual += term
             scale += fabs(term)
-            largest = fmax(largest, fabs(problem.amount_coefficients[row_idx, comp_idx]))
-        # The mole fractions that the lower limit of the site fractions leaves of absent components meet no amount
-        met = met and fabs(residual) < NEWTON_RTOL * scale \
-            and scale > COMPOSITION_RESOLUTION * largest * state.system_amount
+        met = met and fabs(residual) < NEWTON_RTOL * scale
     return met and fractions_met(problem.fraction_coefficients, problem.fraction_rhs,
                                  state.mole_fractions)
 
@@ -731,8 +726,7 @@ cdef bint add_metastable_phase(EquilibriumProblem problem, LocalEquilibriumState
         return False
     for idx in range(len(state.compsets)):
         compset = state.compsets[idx]
-        if idx in state.stable_compset_indices or state.times_compset_added[idx] >= MAX_TIMES_COMPSET_ADDED or \
-                not problem.of_phase(compset.phase_record.phase_name).can_form:
+        if idx in state.stable_compset_indices or state.times_compset_added[idx] >= MAX_TIMES_COMPSET_ADDED:
             continue
         csst = state.cs_states[idx]
         if refined:

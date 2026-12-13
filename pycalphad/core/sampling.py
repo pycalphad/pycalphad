@@ -213,22 +213,13 @@ def sample_constitution(sublattice_dof, vacancy_indices, species_charge, constra
     return np.atleast_2d(np.asarray(points, dtype=np.float64))
 
 
-def _sublattice_tables(constituent_sublattice, constituent_is_vacancy):
-    "The number of constituents of each sublattice and the indices of the vacancies within each sublattice."
-    sublattices = np.unique(constituent_sublattice)
-    sublattice_dof = [int(np.count_nonzero(constituent_sublattice == s)) for s in sublattices]
-    vacancy_indices = [[int(i) for i in np.flatnonzero(constituent_is_vacancy[constituent_sublattice == s, idx])]
-                       for idx, s in enumerate(sublattices)]
-    return sublattice_dof, vacancy_indices
-
-
 _CONFIGURATION_SPACES = weakref.WeakKeyDictionary()
 
 
 def _configuration_space(phase_record):
     """
-    The number of constituents of each sublattice, the vacancies of each sublattice, the charges of the constituents (or
-    None) and the rows and right-hand sides of the internal constraints of a phase record, which do not change. The
+    The number of constituents of each sublattice, the indices of the vacancies within each sublattice, the charges of
+    the constituents (or None) and the rows and right-hand sides of the internal constraints of a phase record, which do not change. The
     internal constraints are linear in the site fractions, so their rows are the Jacobian at any configuration. The
     internal constraints beyond the site fraction balances are of the charge. A phase with charged constituents and no
     such row has a charge balance that the site fraction balances imply, so that each endmember is neutral. The moles of
@@ -239,8 +230,8 @@ def _configuration_space(phase_record):
         return space
     constituent_sublattice = np.asarray(phase_record.constituent_sublattice)
     num_statevars, num_dof = phase_record.num_statevars, phase_record.phase_dof
-    sublattice_dof, vacancy_indices = _sublattice_tables(constituent_sublattice,
-                                                         np.asarray(phase_record.constituent_is_vacancy))
+    sublattices = np.unique(constituent_sublattice)
+    is_vacancy = np.asarray(phase_record.constituent_is_vacancy)
     origin = np.concatenate([np.ones(num_statevars), np.zeros(num_dof)])
     jac = np.zeros((phase_record.num_internal_cons, num_statevars + num_dof))
     values = np.zeros(phase_record.num_internal_cons)
@@ -252,7 +243,9 @@ def _configuration_space(phase_record):
     species_charge = None
     if phase_record.linear_moles and np.any(np.asarray(phase_record.constituent_charge) != 0):
         species_charge = jac[np.flatnonzero(~is_balance)[0], num_statevars:] if np.any(~is_balance) else np.zeros(num_dof)
-    space = (tuple(sublattice_dof), tuple(map(tuple, vacancy_indices)),
+    space = (tuple(int(np.count_nonzero(constituent_sublattice == s)) for s in sublattices),
+             tuple(tuple(int(i) for i in np.flatnonzero(is_vacancy[constituent_sublattice == s, idx]))
+                   for idx, s in enumerate(sublattices)),
              None if species_charge is None else tuple(species_charge), jac[:, num_statevars:], -values)
     _CONFIGURATION_SPACES[phase_record] = space
     return space
