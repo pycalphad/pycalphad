@@ -94,10 +94,10 @@ def _write_equilibrium(properties: LightDataset, index: tuple, equilibrium, verb
     Write the composition sets of an equilibrium that have an amount, and its chemical potentials, at `index`, or NaN
     if the equilibrium did not converge.
     """
+    properties.Phase[index] = ''
+    for values in (properties.MU, properties.NP, properties.X, properties.Y, properties.GM):
+        values[index] = np.nan
     if not equilibrium.converged:
-        for values in (properties.MU, properties.NP, properties.X, properties.Y, properties.GM):
-            values[index] = np.nan
-        properties.Phase[index] = ''
         return
     composition_sets = equilibrium.composition_sets
     system_amount = sum(compset.NP for compset in composition_sets)
@@ -105,17 +105,11 @@ def _write_equilibrium(properties: LightDataset, index: tuple, equilibrium, verb
     if verbose:
         print('Composition Sets', composition_sets)
     properties.MU[index] = equilibrium.chemical_potentials
-    properties.Phase[index] = ''
-    properties.NP[index + np.index_exp[:len(composition_sets)]] = [compset.NP for compset in composition_sets]
-    properties.NP[index + np.index_exp[len(composition_sets):]] = np.nan
-    properties.Y[index] = np.nan
-    properties.X[index + np.index_exp[:]] = 0
     properties.GM[index] = 0
-    for phase_idx in range(len(composition_sets), properties.Phase.shape[-1]):
-        properties.X[index + np.index_exp[phase_idx, :]] = np.nan
     for phase_idx, compset in enumerate(composition_sets):
         num_statevars = compset.phase_record.num_statevars
         properties.Phase[index + np.index_exp[phase_idx]] = compset.phase_record.phase_name
+        properties.NP[index + np.index_exp[phase_idx]] = compset.NP
         properties.Y[index + np.index_exp[phase_idx, :compset.phase_record.phase_dof]] = compset.dof[num_statevars:]
         properties.X[index + np.index_exp[phase_idx, :]] = compset.X
         properties.GM[index] += compset.NP * compset.energy / system_amount
@@ -443,7 +437,7 @@ class Workspace:
         for index in np.ndindex(prop_GM_values.shape):
             cur_multiplicity = Counter()
             for phase_name in prop_Phase_values[index]:
-                if phase_name == '' or phase_name == '_FAKE_':
+                if phase_name == '':
                     continue
                 cur_multiplicity[phase_name] += 1
             for key, value in cur_multiplicity.items():
@@ -531,7 +525,7 @@ class Workspace:
             state_variable_values = np.array(state_variable_values)
             composition_sets = []
             for phase_idx, phase_name in enumerate(prop_Phase_values[index]):
-                if phase_name == '' or phase_name == '_FAKE_':
+                if phase_name == '':
                     continue
                 # phase_name can be a numpy.str_, which is different from the builtin str
                 phase_record = self.phase_record_factory[str(phase_name)]

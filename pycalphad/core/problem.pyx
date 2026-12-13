@@ -179,10 +179,6 @@ cdef class EquilibriumProblem:
         "What the conditions imply for the phase."
         return self.phases.get(phase_name, NO_CONDITIONS)
 
-    def phase_conditions(self, str phase_name):
-        "What the conditions imply for the phase (PhaseConditions)."
-        return self.of_phase(phase_name)
-
     def chemical_potentials(self):
         "The chemical potentials of the elements, which are the fixed chemical potentials and zero for the others."
         result = np.zeros(self.num_elements)

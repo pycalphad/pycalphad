@@ -16,10 +16,9 @@ from pycalphad.core.light_dataset import LightDataset
 from pycalphad.core.condition_rows import phase_conditions
 from pycalphad.core.sampling import sample_phase_record
 from pycalphad.model import Model
-from pycalphad.core.utils import extract_parameters, \
-    get_pure_elements, filter_phases, instantiate_models, point_sample, \
+from pycalphad.core.utils import extract_parameters, filter_phases, instantiate_models, point_sample, \
     unpack_species, unpack_condition, unpack_kwarg
-from pycalphad.core.constants import FICTITIOUS_ENERGY, STARTING_GRID_DENSITY, STARTING_GRID_LINE_POINTS
+from pycalphad.core.constants import STARTING_GRID_DENSITY, STARTING_GRID_LINE_POINTS
 from pycalphad.core.grid import Grid
 
 
@@ -42,6 +41,26 @@ def _phase_points(phase_records, phase_name, phase_local_conditions, sampler, fi
     return np.array(collected_points_arrays).reshape(plc_shape + collected_points_arrays[0].shape)
 
 
+def _phase_samples(phase_records, phase_names, conditions, options, pdens, grid_points):
+    """
+    The phase-local conditions of the conditions, a dict of each condition to its values, and the site fractions of the
+    configurations of each phase: the 'points' of the options, else a sample (_phase_points) with the options 'pdens',
+    'sampler' and 'grid_points' of calculate, whose defaults are pdens and grid_points.
+    """
+    pdens_dict = unpack_kwarg(options.get('pdens', pdens), default_arg=pdens)
+    points_dict = unpack_kwarg(options.get('points', None), default_arg=None)
+    sampler_dict = unpack_kwarg(options.get('sampler', None), default_arg=None)
+    fixedgrid_dict = unpack_kwarg(options.get('grid_points', grid_points), default_arg=grid_points)
+    phase_local_conditions = {key: unpack_condition(value)
+                              for key, value in sorted(conditions.items(), key=lambda item: str(item[0]))
+                              if getattr(key, 'phase_name', None) is not None}
+    return phase_local_conditions, {name: points_dict[name] if points_dict[name] is not None else
+                                    _phase_points(phase_records, name, phase_local_conditions,
+                                                  sampler_dict[name] or point_sample, fixedgrid_dict[name],
+                                                  pdens_dict[name])
+                                    for name in sorted(phase_names)}
+
+
 def starting_grids(phase_records, conditions, calc_opts=None):
     """
     The grids of the starting points of an equilibrium calculation under the conditions, a dict of each condition to its
@@ -49,25 +68,15 @@ def starting_grids(phase_records, conditions, calc_opts=None):
     the order of their names. calc_opts are the options 'pdens', 'points', 'sampler' and 'grid_points' of calculate,
     with the defaults of an equilibrium calculation.
     """
-    calc_opts = dict(calc_opts or {})
-    pdens_dict = unpack_kwarg(calc_opts.pop('pdens', STARTING_GRID_DENSITY), default_arg=STARTING_GRID_DENSITY)
-    points_dict = unpack_kwarg(calc_opts.pop('points', None), default_arg=None)
-    sampler_dict = unpack_kwarg(calc_opts.pop('sampler', None), default_arg=None)
-    fixedgrid_dict = unpack_kwarg(calc_opts.pop('grid_points', STARTING_GRID_LINE_POINTS),
-                                  default_arg=STARTING_GRID_LINE_POINTS)
-    phase_local_conditions = {key: unpack_condition(value)
-                              for key, value in sorted(conditions.items(), key=lambda item: str(item[0]))
-                              if getattr(key, 'phase_name', None) is not None}
     state_variables = [statevar for statevar in phase_records.state_variables if statevar in conditions]
     if len(state_variables) < len(phase_records.state_variables):
         raise ConditionError(f'The starting grid needs the state variables {phase_records.state_variables} as conditions')
     if len(phase_records.keys()) == 0:
         raise ConditionError('None of the phases of the calculation are active')
+    phase_local_conditions, phase_points = _phase_samples(phase_records, phase_records.keys(), conditions,
+                                                          calc_opts or {}, STARTING_GRID_DENSITY,
+                                                          STARTING_GRID_LINE_POINTS)
     plc_shape = tuple(len(values) for values in phase_local_conditions.values())
-    phase_points = {name: points_dict[name] if points_dict[name] is not None else
-                    _phase_points(phase_records, name, phase_local_conditions, sampler_dict[name] or point_sample,
-                                  fixedgrid_dict[name], pdens_dict[name])
-                    for name in sorted(phase_records.keys())}
     grids = {}
     for plc_index in np.ndindex(plc_shape):
         configurations = {}
@@ -97,8 +106,7 @@ def _concatenate(arrays, axis):
 
 def _compute_phase_values(components, statevar_dict, str_phase_local_conditions,
                           points, phase_record, output, maximum_internal_dof, broadcast=True,
-                          parameters=None, fake_points=False,
-                          largest_energy=None):
+                          parameters=None):
     """
     Calculate output values for a particular phase.
 
@@ -125,10 +133,6 @@ def _compute_phase_values(components, statevar_dict, str_phase_local_conditions,
     parameters : OrderedDict {str -> float or sequence}, optional
         Maps SymEngine symbols to a scalar or 1-D array. The arrays must be equal length.
         The corresponding PhaseRecord must have been initialized with the same parameters.
-    fake_points : bool, optional (Default: False)
-        If True, the first few points of the output surface will be fictitious
-        points used to define an equilibrium hyperplane guaranteed to be above
-        all the other points. This is used for convex hull computations.
 
     Returns
     -------
@@ -171,7 +175,6 @@ def _compute_phase_values(components, statevar_dict, str_phase_local_conditions,
     pure_elements = [x for x in pure_elements if x != 'VA']
     param_symbols, parameter_array = extract_parameters(parameters)
     parameter_array_length = parameter_array.shape[0]
-    max_tieline_vertices = len(pure_elements)
     # One row of degrees of freedom for each point, at the first of the state variables if they are broadcast
     pts = points.reshape(-1, points.shape[-1])
     dof = np.ascontiguousarray(np.concatenate((np.array(statevars, dtype=np.float64).T, pts), axis=1))
@@ -192,19 +195,8 @@ def _compute_phase_values(components, statevar_dict, str_phase_local_conditions,
 
     phase_names = np.full(points.shape[:-1], phase_record.phase_name, dtype='U' + str(len(phase_record.phase_name)))
     # Site fractions with as many columns as the phase with the most, so that the phases can be concatenated
-    num_fake_points = max_tieline_vertices if fake_points else 0
-    expanded_points = np.full(points.shape[:-2] + (num_fake_points + points.shape[-2], maximum_internal_dof), np.nan)
-    expanded_points[..., num_fake_points:, :points.shape[-1]] = points
-    if fake_points:
-        output_shape = plc_shape + statevar_shape + (max_tieline_vertices,)
-        if parameter_array_length > 1:
-            output_shape = output_shape + (parameter_array_length,)
-            concat_axis = -2
-        else:
-            concat_axis = -1
-        phase_output = np.concatenate((broadcast_to(largest_energy, output_shape), phase_output), axis=concat_axis)
-        phase_names = np.concatenate((broadcast_to('_FAKE_', points.shape[:-2] + (max_tieline_vertices,)), phase_names), axis=-1)
-        phase_compositions = np.concatenate((np.broadcast_to(np.eye(len(pure_elements)), points.shape[:-2] + (max_tieline_vertices, len(pure_elements))), phase_compositions), axis=-2)
+    expanded_points = np.full(points.shape[:-1] + (maximum_internal_dof,), np.nan)
+    expanded_points[..., :points.shape[-1]] = points
     phase_compositions, phase_names, expanded_points = (
         _repeated(array, plc_shape + statevar_shape + array.shape[len(plc_shape) + len(statevar_shape):])
         for array in (phase_compositions, phase_names, expanded_points))
@@ -234,7 +226,7 @@ def _compute_phase_values(components, statevar_dict, str_phase_local_conditions,
     return LightDataset(data_arrays, coords=coordinate_dict)
 
 
-def calculate(dbf, comps, phases, mode=None, output='GM', fake_points=False, broadcast=True, parameters=None, to_xarray=True, phase_records=None, conditions=None, **kwargs):
+def calculate(dbf, comps, phases, mode=None, output='GM', broadcast=True, parameters=None, to_xarray=True, phase_records=None, conditions=None, **kwargs):
     """
     Sample the property surface of 'output' containing the specified
     components and phases. Model parameters are taken from 'dbf' and any
@@ -252,10 +244,6 @@ def calculate(dbf, comps, phases, mode=None, output='GM', fake_points=False, bro
         See 'make_callable' docstring for details.
     output : string, optional
         Model attribute to sample.
-    fake_points : bool, optional (Default: False)
-        If True, the first few points of the output surface will be fictitious
-        points used to define an equilibrium hyperplane guaranteed to be above
-        all the other points. This is used for convex hull computations.
     broadcast : bool, optional
         If True, broadcast given state variable lists against each other to create a grid.
         If False, assume state variables are given as equal-length lists.
@@ -293,11 +281,8 @@ def calculate(dbf, comps, phases, mode=None, output='GM', fake_points=False, bro
     """
     # Here we check for any keyword arguments that are special, i.e.,
     # there may be keyword arguments that aren't state variables
-    pdens_dict = unpack_kwarg(kwargs.pop('pdens', 2000), default_arg=2000)
-    points_dict = unpack_kwarg(kwargs.pop('points', None), default_arg=None)
-    callables = kwargs.pop('callables', {})
-    sampler_dict = unpack_kwarg(kwargs.pop('sampler', None), default_arg=None)
-    fixedgrid_dict = unpack_kwarg(kwargs.pop('grid_points', True), default_arg=True)
+    sampling = {key: kwargs.pop(key) for key in ('pdens', 'points', 'sampler', 'grid_points') if key in kwargs}
+    kwargs.pop('callables', None)
     model = kwargs.pop('model', None)
     conditions = conditions or OrderedDict()
     parameters = parameters or dict()
@@ -309,13 +294,11 @@ def calculate(dbf, comps, phases, mode=None, output='GM', fake_points=False, bro
         comps = [comps]
     components = v.unpack_components(comps, dbf)
     comps = sorted(unpack_species(dbf, comps))
-    if points_dict is None and broadcast is False:
+    if sampling.get('points') is None and broadcast is False:
         raise ValueError('The \'points\' keyword argument must be specified if broadcast=False is also given.')
     nonvacant_components = [x for x in sorted(comps) if x.number_of_atoms > 0]
-    nonvacant_elements = get_pure_elements(dbf, comps)
 
     all_phase_data = []
-    largest_energy = FICTITIOUS_ENERGY
 
     # Consider only the active phases
     list_of_possible_phases = filter_phases(dbf, comps)
@@ -374,31 +357,21 @@ def calculate(dbf, comps, phases, mode=None, output='GM', fake_points=False, bro
 
     maximum_internal_dof = max(len(models[phase_name].site_fractions) for phase_name in active_phases)
 
-    phase_local_conditions = {key: unpack_condition(value)
-                                  for key, value in sorted(conditions.items(), key=lambda x: str(x[0]))
-                                  if isinstance(key, v.StateVariable) and hasattr(key, 'phase_name')}
+    phase_local_conditions, phase_points = _phase_samples(phase_records, active_phases, conditions, sampling, 2000, True)
     str_phase_local_conditions = {str(k): v for k, v in phase_local_conditions.items()}
 
     for phase_name in sorted(active_phases):
         phase_record = phase_records[phase_name]
-        points = points_dict[phase_name]
-        if points is None:
-            points = _phase_points(phase_records, phase_name, phase_local_conditions,
-                                   sampler_dict[phase_name] or point_sample, fixedgrid_dict[phase_name],
-                                   pdens_dict[phase_name])
-        points = np.atleast_2d(points)
+        points = np.atleast_2d(phase_points[phase_name])
 
-        fp = fake_points and (phase_name == sorted(active_phases)[0])
         phase_ds = _compute_phase_values(nonvacant_components, str_statevar_dict, str_phase_local_conditions,
                                          points, phase_record, output,
-                                         maximum_internal_dof, broadcast=broadcast, parameters=parameters,
-                                         largest_energy=float(largest_energy), fake_points=fp)
+                                         maximum_internal_dof, broadcast=broadcast, parameters=parameters)
         if phase_ds[output].size == 0:
             warnings.warn(f"No valid points found for phase {phase_name}. This can be caused by the point samplers failing to produce feasible points with the given conditions ({conditions}) and state variables ({statevar_dict}).")
         all_phase_data.append(phase_ds)
 
-    fp_offset = len(nonvacant_elements) if fake_points else 0
-    running_total = [fp_offset] + list(np.cumsum([phase_ds['X'].shape[-2] for phase_ds in all_phase_data]))
+    running_total = [0] + list(np.cumsum([phase_ds['X'].shape[-2] for phase_ds in all_phase_data]))
     islice_by_phase = {phase_name: slice(running_total[phase_idx], running_total[phase_idx+1], None)
                        for phase_idx, phase_name in enumerate(sorted(active_phases))}
     # speedup for single-phase case (found by profiling)

@@ -456,15 +456,12 @@ def test_calculate_raises_if_no_feasible_points_exist():
     # SPINEL phase cannot charge balance, so even though it contains ZR, O, and VA, it must be suspended
     # as it is the only active phase, there will be no points and should raise
     with pytest.raises(ConditionError):
-        grid = calculate(dbf, ["O", "ZR", "VA"], ["SPINEL"], P=1e5, T=1000, fake_points=False, to_xarray=False)
+        grid = calculate(dbf, ["O", "ZR", "VA"], ["SPINEL"], P=1e5, T=1000, to_xarray=False)
     # SPINEL is filtered out before sampling (no warning), and GAS provides points
     with warnings.catch_warnings():
         warnings.simplefilter("error", UserWarning)
-        grid = calculate(dbf, ["O", "ZR", "VA"], ["GAS", "SPINEL"], P=1e5, T=1000, fake_points=False, to_xarray=False)
+        grid = calculate(dbf, ["O", "ZR", "VA"], ["GAS", "SPINEL"], P=1e5, T=1000, to_xarray=False)
     assert "SPINEL" not in set(grid.Phase.ravel())
-    # SPINEL is filtered out, so there are no active phases regardless of fake_points
-    with pytest.raises(ConditionError):
-        grid = calculate(dbf, ["O", "ZR", "VA"], ["SPINEL"], P=1e5, T=1000, fake_points=True, to_xarray=False)
 
 
 def test_calculate_raises_correctly_when_charged_phases_cannot_charge_balance():
@@ -489,19 +486,16 @@ def test_calculate_raises_correctly_when_charged_phases_cannot_charge_balance():
     dbf = Database(TDB)
 
     # Gas can always charge balance, all is well
-    grid = calculate(dbf, ["AL", "ZR", "VA"], ["GAS"], P=1e5, T=1000, fake_points=False, to_xarray=False)
+    grid = calculate(dbf, ["AL", "ZR", "VA"], ["GAS"], P=1e5, T=1000, to_xarray=False)
     # SPINEL cannot charge balance without a negative ion.
     # As it is the only active phase, there will be no points and should raise.
     with pytest.raises(ConditionError):
-        grid = calculate(dbf, ["AL", "ZR", "VA"], ["SPINEL"], P=1e5, T=1000, fake_points=False, to_xarray=False)
+        grid = calculate(dbf, ["AL", "ZR", "VA"], ["SPINEL"], P=1e5, T=1000, to_xarray=False)
     # SPINEL is filtered out before sampling (no warning), and GAS provides points
     with warnings.catch_warnings():
         warnings.simplefilter("error", UserWarning)
-        grid = calculate(dbf, ["AL", "ZR", "VA"], ["GAS", "SPINEL"], P=1e5, T=1000, fake_points=False, to_xarray=False)
+        grid = calculate(dbf, ["AL", "ZR", "VA"], ["GAS", "SPINEL"], P=1e5, T=1000, to_xarray=False)
     assert "SPINEL" not in set(grid.Phase.ravel())
-    # SPINEL is filtered out, so there are no active phases regardless of fake_points
-    with pytest.raises(ConditionError):
-        grid = calculate(dbf, ["AL", "ZR", "VA"], ["SPINEL"], P=1e5, T=1000, fake_points=True, to_xarray=False)
 
 
 def test_calculate_produces_no_infeasible_points_for_charged_phase():
