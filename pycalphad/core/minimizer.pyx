@@ -79,13 +79,11 @@ cdef bint check_convergence(EquilibriumProblem problem, LocalEquilibriumState st
     constituents, and a residual of the amounts within NEWTON_RTOL can leave them kJ/mol away (gh-766).
     """
     cdef double previous_residual = state.amounts_residual
-    cdef bint mass_residuals_converged = amounts_met(problem, state)
-    cdef bint undetermined_add_nothing = undetermined_potentials_add_nothing(problem, state)
     state.amounts_residual = largest_amounts_residual(problem, state)
     return (
         (state.work.largest_internal_step < NEWTON_RTOL) and
         (state.work.largest_phase_residual < ALLOWED_PHASE_RESIDUAL) and
-        mass_residuals_converged and undetermined_add_nothing and
+        state.amounts_residual < NEWTON_RTOL and undetermined_potentials_add_nothing(problem, state) and
         (not SUM_RTOL < state.amounts_residual < previous_residual or potentials_converged(problem, state))
     )
 
@@ -562,12 +560,6 @@ cdef bint merge_composition_sets(EquilibriumProblem problem, LocalEquilibriumSta
     return True
 
 
-cdef bint amounts_met(EquilibriumProblem problem, LocalEquilibriumState state) noexcept:
-    "Whether the system's amounts and mole fractions (LocalEquilibriumState.sum_amounts) are the fixed ones."
-    return rows_met(problem.amount_coefficients, problem.amount_rhs, state.mole_fractions, state.system_amount) and \
-        rows_met(problem.fraction_coefficients, problem.fraction_rhs, state.mole_fractions, 1)
-
-
 cdef double largest_amounts_residual(EquilibriumProblem problem, LocalEquilibriumState state) noexcept:
     "The largest residual of the rows on the amounts and on the fractions (largest_row_residual)."
     return fmax(largest_row_residual(problem.amount_coefficients, problem.amount_rhs, state.mole_fractions,
@@ -578,9 +570,12 @@ cdef double largest_amounts_residual(EquilibriumProblem problem, LocalEquilibriu
 @cython.boundscheck(False)
 cdef double largest_row_residual(double[:, ::1] coefficients, double[::1] rhs, double[::1] mole_fractions,
                                  double system_amount) noexcept:
-    "The largest residual of coefficients . (system_amount * x) = rhs, relative to the sum of the magnitudes of the terms."
+    """
+    The largest residual of the rows of coefficients . (system_amount * x) = rhs, relative to the sum of the magnitudes
+    of the terms of its row. A row without terms, or a residual of NaN, gives infinity.
+    """
     cdef int row_idx, el
-    cdef double residual, scale, term
+    cdef double residual, scale, term, relative
     cdef double largest = 0
     for row_idx in range(rhs.shape[0]):
         residual = -rhs[row_idx]
@@ -589,30 +584,10 @@ cdef double largest_row_residual(double[:, ::1] coefficients, double[::1] rhs, d
             term = coefficients[row_idx, el] * mole_fractions[el] * system_amount
             residual += term
             scale += fabs(term)
-        if scale > 0:
-            largest = fmax(largest, fabs(residual) / scale)
+        relative = fabs(residual) / scale if scale > 0 else INFINITY
+        if not relative <= largest:
+            largest = relative if relative == relative else INFINITY
     return largest
-
-
-@cython.boundscheck(False)
-cdef bint rows_met(double[:, ::1] coefficients, double[::1] rhs, double[::1] mole_fractions,
-                   double system_amount) noexcept:
-    """
-    Whether coefficients . (system_amount * x) = rhs holds to NEWTON_RTOL of the sum of the magnitudes of the terms of
-    each row.
-    """
-    cdef int row_idx, el
-    cdef double residual, scale, term
-    cdef bint met = True
-    for row_idx in range(rhs.shape[0]):
-        residual = -rhs[row_idx]
-        scale = 0
-        for el in range(mole_fractions.shape[0]):
-            term = coefficients[row_idx, el] * mole_fractions[el] * system_amount
-            residual += term
-            scale += fabs(term)
-        met = met and fabs(residual) < NEWTON_RTOL * scale
-    return met
 
 
 @cython.boundscheck(False)
@@ -683,7 +658,7 @@ cdef void release_negligible_amounts(EquilibriumProblem problem, LocalEquilibriu
 cdef void scale_to_system_amount(EquilibriumProblem problem, LocalEquilibriumState state):
     """
     Scale the amounts of the free composition sets so that the system has the first fixed amount to rounding
-    error, where amounts_met accepts it to NEWTON_RTOL. The amount of the system is only a scale.
+    error, where a convergence test accepts it to NEWTON_RTOL (check_convergence). The amount of the system is only a scale.
     """
     cdef int i, idx, el
     cdef double factor, coefficient

@@ -15,7 +15,7 @@ from pycalphad.core.compset_refinement cimport refine, refine_at
 from pycalphad.core.tolerances cimport COMP_DIFFERENCE_TOL, COMPOSITION_RESOLUTION, FICTITIOUS_ENERGY, MIN_DRIVING_FORCE, \
     MIN_PHASE_AMOUNT, NEWTON_RTOL
 from pycalphad.core.hyperplane cimport hyperplane
-from pycalphad.core.minimizer cimport local_equilibrium, rows_met
+from pycalphad.core.minimizer cimport local_equilibrium, largest_row_residual
 from pycalphad.core.equilibrium_system cimport Equilibrium
 
 
@@ -198,8 +198,8 @@ cdef bint amounts_from_lower_hull(list composition_sets, EquilibriumProblem prob
         fractions = fractions[:len(simplex)]
         points = compositions[simplex]
         hull = fractions @ points
-        unneeded = np.array([abs(fraction) < NEWTON_RTOL
-                             and rows_met(coefficients, rhs, (hull - fraction * point) / (1 - fraction), 1)
+        unneeded = np.array([abs(fraction) < NEWTON_RTOL and largest_row_residual(
+                                 coefficients, rhs, (hull - fraction * point) / (1 - fraction), 1) < NEWTON_RTOL
                              for fraction, point in zip(fractions, points)])
         # With fewer composition sets than elements, the simplex keeps fictitious points with zero amount
         if np.all(np.isfinite(fractions)) and np.all(unneeded[simplex < num_elements]) \
