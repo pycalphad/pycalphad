@@ -12,90 +12,15 @@ from numpy import broadcast_to
 import pycalphad.variables as v
 from pycalphad import ConditionError
 from pycalphad.codegen.phase_record_factory import PhaseRecordFactory
-from pycalphad.core.cache import lru_cache
 from pycalphad.core.light_dataset import LightDataset
 from pycalphad.core.condition_rows import phase_conditions
-from pycalphad.core.sampling import sample_constitution, sample_phase_record
+from pycalphad.core.sampling import sample_phase_record
 from pycalphad.model import Model
 from pycalphad.core.utils import extract_parameters, \
     get_pure_elements, filter_phases, instantiate_models, point_sample, \
     unpack_species, unpack_condition, unpack_kwarg
 from pycalphad.core.constants import FICTITIOUS_ENERGY, STARTING_GRID_DENSITY, STARTING_GRID_LINE_POINTS
 from pycalphad.core.grid import Grid
-
-
-def _jacobian_from_constraints(constraints, variables):
-    """
-    Generate the Jacobian matrix and right-hand side vector from
-    a list of constraint equations.
-
-    Parameters
-    ----------
-    constraints : Iterable[Basic]
-        Constraint equations (implicitly equal to zero)
-    variables : Iterable[Basic]
-    """
-    constraint_jac = np.zeros((len(constraints), len(variables)))
-    constraint_rhs = np.zeros(len(constraints))
-    for cons_idx, cons_equation in enumerate(constraints):
-        residual = cons_equation + 0. # force copy
-        for var_idx, variable in enumerate(variables):
-            deriv = cons_equation.diff(variable)
-            try:
-                constraint_jac[cons_idx, var_idx] = float(deriv)
-            except (TypeError, RuntimeError):
-                raise ValueError('Constraint Jacobian is non-linear')
-            residual = residual - deriv * variable
-        try:
-            constraint_rhs[cons_idx] = -float(residual)
-        except (TypeError, RuntimeError):
-            raise ValueError('Constraint Jacobian is non-linear')
-    return constraint_jac, constraint_rhs
-
-@lru_cache(maxsize=1024)
-def _sample_phase_constitution(model, sampler, fixed_grid, pdens, phase_local_conditions):
-    """
-    Sample the internal degrees of freedom of a phase (sampling.sample_constitution).
-
-    Parameters
-    ----------
-    model : Model
-        Instance of a pycalphad Model
-    sampler : Callable
-        Callable returning an ArrayLike of points
-    fixed_grid : bool or int
-        Points between each pair of endmembers: pdens points if True, none if False, or this number of points
-    pdens : int
-        Number of points to sample in each sampled dimension
-    phase_local_conditions : Mapping
-        The phase-local conditions of the phase, each to the expression in the site fractions that is zero where the
-        condition holds
-
-    Returns
-    -------
-    ndarray of points
-    """
-    sublattice_dof = [len(subl) for subl in model.constituents]
-    vacancy_indices = [[idx for idx, spec in enumerate(sorted(set(sublattice))) if spec.number_of_atoms == 0]
-                       for sublattice in model.constituents]
-    site_ratios = model.site_ratios
-    constant_site_ratios = True
-    # The only implementation with variable site ratios is the two-sublattice ionic liquid.
-    # This check is convenient for detecting 2SL ionic liquids without keeping other state.
-    for sr in site_ratios:
-        try:
-            float(sr)
-        except (TypeError, RuntimeError):
-            constant_site_ratios = False
-    species_charge = np.array([species.charge*site_ratios[sublattice] for sublattice in range(len(model.constituents))
-                               for species in sorted(model.constituents[sublattice])])
-    species_charge = species_charge if constant_site_ratios and np.any(species_charge != 0) else None
-    constraint_jac = constraint_rhs = None
-    if species_charge is not None or len(phase_local_conditions) > 0:
-        constraint_jac, constraint_rhs = _jacobian_from_constraints(
-            model.get_internal_constraints() + list(phase_local_conditions.values()), model.site_fractions)
-    return sample_constitution(sublattice_dof, vacancy_indices, species_charge, constraint_jac, constraint_rhs,
-                               len(phase_local_conditions), sampler, fixed_grid, pdens)
 
 
 def _phase_points(phase_records, phase_name, phase_local_conditions, sampler, fixed_grid, pdens):

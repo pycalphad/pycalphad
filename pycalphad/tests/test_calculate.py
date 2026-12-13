@@ -10,7 +10,6 @@ from itertools import chain
 import numpy as np
 from numpy.testing import assert_allclose
 from pycalphad.codegen.phase_record_factory import PhaseRecordFactory
-from pycalphad.core.calculate import _jacobian_from_constraints
 from pycalphad.core.constants import MIN_SITE_FRACTION
 from pycalphad.core.polytope import sample
 from pycalphad.core.utils import instantiate_models
@@ -278,7 +277,7 @@ def test_charged_phase_with_va_and_multiple_cation_charges(load_database):
     from the site fraction order used for points columns (... VA < V_POS2 <
     V_POS3), so charges assigned by species order ended up on the wrong columns
     and the sampled pseudo-endmembers violated charge balance, tripping the
-    feasibility assert in _sample_phase_constitution.
+    feasibility assert of the sampling.
     """
     dbf = load_database()
     # Site fraction (column) order: TI, TI_POS2, TI_POS3, V, VA, V_POS2, V_POS3 | O_NEG2, VA
@@ -534,8 +533,14 @@ def test_calculate_produces_no_infeasible_points_for_charged_phase():
 
     # When failing, this tends to produce constraint violations where the second sublattice (Al+3, Mg+2, Va) does not mass balance
     num_points = 2
-    model_constraints = model.get_internal_constraints()
-    constraint_jac, constraint_rhs = _jacobian_from_constraints(model_constraints, model.site_fractions)
+    phase_record = PhaseRecordFactory(dbf, comps, {v.N: 1, v.P: 101325, v.T: 1000}, {phase_name: model})[phase_name]
+    num_statevars, num_dof = phase_record.num_statevars, phase_record.phase_dof
+    # The internal constraints are linear in the site fractions
+    origin = np.concatenate([np.ones(num_statevars), np.zeros(num_dof)])
+    jac, values = np.zeros((phase_record.num_internal_cons, num_statevars + num_dof)), np.zeros(phase_record.num_internal_cons)
+    phase_record.internal_cons_jac(jac, origin)
+    phase_record.internal_cons_func(values, origin)
+    constraint_jac, constraint_rhs = jac[:, num_statevars:], -values
     extra_points = sample(num_points, np.full(constraint_jac.shape[1], MIN_SITE_FRACTION), np.ones(constraint_jac.shape[1]), A2=constraint_jac, b2=constraint_rhs)
     print(f"extra_points: {extra_points}")
     constraints_for_points = np.abs(constraint_jac.dot(extra_points.T).T)
