@@ -48,6 +48,22 @@ cdef bint is_distinct(const double[:, ::1] site_fractions, int idx, int num_dof,
 
 
 @cython.boundscheck(False)
+cdef inline bint one_state(const double[::1] x, double driving_force, const double[::1] other_x,
+                           double other_driving_force) noexcept:
+    """
+    Whether two minima of a phase at the same chemical potentials, with the mole fractions x and other_x, are one
+    state: their mole fractions differ by less than COMP_DIFFERENCE_TOL and their driving forces by less than
+    MIN_DRIVING_FORCE. Equivalent configurations, such as one configuration on other, equivalent sublattices, are one
+    state.
+    """
+    cdef int k
+    for k in range(x.shape[0]):
+        if not abs(x[k] - other_x[k]) < COMP_DIFFERENCE_TOL:
+            return False
+    return abs(driving_force - other_driving_force) < MIN_DRIVING_FORCE
+
+
+@cython.boundscheck(False)
 cdef int best_distinct_point(double[::1] driving_forces, const double[:, ::1] site_fractions,
                              const double[:, ::1] compositions, int start, int stop, int num_dof, list taken):
     """
@@ -55,9 +71,8 @@ cdef int best_distinct_point(double[::1] driving_forces, const double[:, ::1] si
     `taken` (is_distinct), or -1. The function adds the index to `taken`, with the grid points at the same composition
     and driving force, which are the images of the configuration on other, equivalent sublattices.
     """
-    cdef int idx, k
+    cdef int idx
     cdef int best = -1
-    cdef double distance
     cdef list ties = []
     for idx in range(start, stop):
         if best >= 0 and not (driving_forces[idx] > driving_forces[best]):
@@ -74,33 +89,27 @@ cdef int best_distinct_point(double[::1] driving_forces, const double[:, ::1] si
         return best
     taken.append(best)
     for idx in ties:
-        distance = abs(driving_forces[best] - driving_forces[idx]) / MIN_DRIVING_FORCE
-        for k in range(compositions.shape[1]):
-            distance = max(distance, abs(compositions[best, k] - compositions[idx, k]) / COMP_DIFFERENCE_TOL)
-        if distance < 1:
+        if one_state(compositions[idx], driving_forces[idx], compositions[best], driving_forces[best]):
             taken.append(idx)
     return best
 
 
 @cython.boundscheck(False)
-cdef CompositionSet same_state(CompositionSet compset, double driving_force, list others,
-                               double[::1] chemical_potentials):
+cpdef CompositionSet same_state(CompositionSet compset, double driving_force, list others,
+                                double[::1] chemical_potentials):
     """
-    The one of the other composition sets that is the same phase at the same composition with the same driving force
-    at these chemical potentials, or None. Such a composition set has the same configuration or an equivalent
-    configuration, for example the same configuration on other, equivalent sublattices.
+    The one of the other composition sets that is the same phase in the same state (one_state) as the composition set,
+    whose driving force is given, at these chemical potentials, or None.
     """
     cdef CompositionSet other
     cdef int k
-    cdef double distance, other_driving_force
+    cdef double other_driving_force
     for other in others:
         if compset.phase_record is other.phase_record:
             other_driving_force = -other.energy
-            distance = 0
             for k in range(compset.X.shape[0]):
                 other_driving_force += chemical_potentials[k] * other.X[k]
-                distance = max(distance, abs(compset.X[k] - other.X[k]))
-            if distance < COMP_DIFFERENCE_TOL and abs(driving_force - other_driving_force) < MIN_DRIVING_FORCE:
+            if one_state(compset.X, driving_force, other.X, other_driving_force):
                 return other
     return None
 

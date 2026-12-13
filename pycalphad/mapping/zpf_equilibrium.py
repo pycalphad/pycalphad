@@ -11,7 +11,7 @@ from pycalphad.core.minimizer import local_equilibrium
 from pycalphad.core.composition_set import CompositionSet
 from pycalphad.core.condition_rows import equilibrium_problem
 from pycalphad.core.problem import EquilibriumProblem
-from pycalphad.core.global_minimization import find_candidates
+from pycalphad.core.global_minimization import find_candidates, same_state
 from pycalphad.core.compset_refinement import refine
 from pycalphad.core.constants import STARTING_GRID_DENSITY, STARTING_GRID_LINE_POINTS
 from pycalphad.core.constants import COMP_DIFFERENCE_TOL, MIN_DRIVING_FORCE
@@ -38,20 +38,18 @@ def _continues(cs: CompositionSet, point: Point, problem: EquilibriumProblem = N
     """
     Whether the state of the composition set continues at the point. Refined at the chemical potentials and state
     variables of the point, the composition set has the composition and the driving force of a composition set of the
-    point (as in CandidateSearch), or is below the hyperplane of the point, where the global minimum check finds it.
+    point (same_state), or is below the hyperplane of the point, where the global minimum check finds it.
     The refinement descends only along the gradient, so a state that ends between the two points, as the B2 ordering
     where it becomes a saddle point above D03, stops at the saddle point and is no state of the point.
     """
     phase_record = cs.phase_record
-    chemical_potentials = np.atleast_1d(np.squeeze(point.chemical_potentials))
+    problem = equilibrium_problem({}, phase_record) if problem is None else problem
+    chemical_potentials = problem.internal_potentials(np.atleast_1d(np.squeeze(point.chemical_potentials)))
     state_variables = point.stable_composition_sets[0].dof[:phase_record.num_statevars]
     moved, driving_force = _refined_copy(cs, chemical_potentials, state_variables, problem, leave_saddle_points=False)
-    if driving_force > MIN_DRIVING_FORCE:
+    if driving_force > MIN_DRIVING_FORCE or same_state(moved, driving_force, list(point.stable_composition_sets),
+                                                       chemical_potentials) is not None:
         return True
-    for other in point.stable_composition_sets:
-        if other.phase_record is phase_record and np.max(np.abs(np.asarray(moved.X) - np.asarray(other.X))) < COMP_DIFFERENCE_TOL \
-                and abs(driving_force - potential_sum(chemical_potentials, other.X) + other.energy) < MIN_DRIVING_FORCE:
-            return True
     _log.info('%s refined at the conditions of the other point is %s, which is not a state of that point', cs, moved)
     return False
 
