@@ -4,6 +4,7 @@ Samples of the configurations of a phase, from the tables of its constituents an
 import functools
 import itertools
 import operator
+import weakref
 import numpy as np
 from pycalphad.core.constants import MIN_SITE_FRACTION, ALLOWED_NET_CHARGE, MAX_ENDMEMBER_PAIRS, MAX_EXTRA_POINTS, \
     STARTING_GRID_DENSITY, STARTING_GRID_LINE_POINTS
@@ -221,17 +222,21 @@ def _sublattice_tables(constituent_sublattice, constituent_is_vacancy):
     return sublattice_dof, vacancy_indices
 
 
-def sample_phase_record(phase_record, phase_conditions=None, sampler=point_sample, fixed_grid=STARTING_GRID_LINE_POINTS,
-                        pdens=STARTING_GRID_DENSITY):
+_CONFIGURATION_SPACES = weakref.WeakKeyDictionary()
+
+
+def _configuration_space(phase_record):
     """
-    Sample the configurations of a phase from its phase record (sample_constitution), under its phase-local conditions
-    (PhaseConditions). With the defaults, the configurations are those of the starting grid of an equilibrium. The internal constraints and the phase-local conditions are linear in the site fractions, so
-    their rows are the Jacobian at any configuration. The internal constraints beyond the site fraction balances are of
-    the charge. A phase with charged constituents and no such row has a charge balance that the site fraction balances
-    imply, so that each endmember is neutral. The moles of an ionic liquid are not linear in its site fractions, and its
-    variable site ratios balance its charge. The samples of a configuration space are kept, so the returned array is
-    read-only.
+    The number of constituents of each sublattice, the vacancies of each sublattice, the charges of the constituents (or
+    None) and the rows and right-hand sides of the internal constraints of a phase record, which do not change. The
+    internal constraints are linear in the site fractions, so their rows are the Jacobian at any configuration. The
+    internal constraints beyond the site fraction balances are of the charge. A phase with charged constituents and no
+    such row has a charge balance that the site fraction balances imply, so that each endmember is neutral. The moles of
+    an ionic liquid are not linear in its site fractions, and its variable site ratios balance its charge.
     """
+    space = _CONFIGURATION_SPACES.get(phase_record)
+    if space is not None:
+        return space
     constituent_sublattice = np.asarray(phase_record.constituent_sublattice)
     num_statevars, num_dof = phase_record.num_statevars, phase_record.phase_dof
     sublattice_dof, vacancy_indices = _sublattice_tables(constituent_sublattice,
@@ -242,17 +247,34 @@ def sample_phase_record(phase_record, phase_conditions=None, sampler=point_sampl
     if phase_record.num_internal_cons > 0:
         phase_record.internal_cons_jac(jac, origin)
         phase_record.internal_cons_func(values, origin)
-    rows, rhs = [jac[:, num_statevars:]], [-values]
     is_balance = np.array([np.any(row != 0) and np.array_equal(row, constituent_sublattice == constituent_sublattice[np.argmax(row != 0)])
                            for row in jac[:, num_statevars:]], dtype=bool)
     species_charge = None
     if phase_record.linear_moles and np.any(np.asarray(phase_record.constituent_charge) != 0):
         species_charge = jac[np.flatnonzero(~is_balance)[0], num_statevars:] if np.any(~is_balance) else np.zeros(num_dof)
+    space = (tuple(sublattice_dof), tuple(map(tuple, vacancy_indices)),
+             None if species_charge is None else tuple(species_charge), jac[:, num_statevars:], -values)
+    _CONFIGURATION_SPACES[phase_record] = space
+    return space
+
+
+def sample_phase_record(phase_record, phase_conditions=None, sampler=point_sample, fixed_grid=STARTING_GRID_LINE_POINTS,
+                        pdens=STARTING_GRID_DENSITY):
+    """
+    Sample the configurations of a phase from its phase record (sample_constitution), under its internal constraints
+    (_configuration_space) and its phase-local conditions (PhaseConditions). With the defaults, the configurations are
+    those of the starting grid of an equilibrium. The samples of a configuration space are kept, so the returned array is
+    read-only.
+    """
+    sublattice_dof, vacancy_indices, species_charge, constraint_rows, constraint_rhs = _configuration_space(phase_record)
+    num_statevars, num_dof = phase_record.num_statevars, phase_record.phase_dof
+    rows, rhs = [constraint_rows], [constraint_rhs]
     num_local_conditions = 0 if phase_conditions is None else phase_conditions.num_conditions
     if num_local_conditions > 0:
         coefficients = np.asarray(phase_conditions.moles_coefficients)
         if len(coefficients) > 0 and not phase_record.linear_moles:
             raise ValueError(f'The phase-local conditions of {phase_record.phase_name} are not linear in its site fractions')
+        origin = np.concatenate([np.ones(num_statevars), np.zeros(num_dof)])
         moles_jac = np.zeros((phase_record.num_elements, num_statevars + num_dof))
         moles = np.zeros(phase_record.num_elements)
         phase_record.formulamoles_jac(moles_jac, origin)
@@ -264,8 +286,7 @@ def sample_phase_record(phase_record, phase_conditions=None, sampler=point_sampl
         rows.append(site_fraction_rows)
         rhs.append(np.asarray(phase_conditions.site_fraction_values))
     rows = np.concatenate(rows)
-    return _sample(tuple(sublattice_dof), tuple(map(tuple, vacancy_indices)),
-                   None if species_charge is None else tuple(species_charge), tuple(rows.ravel()), rows.shape,
+    return _sample(sublattice_dof, vacancy_indices, species_charge, tuple(rows.ravel()), rows.shape,
                    tuple(np.concatenate(rhs)), num_local_conditions, sampler, fixed_grid, pdens)
 
 
