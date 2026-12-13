@@ -1,0 +1,271 @@
+"""The contracts of the core: local equilibrium, candidates, sensitivities, phase record sources and reproducibility."""
+import re
+import threading
+from pathlib import Path
+
+import numpy as np
+import pytest
+import symengine
+from numpy.testing import assert_allclose
+
+import pycalphad.core
+from pycalphad import Database, Workspace, variables as v
+from pycalphad.codegen.phase_record_factory import PhaseRecordFactory, SourcePhaseRecord
+from pycalphad.core.composition_set import CompositionSet
+from pycalphad.core.compset_refinement import refine
+from pycalphad.core.condition_rows import equilibrium_problem
+from pycalphad.core.equilibrium_system import Equilibrium
+from pycalphad.core.global_minimization import find_candidates, global_equilibria, global_equilibrium
+from pycalphad.core.grid import Grid
+from pycalphad.core.minimizer import local_equilibrium
+from pycalphad.core.problem import EquilibriumProblem
+from pycalphad.core.sampling import sample_phase_record
+from pycalphad.core.utils import instantiate_models
+from pycalphad.property_framework import as_property
+from pycalphad.property_framework.computed_property import parameter_sensitivities, sensitivities_to
+from pycalphad.tests.fixtures import load_database, select_database
+
+# The modules of the core, which read phases only through phase records and are neutral to their language
+CORE_MODULES = ["composition_set", "compset_refinement", "constants", "equilibrium_system", "global_minimization",
+                "grid", "halton", "hyperplane", "linalg", "minimizer", "phase_rec", "polytope", "problem", "sampling",
+                "tolerances"]
+
+
+def test_core_reads_phases_only_through_phase_records():
+    "No module of the core imports the Python layer, symengine or a package above the core, or reads a factory or Models."
+    core = Path(pycalphad.core.__file__).parent
+    for name in CORE_MODULES:
+        for path in [core / f"{name}{suffix}" for suffix in (".py", ".pyx", ".pxd")]:
+            if not path.exists():
+                continue
+            source = path.read_text()
+            imported = re.findall(r"^\s*(?:from|c?import)\s+([\w.]+)", source, flags=re.MULTILINE)
+            for module in imported:
+                assert not module.startswith("symengine"), f"{path.name} imports {module}"
+                if module.startswith("pycalphad"):
+                    assert module.split(".")[:2] == ["pycalphad", "core"] and module.split(".")[2] in CORE_MODULES, \
+                        f"{path.name} imports {module}"
+            assert not re.search(r"\.(phase_record_factory|models)\b", source), f"{path.name} reads a factory or Models"
+
+
+def _solve(dbf, conditions, components=("AL", "ZN", "VA"), phases=("FCC_A1", "HCP_A3", "LIQUID")):
+    wks = Workspace(dbf, list(components), list(phases), conditions)
+    compsets = wks.get_composition_sets()
+    problem = equilibrium_problem(wks.conditions, wks.phase_record_factory)
+    return wks, Equilibrium(compsets, problem, np.squeeze(wks.eq.MU), True)
+
+
+@select_database("alzn_mey.tdb")
+def test_local_equilibrium_adds_no_composition_set_and_can_be_metastable(load_database):
+    "From FCC_A1 alone in the FCC_A1 + HCP_A3 field, the local equilibrium is FCC_A1 alone, metastable to the HCP_A3."
+    dbf = load_database()
+    conditions = {v.N: 1, v.P: 101325, v.T: 500, v.X("ZN"): 0.6}
+    wks, global_result = _solve(dbf, conditions)
+    assert sorted(cs.phase_record.phase_name for cs in global_result.composition_sets) == ["FCC_A1", "HCP_A3"]
+    fcc = CompositionSet(wks.phase_record_factory["FCC_A1"])
+    fcc.update(np.array([0.4, 0.6]), 1.0, np.array([101325.0, 500.0]))
+    result = local_equilibrium([fcc], global_result.problem)
+    assert result.converged
+    assert result.composition_sets == [fcc]
+    assert fcc.NP == pytest.approx(1)
+    grid = Grid(wks.phase_record_factory, {name: sample_phase_record(wks.phase_record_factory[name])
+                                          for name in wks.phase_record_factory.keys()}).at([101325.0, 500.0])
+    assert any(cs.phase_record.phase_name == "HCP_A3"
+               for cs in find_candidates(result.composition_sets, result.problem, result.chemical_potentials, grid))
+
+
+@select_database("Al-Fe_sundman2009.tdb")
+def test_local_equilibrium_is_a_minimum_and_never_a_saddle_point(load_database):
+    """
+    Started from the disordered configuration of BCC_4SL at x(AL) = 0.25 and 300 K, where D03 ordering lowers the
+    energy, the local equilibrium is ordered: the disordered configuration is a saddle point.
+    """
+    dbf = load_database()
+    models = instantiate_models(dbf, ["AL", "FE", "VA"], ["BCC_4SL"])
+    prf = PhaseRecordFactory(dbf, ["AL", "FE", "VA"], {v.P, v.T}, models)
+    problem = equilibrium_problem({v.N: 1, v.P: 101325, v.T: 300, v.X("AL"): 0.25}, prf)
+    compset = CompositionSet(prf["BCC_4SL"])
+    # (AL, FE) on each of the four sublattices, then VA
+    compset.update(np.array([0.25, 0.75] * 4 + [1.0]), 1.0, np.array([101325.0, 300.0]))
+    result = local_equilibrium([compset], problem)
+    assert result.converged
+    sublattice_al = np.asarray(compset.dof[2:10:2])
+    assert np.ptp(sublattice_al) > 0.5
+    # No configuration of the phase near it is below the hyperplane
+    trial = CompositionSet(compset.phase_record)
+    trial.update(compset.dof[2:], 0.0, compset.dof[:2])
+    assert refine(trial, problem, result.chemical_potentials) < 1e-5
+
+
+@select_database("alzn_mey.tdb")
+def test_find_candidates_finds_nothing_at_a_global_equilibrium(load_database):
+    "At a global equilibrium, no configuration of any phase is below its hyperplane."
+    dbf = load_database()
+    wks, result = _solve(dbf, {v.N: 1, v.P: 101325, v.T: 650, v.X("ZN"): 0.8})
+    assert len(result.composition_sets) == 2
+    prf = wks.phase_record_factory
+    grid = Grid(prf, {name: sample_phase_record(prf[name]) for name in prf.keys()}).at([101325.0, 650.0])
+    assert find_candidates(result.composition_sets, result.problem, result.chemical_potentials, grid) == []
+
+
+@select_database("alzn_mey.tdb")
+def test_sensitivities_to_conditions_are_central_differences(load_database):
+    "The sensitivities of a two-phase equilibrium to T and X(ZN) are the central differences of the equilibria."
+    dbf = load_database()
+    conditions = {v.N: 1, v.P: 101325, v.T: 550, v.X("ZN"): 0.6}
+    wks, result = _solve(dbf, conditions)
+    sensitivities = result.sensitivities()
+    for condition, step in ((v.T, 1e-3), (v.X("ZN"), 1e-6)):
+        delta_mu, delta_statevars, delta_amounts, _ = sensitivities_to(sensitivities, result.composition_sets, condition)
+        shifted = [_solve(dbf, {**conditions, condition: conditions[condition] + sign * step})[1] for sign in (1, -1)]
+        # In the two-phase field of a binary, the chemical potentials do not depend on X(ZN)
+        assert_allclose(delta_mu, (shifted[0].chemical_potentials - shifted[1].chemical_potentials) / (2 * step),
+                        rtol=1e-5, atol=1e-6)
+        amounts = [np.array([cs.NP for cs in eq.composition_sets]) for eq in shifted]
+        assert_allclose(delta_amounts, (amounts[0] - amounts[1]) / (2 * step), rtol=1e-4, atol=1e-8)
+
+
+@select_database("cumg_parameters.tdb")
+def test_sensitivities_to_parameters_are_central_differences(load_database):
+    "The sensitivities of the chemical potentials of LAVES_C15 + LIQUID to the parameters are central differences."
+    dbf = load_database()
+    parameters = {'VV0000': -33134.699474175846, 'VV0001': 7734.114029426941, 'VV0002': -13498.542175596054,
+                  'VV0003': -26555.048975092268, 'VV0004': 20777.637577083482, 'VV0005': 41915.70425630003,
+                  'VV0006': -34525.21964215504, 'VV0007': 95457.14639216446, 'VV0008': 21139.578967453144,
+                  'VV0009': 19047.833726419598, 'VV0010': 20468.91829601273, 'VV0011': 19601.617855958328,
+                  'VV0012': -4546.9325861738, 'VV0013': -1640.6354331231278, 'VV0014': -35682.950005357634}
+    conditions = {v.N: 1, v.P: 101325, v.T: 1000, v.X('MG'): 0.4}
+
+    def solve(parameters):
+        wks = Workspace(dbf, ['CU', 'MG', 'VA'], ['LIQUID', 'LAVES_C15'], conditions, parameters=parameters)
+        problem = equilibrium_problem(wks.conditions, wks.phase_record_factory)
+        return wks, Equilibrium(wks.get_composition_sets(), problem, np.squeeze(wks.eq.MU), True)
+    wks, result = solve(parameters)
+    assert len(result.composition_sets) == 2
+    delta_mu, _, _, _ = parameter_sensitivities(result)
+    names = [str(symbol) for symbol in wks.phase_record_factory.param_symbols]
+    for name in ('VV0006', 'VV0013', 'VV0014'):
+        idx = names.index(name)
+        step = 1e-2
+        shifted = [solve({**parameters, name: parameters[name] + sign * step})[1] for sign in (1, -1)]
+        assert_allclose(delta_mu[:, idx], (shifted[0].chemical_potentials - shifted[1].chemical_potentials) / (2 * step),
+                        rtol=1e-6)
+
+
+@select_database("alzn_mey.tdb")
+def test_sensitivities_of_equivalent_conditions_follow_the_chain_rule(load_database):
+    """
+    With N(AL) and N(ZN) in place of N and X(ZN), dmu/dN(ZN) at fixed N(AL) is dmu/dX(ZN) dX(ZN)/dN(ZN), with
+    dX(ZN)/dN(ZN) = (1 - X(ZN)) / N, because the chemical potentials do not depend on N.
+    """
+    dbf = load_database()
+    by_fraction = _solve(dbf, {v.N: 1, v.P: 101325, v.T: 600, v.X("ZN"): 0.5})[1]
+    by_amounts = _solve(dbf, {v.Moles("AL"): 0.5, v.Moles("ZN"): 0.5, v.P: 101325, v.T: 600})[1]
+    of_fraction = sensitivities_to(by_fraction.sensitivities(), by_fraction.composition_sets, v.X("ZN"))[0]
+    of_amount = sensitivities_to(by_amounts.sensitivities(), by_amounts.composition_sets, v.Moles("ZN"))[0]
+    assert_allclose(of_amount, of_fraction * (1 - 0.5) / 1, rtol=1e-8)
+
+
+class CuMgLiquidSource:
+    """
+    A phase record source of the Cu-Mg liquid of cumg.tdb from 923 K to 1358 K, compiled with symengine from its
+    formula, without a Model.
+    """
+    nonvacant_elements = ["CU", "MG"]
+    state_variables = [v.P, v.T]
+
+    def __init__(self):
+        self.parameters = np.zeros(0)
+        self._site_fractions = [v.SiteFraction("LIQUID", 0, "CU"), v.SiteFraction("LIQUID", 0, "MG")]
+        cu, mg = self._site_fractions
+        T, ln = v.T, symengine.log
+        ghsercu = -7770.458 + 130.485403*T - 24.112392*T*ln(T) - .00265684*T**2 + 1.29223E-07*T**3 + 52478/T
+        ghsermg = -14130.185 + 204.718543*T - 34.3088*T*ln(T) + 1.038192E+28*T**(-9)
+        liquid_cu = 12964.84 - 9.510243*T - 5.83932E-21*T**7 + ghsercu
+        liquid_mg = 8690.32 - 9.39216*T - 1.03819E+28*T**(-9) + ghsermg
+        excess = cu * mg * ((-36984.00 + 4.75612*T) + (-8191.29) * (cu - mg))
+        self._energy = cu * liquid_cu + mg * liquid_mg + 8.3145 * T * (cu * ln(cu) + mg * ln(mg)) + excess
+        self._moles = [cu, mg]
+
+    def site_fractions(self, phase_name):
+        return self._site_fractions
+
+    def functions(self, phase_name, name, order):
+        inputs = [v.P, v.T] + self._site_fractions
+        outputs = {"G": [self._energy], "GM": [self._energy], "moles": self._moles, "X": self._moles,
+                   "constraints": [sum(self._site_fractions) - 1]}[name]
+        if order == 2 and name in ("moles", "X"):
+            return None
+        for _ in range(order):
+            outputs = [expr.diff(variable) for expr in outputs for variable in inputs]
+        return symengine.lambdify(inputs, [outputs], backend='llvm'), len(outputs)
+
+
+@select_database("cumg.tdb")
+def test_a_source_without_a_model_gives_the_equilibrium_of_the_factory(load_database):
+    "The liquid from a formula (CuMgLiquidSource) has the equilibrium of the liquid from the database (PhaseRecordFactory)."
+    dbf = load_database()
+    record = SourcePhaseRecord(CuMgLiquidSource(), "LIQUID")
+    factory = PhaseRecordFactory(dbf, ["CU", "MG"], {v.P, v.T}, instantiate_models(dbf, ["CU", "MG"], ["LIQUID"]))
+    # X(MG) = 0.4 and N = 1 at 1000 K
+    problem = EquilibriumProblem(2, np.array([[0.0, 1.0]]), np.array([0.4]), np.ones((1, 2)), np.array([1.0]),
+                                 np.zeros((0, 2)), np.zeros(0), ("X_MG", "N"), np.zeros(0, dtype=np.int32), np.zeros(0),
+                                 np.zeros(0, dtype=np.int32), np.array([0, 1], dtype=np.int32),
+                                 np.array([101325.0, 1000.0]), 1.0)
+    results = []
+    for phase_record in (record, factory["LIQUID"]):
+        grid = Grid({"LIQUID": phase_record}, {"LIQUID": sample_phase_record(phase_record)}).at([101325.0, 1000.0])
+        results.append(global_equilibrium([], problem, grid))
+    assert all(result.converged for result in results)
+    assert_allclose(results[0].chemical_potentials, results[1].chemical_potentials, rtol=1e-10)
+
+
+@select_database("alzn_mey.tdb")
+def test_equilibria_do_not_depend_on_history_or_threads(load_database):
+    "The equilibria of a grid group are bit-identical alone, after other calculations and on several threads."
+    dbf = load_database()
+    wks = Workspace(dbf, ["AL", "ZN", "VA"], ["FCC_A1", "HCP_A3", "LIQUID"], {v.N: 1, v.P: 101325, v.T: 600, v.X("ZN"): 0.1})
+    prf = wks.phase_record_factory
+    grid = Grid(prf, {name: sample_phase_record(prf[name]) for name in prf.keys()}).at([101325.0, 600.0])
+    problems = [equilibrium_problem({v.N: 1, v.P: 101325, v.T: 600, v.X("ZN"): x}, prf) for x in (0.1, 0.45, 0.8, 0.95)]
+
+    def state(result):
+        return [(cs.phase_record.phase_name, cs.NP, tuple(cs.dof)) for cs in result.composition_sets], \
+            tuple(result.chemical_potentials)
+    alone = [state(global_equilibrium([], problem, grid)) for problem in problems]
+    after_others = [state(result) for result in global_equilibria(problems[::-1], grid)][::-1]
+    threaded = [None] * len(problems)
+
+    def work(idx):
+        threaded[idx] = state(global_equilibrium([], problems[idx], grid))
+    threads = [threading.Thread(target=work, args=(idx,)) for idx in range(len(problems))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert alone == after_others == threaded
+
+
+@select_database("alzn_mey.tdb")
+def test_an_equilibrium_made_again_from_its_record_has_the_same_properties_and_sensitivities(load_database):
+    "Conditions, chemical potentials and composition sets (phase, amount, site fractions) make the equilibrium again."
+    dbf = load_database()
+    conditions = {v.N: 1, v.P: 101325, v.T: 600, v.X("ZN"): 0.9}
+    wks, result = _solve(dbf, conditions)
+    record = ({key: float(np.squeeze(value)) for key, value in wks.conditions.items()}, np.array(result.chemical_potentials),
+              [(cs.phase_record.phase_name, cs.NP, np.array(cs.dof[2:])) for cs in result.composition_sets])
+    stored_conditions, stored_mu, stored_compsets = record
+    compsets = []
+    for name, amount, site_fractions in stored_compsets:
+        compset = CompositionSet(wks.phase_record_factory[name])
+        compset.update(site_fractions, amount, np.array([stored_conditions[v.P], stored_conditions[v.T]], dtype=float))
+        compsets.append(compset)
+    bound = Equilibrium(compsets, equilibrium_problem(stored_conditions, wks.phase_record_factory), stored_mu, True)
+    for name in ("GM", "HM", "X(HCP_A3,ZN)"):
+        prop = as_property(name)
+        assert np.array_equal(prop.compute_property(compsets, stored_conditions, stored_mu),
+                              prop.compute_property(result.composition_sets, stored_conditions, result.chemical_potentials))
+    live = sensitivities_to(result.sensitivities(), result.composition_sets, v.T)
+    again = sensitivities_to(bound.sensitivities(), bound.composition_sets, v.T)
+    for a, b in zip(live[:3], again[:3]):
+        assert np.array_equal(a, b)
