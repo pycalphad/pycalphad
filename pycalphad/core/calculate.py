@@ -55,7 +55,8 @@ def starting_grids(phase_records, conditions, calc_opts=None):
     sampler_dict = unpack_kwarg(calc_opts.pop('sampler', None), default_arg=None)
     fixedgrid_dict = unpack_kwarg(calc_opts.pop('grid_points', STARTING_GRID_LINE_POINTS),
                                   default_arg=STARTING_GRID_LINE_POINTS)
-    phase_local_conditions = {key: unpack_condition(value) for key, value in sorted(conditions.items(), key=str)
+    phase_local_conditions = {key: unpack_condition(value)
+                              for key, value in sorted(conditions.items(), key=lambda item: str(item[0]))
                               if getattr(key, 'phase_name', None) is not None}
     state_variables = [statevar for statevar in phase_records.state_variables if statevar in conditions]
     if len(state_variables) < len(phase_records.state_variables):
