@@ -244,24 +244,6 @@ cdef class EquilibriumProblem:
         "What the conditions imply for the phase (PhaseConditions)."
         return self.of_phase(phase_name)
 
-    cdef EquilibriumProblem copy(self):
-        "A shallow copy, whose fields can be set to other arrays."
-        cdef EquilibriumProblem other = EquilibriumProblem.__new__(EquilibriumProblem)
-        other.num_statevars, other.num_elements, other.system_amount = \
-            self.num_statevars, self.num_elements, self.system_amount
-        other.fraction_coefficients, other.fraction_rhs = self.fraction_coefficients, self.fraction_rhs
-        other.amount_coefficients, other.amount_rhs = self.amount_coefficients, self.amount_rhs
-        other.chempot_coefficients, other.chempot_rhs = self.chempot_coefficients, self.chempot_rhs
-        other.balance_coefficients, other.balance_rhs = self.balance_coefficients, self.balance_rhs
-        other.condition_names = self.condition_names
-        other.fixed_chempot_indices, other.fixed_chempot_values = self.fixed_chempot_indices, self.fixed_chempot_values
-        other.free_chempot_indices, other.absent_element_indices = self.free_chempot_indices, self.absent_element_indices
-        other.present_element_indices, other.element_columns = self.present_element_indices, self.element_columns
-        other.fixed_statevar_indices, other.fixed_statevar_values = self.fixed_statevar_indices, self.fixed_statevar_values
-        other.free_statevar_indices = self.free_statevar_indices
-        other.phases = self.phases
-        return other
-
     def chemical_potentials(self):
         "The chemical potentials of the elements, which are the fixed chemical potentials and zero for the others."
         result = np.zeros(self.num_elements)

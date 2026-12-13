@@ -262,73 +262,75 @@ cdef double largest_internal_step(EquilibriumProblem problem, LocalEquilibriumSt
 
 
 @cython.boundscheck(False)
+cdef void subtract_known_unknowns(EquilibriumProblem problem, LocalEquilibriumState state, double[::1, :] matrix,
+                                  double[::1] rhs, int num_rows, double[::1] solution):
+    """
+    Move the unknowns that a row determines alone to the right-hand side of the first num_rows rows: the fixed chemical
+    potentials of single elements, then the changes of the fixed state variables and of the amounts of the fixed
+    composition sets, which `solution` receives, then the free chemical potentials, so that the unknowns of those are
+    their changes.
+    """
+    cdef int num_present = problem.present_element_indices.shape[0]
+    cdef int num_free = state.free_stable_compset_indices.shape[0]
+    cdef int first_statevar = num_present + state.stable_compset_indices.shape[0]
+    cdef int i, row, col, el
+    solution[:] = 0
+    for i in range(problem.fixed_statevar_indices.shape[0]):
+        solution[first_statevar + problem.fixed_statevar_indices[i]] = \
+            problem.fixed_statevar_values[i] - state.dof[0, problem.fixed_statevar_indices[i]]
+    for i in range(state.fixed_stable_compset_indices.shape[0]):
+        solution[num_present + num_free + i] = \
+            state.fixed_amounts[i] - state.phase_amt[state.fixed_stable_compset_indices[i]]
+    for i in range(problem.fixed_chempot_indices.shape[0]):
+        el = problem.fixed_chempot_indices[i]
+        for row in range(num_rows):
+            rhs[row] -= matrix[row, problem.element_columns[el]] * state.chemical_potentials[el]
+    for col in range(num_present, solution.shape[0]):
+        for row in range(num_rows if solution[col] != 0 else 0):
+            rhs[row] -= matrix[row, col] * solution[col]
+    for i in range(problem.free_chempot_indices.shape[0]):
+        el = problem.free_chempot_indices[i]
+        for row in range(num_rows):
+            rhs[row] -= matrix[row, problem.element_columns[el]] * state.chemical_potentials[el]
+
+
+@cython.boundscheck(False)
 cdef int write_newton_system(EquilibriumProblem problem, LocalEquilibriumState state, double[::1] solution):
     """
     The system of the Newton step in state.work, from the equilibrium system (fill_equilibrium_system) without the rows
     that determine one unknown alone: the fixed chemical potentials of single elements, the fixed state variables and
-    the amounts of the fixed composition sets. Those unknowns take their values, which go to the right-hand side, and
-    `solution`, in the layout of the equilibrium system, receives them. The rows of single unknowns leave the solve
-    because with them the regression suite finds the Newton steps less stable, and the smaller solve costs less. The
-    unknowns are the changes of the chemical potentials, so that the error of the solve is relative to the step.
-    Relative to chemical potentials of 1e5 J/mol, the error of the phase amounts would stay above the mass tolerance.
-    Returns the size of the system.
+    the amounts of the fixed composition sets (subtract_known_unknowns). `solution`, in the layout of the equilibrium
+    system, receives their changes. The rows of single unknowns leave the solve because with them the regression suite
+    finds the Newton steps less stable, and the smaller solve costs less. The unknowns are the changes of the chemical
+    potentials, so that the error of the solve is relative to the step. Relative to chemical potentials of 1e5 J/mol,
+    the error of the phase amounts would stay above the mass tolerance. Returns the size of the system.
     """
     cdef int num_present = problem.present_element_indices.shape[0]
     cdef int num_free = state.free_stable_compset_indices.shape[0]
     cdef int num_stable = state.stable_compset_indices.shape[0]
-    cdef int full_size = solution.shape[0]
-    cdef int num_rows = num_stable + problem.fraction_rhs.shape[0] + problem.amount_rhs.shape[0] + \
-        problem.chempot_rhs.shape[0]
-    cdef int i, j, row, col, el
-    cdef double known
-    cdef LocalEquilibriumWork full = take_solve_work(full_size)
-    cdef double[::1, :] matrix = full.matrix
-    cdef double[::1] rhs = full.rhs
+    cdef int i, j, row
+    cdef LocalEquilibriumWork full = take_solve_work(solution.shape[0])
     cdef list columns = [problem.element_columns[problem.free_chempot_indices[i]]
                          for i in range(problem.free_chempot_indices.shape[0])] + \
         list(range(num_present, num_present + num_free)) + \
         [num_present + num_stable + problem.free_statevar_indices[i] for i in range(problem.free_statevar_indices.shape[0])]
     cdef int size = len(columns)
-    fill_equilibrium_system(matrix, rhs, problem, state, state.free_stable_compset_indices, True)
-    solution[:] = 0
-    for i in range(problem.fixed_chempot_indices.shape[0]):
-        el = problem.fixed_chempot_indices[i]
-        col = problem.element_columns[el]
-        for row in range(num_rows):
-            rhs[row] -= matrix[row, col] * state.chemical_potentials[el]
-    for i in range(problem.fixed_statevar_indices.shape[0]):
-        col = num_present + num_stable + problem.fixed_statevar_indices[i]
-        solution[col] = problem.fixed_statevar_values[i] - state.dof[0, problem.fixed_statevar_indices[i]]
-    for i in range(state.fixed_stable_compset_indices.shape[0]):
-        col = num_present + num_free + i
-        solution[col] = state.fixed_amounts[i] - state.phase_amt[state.fixed_stable_compset_indices[i]]
-    for col in range(num_present, full_size):
-        known = solution[col]
-        if known != 0:
-            for row in range(num_rows):
-                rhs[row] -= matrix[row, col] * known
-    for i in range(problem.free_chempot_indices.shape[0]):
-        el = problem.free_chempot_indices[i]
-        col = problem.element_columns[el]
-        for row in range(num_rows):
-            rhs[row] -= matrix[row, col] * state.chemical_potentials[el]
+    fill_equilibrium_system(full.matrix, full.rhs, problem, state, state.free_stable_compset_indices, True)
+    subtract_known_unknowns(problem, state, full.matrix, full.rhs, size, solution)
     if state.work is not None:
         release_solve_work(state.work)
     state.work = take_solve_work(size)
     for j in range(size):
-        col = columns[j]
         for row in range(size):
-            state.work.matrix[row, j] = matrix[row, col]
-    for row in range(size):
-        state.work.rhs[row] = rhs[row]
+            state.work.matrix[row, j] = full.matrix[row, columns[j]]
+    state.work.rhs[:] = full.rhs[:size]
     release_solve_work(full)
     if state.statevars_resolved:
         # The free state variables stay at a jump of the energies (bracket_state_variables). The fixed composition
         # sets are on the hyperplane within the jump, and the others are in equilibrium at these state variables.
         for i in range(state.fixed_stable_compset_indices.shape[0]):
-            row = num_free + i
-            state.work.rhs[row] = 0
-            state.work.matrix[row, :] = 0
+            state.work.rhs[num_free + i] = 0
+            state.work.matrix[num_free + i, :] = 0
         for i in range(problem.free_statevar_indices.shape[0]):
             state.work.matrix[:, size - 1 - i] = 0
     return size

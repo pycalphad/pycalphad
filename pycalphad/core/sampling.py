@@ -5,7 +5,8 @@ import functools
 import itertools
 import operator
 import numpy as np
-from pycalphad.core.constants import MIN_SITE_FRACTION, ALLOWED_NET_CHARGE, MAX_ENDMEMBER_PAIRS, MAX_EXTRA_POINTS
+from pycalphad.core.constants import MIN_SITE_FRACTION, ALLOWED_NET_CHARGE, MAX_ENDMEMBER_PAIRS, MAX_EXTRA_POINTS, \
+    STARTING_GRID_DENSITY
 from pycalphad.core.halton import halton
 from pycalphad.core.polytope import sample
 
@@ -102,6 +103,56 @@ def _line_positions(num_points, with_endmembers):
     return np.linspace(0, 1, num_points + 2)[1:-1]
 
 
+def _neutral_endmembers(endmembers, species_charge):
+    """
+    The neutral endmembers, and the neutral points between each positive and each negative endmember, or None if no
+    point can balance the charge.
+    """
+    Q = np.dot(endmembers, species_charge)
+    neutral = [endmembers[idx] for idx in range(endmembers.shape[0]) if abs(Q[idx]) <= ALLOWED_NET_CHARGE]
+    positive = [idx for idx in range(endmembers.shape[0]) if Q[idx] > ALLOWED_NET_CHARGE]
+    negative = [idx for idx in range(endmembers.shape[0]) if Q[idx] < -ALLOWED_NET_CHARGE]
+    for pos_idx, neg_idx in itertools.product(positive, negative):
+        # Solve equation: Q_{pos}*x + Q_{neg}(1-x) = 0
+        x = - Q[neg_idx] / (Q[pos_idx] - Q[neg_idx])
+        neutral.append(endmembers[pos_idx] * x + endmembers[neg_idx] * (1-x))
+    return np.asarray(neutral) if len(neutral) > 0 else None
+
+
+def _with_line_points(points, line_points, with_endmembers):
+    "The points and points on the line between each pair of points, which are often the equilibria (the edges)."
+    em_pairs = list(itertools.combinations(points, 2))[:MAX_ENDMEMBER_PAIRS]
+    if len(em_pairs) == 0:
+        return points
+    lingrid = _line_positions(int(min(line_points, MAX_EXTRA_POINTS/len(em_pairs))), with_endmembers)
+    extra_points = [first_em * lingrid[np.newaxis].T + second_em * lingrid[::-1][np.newaxis].T
+                    for first_em, second_em in em_pairs]
+    return np.concatenate(list(itertools.chain([points], extra_points)))
+
+
+def _constrained_points(points, constraint_jac, constraint_rhs, num_local_conditions, charge_constrained, pdens):
+    """
+    The points with uniform samples of the polytope of the linear constraints, or NaN points if it has none. Under
+    phase-local conditions, only the samples, which meet the conditions.
+    """
+    num_points = min((pdens ** 2) * (constraint_jac.shape[1] - constraint_jac.shape[0]), MAX_EXTRA_POINTS)
+    try:
+        extra_points = sample(num_points, np.full(constraint_jac.shape[1], MIN_SITE_FRACTION),
+                              np.ones(constraint_jac.shape[1]), A2=constraint_jac, b2=constraint_rhs)
+    except ValueError:
+        return np.full((num_points, constraint_jac.shape[1]), np.nan)
+    if num_local_conditions > 0:
+        points = extra_points
+    elif not (charge_constrained and extra_points.shape[-2] == 1):
+        # With no freedom left to the sampler, its one point is probably a point of the endmembers
+        points = np.concatenate((points, extra_points))
+    if points.shape[0] == 0:
+        # No feasible points; return array of nan to preserve shape
+        return np.full((num_points, constraint_jac.shape[1]), np.nan)
+    assert np.max(np.abs(constraint_jac.dot(points.T).T - constraint_rhs)) < 1e-6
+    return points
+
+
 def sample_constitution(sublattice_dof, vacancy_indices, species_charge, constraint_jac, constraint_rhs,
                         num_local_conditions, sampler, fixed_grid, pdens):
     """
@@ -133,85 +184,32 @@ def sample_constitution(sublattice_dof, vacancy_indices, species_charge, constra
     """
     # Add all endmembers to guarantee their presence
     points = endmember_matrix(sublattice_dof, vacancy_indices=vacancy_indices)
-    charge_constrained_space = species_charge is not None
+    charge_constrained = species_charge is not None
     # A phase is linearly constrained if constraints other than the site fraction balances, which the default sampler
     # meets, restrict its configurations
-    linearly_constrained_space = charge_constrained_space or num_local_conditions > 0
-
-    if charge_constrained_space:
-        endmembers = points
-        Q = np.dot(endmembers, species_charge)
-        # Sort endmembers by their charge
-        charge_neutral_endmember_idxs = []
-        charge_positive_endmember_idxs = []
-        charge_negative_endmember_idxs = []
-        for em_idx in range(endmembers.shape[0]):
-            if Q[em_idx] > ALLOWED_NET_CHARGE:
-                charge_positive_endmember_idxs.append(em_idx)
-            elif Q[em_idx] < -ALLOWED_NET_CHARGE:
-                charge_negative_endmember_idxs.append(em_idx)
-            else:
-                charge_neutral_endmember_idxs.append(em_idx)
-
-        # Find all endmember pairs between the
-        em_pts = [endmembers[em_idx] for em_idx in charge_neutral_endmember_idxs]
-        for pos_em_idx, neg_em_idx in itertools.product(charge_positive_endmember_idxs, charge_negative_endmember_idxs):
-            # Solve equation: Q_{pos}*x + Q_{neg}(1-x) = 0
-            x = - Q[neg_em_idx] / (Q[pos_em_idx] - Q[neg_em_idx])
-            em_pts.append(endmembers[pos_em_idx] * x + endmembers[neg_em_idx] * (1-x))
-
-        if len(em_pts) == 0:
-            # There are no endmembers of linear combination endmembers pairs that can charge balance.
+    linearly_constrained = charge_constrained or num_local_conditions > 0
+    if charge_constrained:
+        points = _neutral_endmembers(points, species_charge)
+        if points is None:
             # This phase cannot form. Return a size zero array of the correct shape
             return np.full((0, sum(sublattice_dof)), np.nan)
-
-        # Charge neutral endmembers and mixed pseudo-endmembers
-        points = np.asarray(em_pts)
-
     line_points = pdens if fixed_grid is True else int(fixed_grid)
-    if line_points > 0 and not linearly_constrained_space:
-        # Sample along the edges of the endmembers
-        # These constitution space edges are often the equilibrium points!
-        em_pairs = list(itertools.combinations(points, 2))[:MAX_ENDMEMBER_PAIRS]
-        if len(em_pairs) > 0:
-            lingrid = _line_positions(int(min(line_points, MAX_EXTRA_POINTS/len(em_pairs))), fixed_grid is True)
-            extra_points = [first_em * lingrid[np.newaxis].T +
-                            second_em * lingrid[::-1][np.newaxis].T
-                            for first_em, second_em in em_pairs]
-            points = np.concatenate(list(itertools.chain([points], extra_points)))
+    if line_points > 0 and not linearly_constrained:
+        points = _with_line_points(points, line_points, fixed_grid is True)
     # Sample composition space for more points
     if sum(sublattice_dof) > len(sublattice_dof):
-        if linearly_constrained_space:
-            num_points = (pdens ** 2) * (constraint_jac.shape[1] - constraint_jac.shape[0])
-            num_points = min(num_points, MAX_EXTRA_POINTS)
-            try:
-                extra_points = sample(num_points, np.full(constraint_jac.shape[1], MIN_SITE_FRACTION),
-                                      np.ones(constraint_jac.shape[1]), A2=constraint_jac, b2=constraint_rhs)
-            except ValueError:
-                return np.full((num_points, constraint_jac.shape[1]), np.nan)
-            if num_local_conditions > 0:
-                points = extra_points
-            else:
-                # Avoid adding redundant points for the charge-constrained case
-                if charge_constrained_space and extra_points.shape[-2] == 1:
-                    # Zero degrees of freedom in the sampler, this is probably a redundant point
-                    pass
-                else:
-                    points = np.concatenate((points, extra_points))
-            if points.shape[0] > 0:
-                assert np.max(np.abs(constraint_jac.dot(points.T).T - constraint_rhs)) < 1e-6
-            else:
-                # No feasible points; return array of nan to preserve shape
-                return np.full((num_points, constraint_jac.shape[1]), np.nan)
+        if linearly_constrained:
+            points = _constrained_points(points, constraint_jac, constraint_rhs, num_local_conditions,
+                                         charge_constrained, pdens)
+            if np.all(np.isnan(points)):
+                return points
         else:
             points = np.concatenate((points, sampler(sublattice_dof, pdof=pdens)))
-
     # Filter out nan's that may have slipped in if we sampled too high a vacancy concentration
     # Issues with this appear to be platform-dependent
     points = points[~np.isnan(points).any(axis=-1)]
     # Ensure that points has the correct dimensions and dtype
-    points = np.atleast_2d(np.asarray(points, dtype=np.float64))
-    return points
+    return np.atleast_2d(np.asarray(points, dtype=np.float64))
 
 
 def _sublattice_tables(constituent_sublattice, constituent_is_vacancy):
@@ -223,7 +221,8 @@ def _sublattice_tables(constituent_sublattice, constituent_is_vacancy):
     return sublattice_dof, vacancy_indices
 
 
-def sample_phase_record(phase_record, phase_conditions=None, sampler=point_sample, fixed_grid=True, pdens=60):
+def sample_phase_record(phase_record, phase_conditions=None, sampler=point_sample, fixed_grid=True,
+                        pdens=STARTING_GRID_DENSITY):
     """
     Sample the configurations of a phase from its phase record (sample_constitution), under its phase-local conditions
     (PhaseConditions). The internal constraints and the phase-local conditions are linear in the site fractions, so

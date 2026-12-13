@@ -25,4 +25,3 @@ cdef class EquilibriumProblem:
     cdef readonly double[::1] fixed_statevar_values
     cdef readonly dict phases
     cdef PhaseConditions of_phase(self, str phase_name)
-    cdef EquilibriumProblem copy(self)

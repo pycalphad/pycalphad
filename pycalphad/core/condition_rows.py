@@ -135,33 +135,35 @@ def equilibrium_problem(conds: Mapping, phase_records: "PhaseRecordFactory | Pha
         system_amount, phase_conditions(conds, phase_records, absent_elements))
 
 
+def _local_rows(conditions: list, phase_record, phase_records) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    The phase-local conditions of one phase as rows: the rows of its fractions of components on the moles per formula
+    unit, (numerator - value * denominator) . M = 0, and the constituents and values of its site fractions.
+    """
+    rows, indices, values = [], [], []
+    for key, value in conditions:
+        if isinstance(key, v.SiteFraction):
+            indices.append(phase_record.site_fraction_names.index(str(key)))
+            values.append(value)
+            continue
+        numerator, denominator = key.coefficients(phase_records) if isinstance(key, v.MolesRatio) else (None, None)
+        if denominator is None:
+            raise ValueError(f'Unsupported phase-local condition: {key}')
+        rows.append(numerator - value * denominator)
+    return (np.array(rows, dtype=np.float64).reshape(-1, phase_record.num_elements), np.array(indices, dtype=np.int32),
+            np.array(values, dtype=np.float64))
+
+
 def phase_conditions(conds: Mapping, phase_records: "PhaseRecordFactory", absent_elements=()) -> dict:
     """
-    The PhaseConditions of each phase that the conditions imply something for: the constituents that the absent
-    elements fix, and the phase-local conditions as rows. A fraction of a component of one phase,
-    numerator . M / denominator . M = value with M the moles of the elements per formula unit of the phase, is the row
-    (numerator - value * denominator) . M = 0.
+    The PhaseConditions of each phase that the conditions imply something for: what the absent elements imply
+    (phase_absence), and the phase-local conditions as rows (_local_rows).
     """
     local = {}
     for key, value in conds.items():
         key = _named_condition(key)
         if not isinstance(key, str) and getattr(key, 'phase_name', None) is not None:
             local.setdefault(key.phase_name, []).append((key, float(np.asarray(value).flat[0])))
-    phases = {}
-    for name in (phase_records.keys() if len(absent_elements) > 0 else local.keys()):
-        phase_record = phase_records[name]
-        rows, indices, values = [], [], []
-        for key, value in local.get(name, []):
-            if isinstance(key, v.SiteFraction):
-                indices.append(phase_record.site_fraction_names.index(str(key)))
-                values.append(value)
-                continue
-            numerator, denominator = key.coefficients(phase_records) if isinstance(key, v.MolesRatio) else (None, None)
-            if denominator is None:
-                raise ValueError(f'Unsupported phase-local condition: {key}')
-            rows.append(numerator - value * denominator)
-        phases[name] = phase_absence(phase_record, np.asarray(absent_elements, dtype=np.int32),
-                                     np.array(rows, dtype=np.float64).reshape(-1, phase_record.num_elements),
-                                     np.array(indices, dtype=np.int32), np.array(values, dtype=np.float64))
-    return phases
-
+    return {name: phase_absence(phase_records[name], np.asarray(absent_elements, dtype=np.int32),
+                                *_local_rows(local.get(name, []), phase_records[name], phase_records))
+            for name in (phase_records.keys() if len(absent_elements) > 0 else local.keys())}
