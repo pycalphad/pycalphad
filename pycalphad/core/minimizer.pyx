@@ -13,7 +13,7 @@ from pycalphad.core.compset_refinement cimport CompositionSetWork, at_lower_limi
     slope_of_step, refine_site_fractions, largest_relative_step, is_vacant_lattice, unbounded_vacant_lattice, \
     free_energy_gradient
 from pycalphad.core.problem cimport EquilibriumProblem
-from pycalphad.core.equilibrium_system cimport Equilibrium, LocalEquilibriumState, fill_equilibrium_system, \
+from pycalphad.core.equilibrium_system cimport Equilibrium, LocalEquilibriumState, LocalEquilibriumWork, fill_equilibrium_system, \
     take_solve_work, \
     release_solve_work, \
     equilibrium_system_size, construct_equilibrium_system
@@ -23,7 +23,7 @@ from pycalphad.core.tolerances cimport MIN_DRIVING_FORCE, COMPOSITION_RESOLUTION
 
 cdef class Solution:
     "The solution of the equilibrium system at one state (solve_state), and the residuals of that state."
-    cdef double[::1] x  # the changes of the free chemical potentials, of the free stable amounts, of the state variables
+    cdef double[::1] x  # the changes of the unknowns of the equilibrium system (equilibrium_system_size)
     cdef double largest_internal_step  # the largest Newton step of a site fraction, relative to the site fraction
     cdef double largest_phase_residual  # the largest distance of a stable composition set from the hyperplane
     cdef double[::1] unreached_distances  # the distances of the stable composition sets that the solution leaves
@@ -152,7 +152,7 @@ cdef void bracket_state_variables(EquilibriumProblem problem, LocalEquilibriumSt
     ends, and the state variable is resolved. A step that changes no energy by more than ALLOWED_PHASE_RESIDUAL is
     rounding error and has no bracket.
     """
-    cdef int offset = problem.free_chempot_indices.shape[0] + state.free_stable_compset_indices.shape[0]
+    cdef int offset = problem.num_elements + state.stable_compset_indices.shape[0]
     cdef int i, idx
     cdef double value, delta, other
     cdef double fraction = 1
@@ -163,7 +163,7 @@ cdef void bracket_state_variables(EquilibriumProblem problem, LocalEquilibriumSt
     for i in range(problem.free_statevar_indices.shape[0]):
         idx = problem.free_statevar_indices[i]
         value = state.dof[0, idx]
-        delta = equilibrium_soln[offset + i]
+        delta = equilibrium_soln[offset + idx]
         if not changes_energies(state, idx, delta):
             state.statevars_resolved = False
             continue
@@ -209,63 +209,104 @@ cdef double largest_internal_step(EquilibriumProblem problem, LocalEquilibriumSt
 
 
 @cython.boundscheck(False)
-cdef void write_newton_system(EquilibriumProblem problem, LocalEquilibriumState state, int size):
+cdef int write_newton_system(EquilibriumProblem problem, LocalEquilibriumState state, double[::1] solution):
     """
-    The equilibrium system of the Newton step in state.work. The unknowns
-    are the changes of the chemical potentials, so that the error of the solve is relative to the step. Relative to
-    chemical potentials of 1e5 J/mol, the error of the phase amounts would stay above the mass tolerance.
+    The system of the Newton step in state.work, from the equilibrium system (fill_equilibrium_system) without the rows
+    that determine one unknown alone: the fixed chemical potentials of single elements, the fixed state variables and
+    the amounts of the fixed composition sets. Those unknowns take their values, which go to the right-hand side, and
+    `solution`, in the layout of the equilibrium system, receives them. The rows of single unknowns leave the solve
+    because with them the regression suite finds the Newton steps less stable, and the smaller solve costs less. The
+    unknowns are the changes of the chemical potentials, so that the error of the solve is relative to the step.
+    Relative to chemical potentials of 1e5 J/mol, the error of the phase amounts would stay above the mass tolerance.
+    Returns the size of the system.
     """
-    cdef double[::1, :] equilibrium_matrix
-    cdef double[::1] equilibrium_rhs
-    cdef int i, row, chempot_idx
+    cdef int num_elements = problem.num_elements
+    cdef int num_free = state.free_stable_compset_indices.shape[0]
+    cdef int num_stable = state.stable_compset_indices.shape[0]
+    cdef int full_size = solution.shape[0]
+    cdef int num_rows = num_stable + problem.fraction_rhs.shape[0] + problem.amount_rhs.shape[0] + \
+        problem.chempot_rhs.shape[0]
+    cdef int i, j, row, col, el
+    cdef double known
+    cdef LocalEquilibriumWork full = take_solve_work(full_size)
+    cdef double[::1, :] matrix = full.matrix
+    cdef double[::1] rhs = full.rhs
+    cdef list columns = [problem.free_chempot_indices[i] for i in range(problem.free_chempot_indices.shape[0])] + \
+        list(range(num_elements, num_elements + num_free)) + \
+        [num_elements + num_stable + problem.free_statevar_indices[i] for i in range(problem.free_statevar_indices.shape[0])]
+    cdef int size = len(columns)
+    fill_equilibrium_system(matrix, rhs, problem, state, state.free_stable_compset_indices, True)
+    solution[:] = 0
+    for i in range(problem.fixed_chempot_indices.shape[0]):
+        el = problem.fixed_chempot_indices[i]
+        for row in range(num_rows):
+            rhs[row] -= matrix[row, el] * state.chemical_potentials[el]
+    for i in range(problem.fixed_statevar_indices.shape[0]):
+        col = num_elements + num_stable + problem.fixed_statevar_indices[i]
+        solution[col] = problem.fixed_statevar_values[i] - state.dof[0, problem.fixed_statevar_indices[i]]
+    for i in range(state.fixed_stable_compset_indices.shape[0]):
+        col = num_elements + num_free + i
+        solution[col] = state.fixed_amounts[i] - state.phase_amt[state.fixed_stable_compset_indices[i]]
+    for col in range(num_elements, full_size):
+        known = solution[col]
+        if known != 0:
+            for row in range(num_rows):
+                rhs[row] -= matrix[row, col] * known
+    for i in range(problem.free_chempot_indices.shape[0]):
+        el = problem.free_chempot_indices[i]
+        for row in range(num_rows):
+            rhs[row] -= matrix[row, el] * state.chemical_potentials[el]
     if state.work is not None:
         release_solve_work(state.work)
     state.work = take_solve_work(size)
-    equilibrium_matrix = state.work.matrix
-    equilibrium_rhs = state.work.rhs
-    fill_equilibrium_system(equilibrium_matrix, equilibrium_rhs, problem, state, state.free_stable_compset_indices, True)
-    for i in range(problem.free_chempot_indices.shape[0]):
-        chempot_idx = problem.free_chempot_indices[i]
+    for j in range(size):
+        col = columns[j]
         for row in range(size):
-            equilibrium_rhs[row] -= equilibrium_matrix[row, i] * state.chemical_potentials[chempot_idx]
+            state.work.matrix[row, j] = matrix[row, col]
+    for row in range(size):
+        state.work.rhs[row] = rhs[row]
+    release_solve_work(full)
     if state.statevars_resolved:
         # The free state variables stay at a jump of the energies (bracket_state_variables). The fixed composition
         # sets are on the hyperplane within the jump, and the others are in equilibrium at these state variables.
         for i in range(state.fixed_stable_compset_indices.shape[0]):
-            row = state.free_stable_compset_indices.shape[0] + i
-            equilibrium_rhs[row] = 0
-            equilibrium_matrix[row, :] = 0
+            row = num_free + i
+            state.work.rhs[row] = 0
+            state.work.matrix[row, :] = 0
         for i in range(problem.free_statevar_indices.shape[0]):
-            equilibrium_matrix[:, size - 1 - i] = 0
+            state.work.matrix[:, size - 1 - i] = 0
+    return size
 
 
 @cython.boundscheck(False)
 cdef Solution solve_state(EquilibriumProblem problem, LocalEquilibriumState state):
     """
-    Solve the linearized equilibrium conditions at the current state for the changes of the free chemical potentials,
-    then of the amounts of the free stable composition sets, then of the free state variables.
+    Solve the linearized equilibrium conditions at the current state (write_newton_system) for the changes of the
+    chemical potentials, then of the amounts of the stable composition sets, then of the state variables, in the layout
+    of the equilibrium system (equilibrium_system_size).
     """
     cdef double[::1,:] equilibrium_matrix
     cdef double[::1] equilibrium_soln
-    cdef int i, row, cs_idx, size, rank
+    cdef int i, row, size, rank
     cdef int num_phase_rows = state.stable_compset_indices.shape[0]
-    cdef CompositionSetWork csst
+    cdef int num_free_chempots = problem.free_chempot_indices.shape[0]
+    cdef int num_free = state.free_stable_compset_indices.shape[0]
     cdef Solution solution = Solution()
     state.recompute(problem, curvature_correction=True)
     solution.largest_internal_step = largest_internal_step(problem, state)
-    size = equilibrium_system_size(problem, state, state.free_stable_compset_indices.shape[0], 0)
-    write_newton_system(problem, state, size)
+    solution.x = np.zeros(equilibrium_system_size(problem, state, num_free))
+    size = write_newton_system(problem, state, solution.x)
     equilibrium_matrix = state.work.matrix
     equilibrium_soln = state.work.rhs
     # The first rows are the distances of the stable composition sets from the hyperplane, and the last rows the
-    # residuals of the prescribed combinations of chemical potentials
+    # residuals of the fixed combinations of chemical potentials
     solution.largest_phase_residual = 0
     for row in range(num_phase_rows):
         solution.largest_phase_residual = fmax(solution.largest_phase_residual, fabs(equilibrium_soln[row]))
     for row in range(size - problem.chempot_rhs.shape[0], size):
         solution.largest_phase_residual = fmax(solution.largest_phase_residual, fabs(equilibrium_soln[row]))
     # The changes of the free chemical potentials in units of POTENTIAL_SCALE
-    for i in range(problem.free_chempot_indices.shape[0]):
+    for i in range(num_free_chempots):
         for row in range(size):
             equilibrium_matrix[row, i] *= POTENTIAL_SCALE
     solution.unreached_distances = np.zeros(num_phase_rows)
@@ -281,10 +322,17 @@ cdef Solution solve_state(EquilibriumProblem problem, LocalEquilibriumState stat
             solution.unreached_distances[row] -= state.work.phase_rows[row, i] * equilibrium_soln[i]
     if rank == size:
         solution.unreached_distances[:] = 0
-    for i in range(problem.free_chempot_indices.shape[0]):
+    for i in range(num_free_chempots):
         equilibrium_soln[i] *= POTENTIAL_SCALE
-    bracket_state_variables(problem, state, equilibrium_soln)
-    solution.x = equilibrium_soln
+    # The solution in the layout of the equilibrium system
+    for i in range(num_free_chempots):
+        solution.x[problem.free_chempot_indices[i]] = equilibrium_soln[i]
+    for i in range(num_free):
+        solution.x[problem.num_elements + i] = equilibrium_soln[num_free_chempots + i]
+    for i in range(problem.free_statevar_indices.shape[0]):
+        solution.x[problem.num_elements + num_phase_rows + problem.free_statevar_indices[i]] = \
+            equilibrium_soln[num_free_chempots + num_free + i]
+    bracket_state_variables(problem, state, solution.x)
     return solution
 
 
@@ -293,33 +341,44 @@ cdef double compute_step(EquilibriumProblem problem, LocalEquilibriumState state
     """
     The size of the Newton step of the solution (solve_state), which stops where the first phase amount becomes zero.
     Sets the changes of the state variables, the changes of the site fractions (CompositionSetWork.delta_y) and the chemical
-    potentials after the step (state.next_chemical_potentials), all shortened by that size.
+    potentials after the step (state.next_chemical_potentials), all shortened by that size. The row of a fixed chemical
+    potential of an element or of a fixed state variable determines that unknown alone, so the step takes it exactly to
+    its value.
     """
-    cdef int num_free_chempots = problem.free_chempot_indices.shape[0]
-    cdef int num_stable = state.free_stable_compset_indices.shape[0]
+    cdef int num_elements = problem.num_elements
+    cdef int num_free = state.free_stable_compset_indices.shape[0]
+    cdef int first_statevar = num_elements + state.stable_compset_indices.shape[0]
     cdef int i, idx
     cdef double delta
     cdef double step_size = 1
     cdef CompositionSetWork csst
-    for i in range(num_stable):
+    for i in range(num_free):
         idx = state.free_stable_compset_indices[i]
-        delta = equilibrium_soln[num_free_chempots + i]
+        delta = equilibrium_soln[num_elements + i]
         if state.phase_amt[idx] > 0 and state.phase_amt[idx] + delta < 0:
             step_size = fmin(step_size, -state.phase_amt[idx] / delta)
     state.delta_statevars[:] = 0
     for i in range(problem.free_statevar_indices.shape[0]):
-        state.delta_statevars[problem.free_statevar_indices[i]] = equilibrium_soln[num_free_chempots + num_stable + i]
+        idx = problem.free_statevar_indices[i]
+        state.delta_statevars[idx] = equilibrium_soln[first_statevar + idx]
+    for i in range(problem.fixed_statevar_indices.shape[0]):
+        idx = problem.fixed_statevar_indices[i]
+        state.delta_statevars[idx] = problem.fixed_statevar_values[i] - state.dof[0, idx]
     state.next_chemical_potentials[:] = state.chemical_potentials
-    for i in range(num_free_chempots):
-        state.next_chemical_potentials[problem.free_chempot_indices[i]] += equilibrium_soln[i]
+    for i in range(problem.free_chempot_indices.shape[0]):
+        idx = problem.free_chempot_indices[i]
+        state.next_chemical_potentials[idx] += equilibrium_soln[idx]
+    for i in range(problem.fixed_chempot_indices.shape[0]):
+        state.next_chemical_potentials[problem.fixed_chempot_indices[i]] = problem.fixed_chempot_values[i]
     for i in range(state.stable_compset_indices.shape[0]):
         csst = state.cs_states[state.stable_compset_indices[i]]
         csst.newton_step(state.next_chemical_potentials, state.delta_statevars)
     if step_size < 1:
-        for i in range(num_free_chempots):
-            state.next_chemical_potentials[problem.free_chempot_indices[i]] -= (1 - step_size) * equilibrium_soln[i]
-        for i in range(state.delta_statevars.shape[0]):
-            state.delta_statevars[i] *= step_size
+        for i in range(problem.free_chempot_indices.shape[0]):
+            idx = problem.free_chempot_indices[i]
+            state.next_chemical_potentials[idx] -= (1 - step_size) * equilibrium_soln[idx]
+        for i in range(problem.free_statevar_indices.shape[0]):
+            state.delta_statevars[problem.free_statevar_indices[i]] *= step_size
     return step_size
 
 
@@ -360,13 +419,13 @@ cdef void step_down(EquilibriumProblem problem, LocalEquilibriumState state, int
 @cython.boundscheck(False)
 cdef void advance_state(EquilibriumProblem problem, LocalEquilibriumState state, double[::1] equilibrium_soln, double step):
     "Take the step of compute_step, of size `step`, in the chemical potentials, amounts, state variables and site fractions."
-    cdef int num_free_chempots = problem.free_chempot_indices.shape[0]
+    cdef int num_elements = problem.num_elements
     cdef int i, idx, statevar_idx
     cdef double amount
     state.chemical_potentials[:] = state.next_chemical_potentials
     for i in range(state.free_stable_compset_indices.shape[0]):
         idx = state.free_stable_compset_indices[i]
-        amount = state.phase_amt[idx] + step * equilibrium_soln[num_free_chempots + i]
+        amount = state.phase_amt[idx] + step * equilibrium_soln[num_elements + i]
         # The amount of the composition set that stops the step (compute_step) is zero to its rounding error
         state.phase_amt[idx] = amount if amount > DBL_EPSILON * state.phase_amt[idx] else 0
     for idx in range(len(state.compsets)):
@@ -383,14 +442,14 @@ cdef bint remove_depleted_phase(EquilibriumProblem problem, LocalEquilibriumStat
     set whose amount becomes zero stays for the next step, because at convergence it is stable with zero amount. If the
     step would decrease it further, the other composition sets can meet the conditions only without it.
     """
-    cdef int num_free_chempots = problem.free_chempot_indices.shape[0]
+    cdef int num_elements = problem.num_elements
     cdef int i, idx
     cdef int leaving_idx = -1
     cdef double largest_decrease = 0
     for i in range(state.free_stable_compset_indices.shape[0]):
         idx = state.free_stable_compset_indices[i]
-        if state.phase_amt[idx] <= 0 and -equilibrium_soln[num_free_chempots + i] > largest_decrease:
-            largest_decrease = -equilibrium_soln[num_free_chempots + i]
+        if state.phase_amt[idx] <= 0 and -equilibrium_soln[num_elements + i] > largest_decrease:
+            largest_decrease = -equilibrium_soln[num_elements + i]
             leaving_idx = idx
     if leaving_idx < 0 or state.stable_compset_indices.shape[0] == 1:
         return False
@@ -616,13 +675,13 @@ cdef int ratio_test(EquilibriumProblem problem, LocalEquilibriumState state, lis
     compositions, which are rows of the equilibrium system. The amounts move to that pivot, so that no amount is lost.
     """
     cdef int num_stable = len(stable)
-    cdef int first_column = problem.free_chempot_indices.shape[0]
+    cdef int first_column = problem.num_elements
     cdef int first_row = num_stable + 1 + state.fixed_stable_compset_indices.shape[0]
     cdef int j
     cdef int leaving_cs_idx = -1
     cdef double smallest_ratio = INFINITY
     cdef double[::1] changes
-    equilibrium_matrix, _ = construct_equilibrium_system(problem, state, 0, stable + [entering_cs_idx])
+    equilibrium_matrix, _ = construct_equilibrium_system(problem, state, stable + [entering_cs_idx])
     changes = np.linalg.lstsq(equilibrium_matrix[first_row:, first_column:first_column + num_stable],
                               -equilibrium_matrix[first_row:, first_column + num_stable], rcond=None)[0]
     for j in range(num_stable):

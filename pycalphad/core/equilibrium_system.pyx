@@ -8,8 +8,16 @@ cimport numpy as np
 from pycalphad.core.composition_set cimport CompositionSet
 from scipy.linalg import block_diag
 from libc.math cimport sqrt, fabs, INFINITY
+
+
+# The singular values of the equilibrium system below SENSITIVITY_RCOND times the largest are the null space of an
+# equilibrium
+SENSITIVITY_RCOND = 1e-16
+# A sum of squared residuals of the solution of a unit change above INFEASIBLE_RESIDUAL shows that no change of the
+# equilibrium meets the change of the condition
+INFEASIBLE_RESIDUAL = 1e-6
 from libc.float cimport DBL_EPSILON
-from pycalphad.core.linalg cimport lstsq, lstsq_check_infeasible
+from pycalphad.core.linalg cimport lstsq
 from pycalphad.core.compset_refinement cimport CompositionSetWork, at_lower_limit, take_work, release_work, \
     pool_of_thread
 from pycalphad.core.tolerances cimport MIN_SITE_FRACTION, SUM_RTOL
@@ -21,19 +29,20 @@ cdef inline int stable_compset(LocalEquilibriumState state, int[::1] free_stable
     return free_stable[i] if i < free_stable.shape[0] else state.fixed_stable_compset_indices[i - free_stable.shape[0]]
 
 
-cdef void write_row_stable_phase(double[:] out_row, double* out_rhs, EquilibriumProblem problem, LocalEquilibriumState state,
-                                 CompositionSetWork csst):
-    "The row of a stable composition set, which is on the hyperplane of the chemical potentials"
-    cdef int first_statevar = out_row.shape[0] - problem.free_statevar_indices.shape[0]
-    cdef int i, comp_idx
-    for i in range(problem.free_chempot_indices.shape[0]):
-        out_row[i] = csst.masses[problem.free_chempot_indices[i]]
-    for i in range(problem.free_statevar_indices.shape[0]):
-        out_row[first_statevar + i] = -csst.grad[problem.free_statevar_indices[i]]
+cdef void write_row_stable_phase(double[:] out_row, double* out_rhs, EquilibriumProblem problem,
+                                 CompositionSetWork csst, int num_stable):
+    """
+    The row of a stable composition set, which is on the hyperplane of the chemical potentials: M . mu - G = 0 to first
+    order in the state variables. The columns are the chemical potentials of all elements, the amounts of the stable
+    composition sets and all state variables (equilibrium_system_size).
+    """
+    cdef int first_statevar = problem.num_elements + num_stable
+    cdef int el, sv
+    for el in range(problem.num_elements):
+        out_row[el] = csst.masses[el]
+    for sv in range(problem.num_statevars):
+        out_row[first_statevar + sv] = -csst.grad[sv]
     out_rhs[0] = csst.energy
-    for i in range(problem.fixed_chempot_indices.shape[0]):
-        comp_idx = problem.fixed_chempot_indices[i]
-        out_rhs[0] -= csst.masses[comp_idx] * state.chemical_potentials[comp_idx]
 
 
 @cython.boundscheck(False)
@@ -58,73 +67,91 @@ cdef bint configuration_matters(CompositionSetWork csst, double* coefficients, d
 
 @cython.boundscheck(False)
 cdef void write_row_prescribed_moles(double[:] out_row, double* out_rhs, double* coefficients, double value,
-                                     double per_amount, EquilibriumProblem problem, LocalEquilibriumState state, int idx,
-                                     int column):
+                                     double per_amount, EquilibriumProblem problem, LocalEquilibriumState state,
+                                     int idx, int column, int num_stable):
     """
-    Add the terms of composition set `idx` to the row of a prescribed combination of the moles of the components,
+    Add the terms of composition set `idx` to the row of a fixed combination of the moles of the elements,
     coefficients . n (`value` 0, `per_amount` 1), or of their mole fractions, coefficients . x (`value` the current
-    coefficients . x, `per_amount` one over the moles of the system). `column` is the column of the amount of a free
-    composition set, else -1. A term that cancels to its rounding error is zero, because the solve (lstsq) would scale
-    a row of such terms up to an equation.
+    coefficients . x, `per_amount` one over the moles of the system). `column` is the column of the amount of the
+    composition set. A term that cancels to its rounding error is zero, because the solve (lstsq) would scale a row of
+    such terms up to an equation. The site fractions respond to the chemical potentials of all elements and to all
+    state variables (Sundman et al., 2015, Eq. 43).
     """
     cdef CompositionSetWork csst = state.cs_states[idx]
     cdef int num_statevars = problem.num_statevars
-    cdef int num_chempots = problem.free_chempot_indices.shape[0]
-    cdef int first_statevar = out_row.shape[0] - problem.free_statevar_indices.shape[0]
+    cdef int num_elements = problem.num_elements
+    cdef int first_statevar = num_elements + num_stable
     cdef int i, j, comp_idx
     cdef double term
     cdef double weight = 0
     cdef double magnitude = 0
-    for comp_idx in range(problem.num_elements):
+    for comp_idx in range(num_elements):
         term = (coefficients[comp_idx] - value) * csst.masses[comp_idx]
         weight += term
         magnitude += fabs(term)
-    if column >= 0 and fabs(weight) > SUM_RTOL * magnitude:
-        out_row[num_chempots + column] += per_amount * weight
+    if fabs(weight) > SUM_RTOL * magnitude:
+        out_row[column] += per_amount * weight
     if not configuration_matters(csst, coefficients, value, num_statevars):
         return
     for j in range(csst.c_G.shape[0]):
         weight = 0
-        for comp_idx in range(problem.num_elements):
+        for comp_idx in range(num_elements):
             weight += (coefficients[comp_idx] - value) * csst.mass_jac[comp_idx, num_statevars + j]
         weight *= per_amount * state.phase_amt[idx]
-        for i in range(num_chempots):
-            out_row[i] += weight * csst.c_component[problem.free_chempot_indices[i], j]
-        for i in range(problem.free_statevar_indices.shape[0]):
-            out_row[first_statevar + i] += weight * csst.c_statevars[j, problem.free_statevar_indices[i]]
+        for i in range(num_elements):
+            out_row[i] += weight * csst.c_component[i, j]
+        for i in range(num_statevars):
+            out_row[first_statevar + i] += weight * csst.c_statevars[j, i]
         out_rhs[0] -= weight * csst.c_G[j]
-        for i in range(problem.fixed_chempot_indices.shape[0]):
-            comp_idx = problem.fixed_chempot_indices[i]
-            out_rhs[0] -= weight * state.chemical_potentials[comp_idx] * csst.c_component[comp_idx, j]
 
 
-cdef void write_rows_prescribed_potentials(double[::1,:] equilibrium_matrix, double[::1] equilibrium_rhs, int row,
-                                           EquilibriumProblem problem, LocalEquilibriumState state):
-    "The rows of the prescribed combinations of chemical potentials, of the components of several elements"
-    cdef int cond_idx, i, comp_idx
-    for cond_idx in range(problem.chempot_rhs.shape[0]):
-        equilibrium_rhs[row + cond_idx] = problem.chempot_rhs[cond_idx]
-        for i in range(problem.free_chempot_indices.shape[0]):
-            equilibrium_matrix[row + cond_idx, i] = problem.chempot_coefficients[cond_idx, problem.free_chempot_indices[i]]
-        for i in range(problem.fixed_chempot_indices.shape[0]):
-            comp_idx = problem.fixed_chempot_indices[i]
-            equilibrium_rhs[row + cond_idx] -= problem.chempot_coefficients[cond_idx, comp_idx] * state.chemical_potentials[comp_idx]
+cdef int fill_rows_of_fixed_values(double[::1,:] equilibrium_matrix, double[::1] equilibrium_rhs, int row,
+                                   EquilibriumProblem problem, LocalEquilibriumState state, int num_free):
+    """
+    The rows of the fixed combinations of chemical potentials, of the fixed chemical potentials of single elements, of
+    the fixed state variables and of the amounts of the fixed composition sets, from `row`. The right-hand sides of the
+    chemical potentials are their values, and those of the state variables and amounts are changes. Returns the next row.
+    """
+    cdef int num_elements = problem.num_elements
+    cdef int num_stable = num_free + state.fixed_stable_compset_indices.shape[0]
+    cdef int i, el
+    for i in range(problem.chempot_rhs.shape[0]):
+        for el in range(num_elements):
+            equilibrium_matrix[row, el] = problem.chempot_coefficients[i, el]
+        equilibrium_rhs[row] = problem.chempot_rhs[i]
+        row += 1
+    for i in range(problem.fixed_chempot_indices.shape[0]):
+        equilibrium_matrix[row, problem.fixed_chempot_indices[i]] = 1
+        equilibrium_rhs[row] = problem.fixed_chempot_values[i]
+        row += 1
+    for i in range(problem.fixed_statevar_indices.shape[0]):
+        equilibrium_matrix[row, num_elements + num_stable + problem.fixed_statevar_indices[i]] = 1
+        equilibrium_rhs[row] = problem.fixed_statevar_values[i] - state.dof[0, problem.fixed_statevar_indices[i]]
+        row += 1
+    for i in range(state.fixed_stable_compset_indices.shape[0]):
+        equilibrium_matrix[row, num_elements + num_free + i] = 1
+        equilibrium_rhs[row] = state.fixed_amounts[i] - state.phase_amt[state.fixed_stable_compset_indices[i]]
+        row += 1
+    return row
 
 
 cdef void fill_equilibrium_system(double[::1,:] equilibrium_matrix, double[::1] equilibrium_rhs,
                                   EquilibriumProblem problem, LocalEquilibriumState state, int[::1] free_stable,
                                   bint dependent_balance):
     """
-    Write the equilibrium system at the state, with the free stable composition sets `free_stable`. The rows are of the
-    stable composition sets (Eq. 60, Sundman et al 2015), then of the prescribed mole fractions, amounts and
-    combinations of chemical potentials. With dependent_balance, the rows of the mole fractions are those of the Newton
-    steps (EquilibriumProblem.balance_coefficients), else those of EquilibriumProblem.condition_names.
+    Write the equilibrium system at the state, with the free stable composition sets `free_stable`. Every condition is a
+    row, and every chemical potential, amount of a stable composition set and state variable is an unknown
+    (equilibrium_system_size). The rows are of the stable composition sets (Eq. 60, Sundman et al 2015), then of the
+    fixed mole fractions, amounts and combinations of chemical potentials, then of the fixed chemical potentials of
+    single elements, state variables and amounts of fixed composition sets (fill_rows_of_fixed_values). With
+    dependent_balance, the rows of the mole fractions are those of the Newton steps
+    (EquilibriumProblem.balance_coefficients), else those of EquilibriumProblem.condition_names.
     """
     cdef double[:, ::1] mole_fraction_coefficients = problem.balance_coefficients if dependent_balance \
         else problem.fraction_coefficients
     cdef double[::1] mole_fraction_rhs = problem.balance_rhs if dependent_balance else problem.fraction_rhs
-    cdef int i, idx, column, comp_idx, cond_idx
-    cdef int num_components = state.chemical_potentials.shape[0]
+    cdef int i, idx, comp_idx, cond_idx
+    cdef int num_elements = problem.num_elements
     cdef int num_free = free_stable.shape[0]
     cdef int num_stable = num_free + state.fixed_stable_compset_indices.shape[0]
     cdef int num_fractions = mole_fraction_rhs.shape[0]
@@ -133,33 +160,32 @@ cdef void fill_equilibrium_system(double[::1,:] equilibrium_matrix, double[::1] 
     cdef double value
     for i in range(num_stable):
         idx = stable_compset(state, free_stable, i)
-        column = i if i < num_free else -1
-        write_row_stable_phase(equilibrium_matrix[i, :], &equilibrium_rhs[i], problem, state, state.cs_states[idx])
+        write_row_stable_phase(equilibrium_matrix[i, :], &equilibrium_rhs[i], problem, state.cs_states[idx], num_stable)
         for cond_idx in range(num_fractions):
             value = 0
-            for comp_idx in range(num_components):
+            for comp_idx in range(num_elements):
                 value += mole_fraction_coefficients[cond_idx, comp_idx] * state.mole_fractions[comp_idx]
             write_row_prescribed_moles(equilibrium_matrix[row + cond_idx, :], &equilibrium_rhs[row + cond_idx],
                                        &mole_fraction_coefficients[cond_idx, 0], value, 1 / state.system_amount, problem,
-                                       state, idx, column)
+                                       state, idx, num_elements + i, num_stable)
         for cond_idx in range(num_amounts):
             write_row_prescribed_moles(equilibrium_matrix[row + num_fractions + cond_idx, :],
                                        &equilibrium_rhs[row + num_fractions + cond_idx],
                                        &problem.amount_coefficients[cond_idx, 0], 0, 1, problem, state, idx,
-                                       column)
-    # The right-hand side of each combination is the prescribed value minus the current value
+                                       num_elements + i, num_stable)
+    # The right-hand side of each combination is the fixed value minus the current value
     for cond_idx in range(num_fractions):
         value = -mole_fraction_rhs[cond_idx]
-        for comp_idx in range(num_components):
+        for comp_idx in range(num_elements):
             value += mole_fraction_coefficients[cond_idx, comp_idx] * state.mole_fractions[comp_idx]
         equilibrium_rhs[row + cond_idx] -= value
     row += num_fractions
     for cond_idx in range(num_amounts):
         value = -problem.amount_rhs[cond_idx]
-        for comp_idx in range(num_components):
+        for comp_idx in range(num_elements):
             value += problem.amount_coefficients[cond_idx, comp_idx] * state.mole_fractions[comp_idx] * state.system_amount
         equilibrium_rhs[row + cond_idx] -= value
-    write_rows_prescribed_potentials(equilibrium_matrix, equilibrium_rhs, row + num_amounts, problem, state)
+    fill_rows_of_fixed_values(equilibrium_matrix, equilibrium_rhs, row + num_amounts, problem, state, num_free)
 
 
 cdef class Equilibrium:
@@ -172,6 +198,13 @@ cdef class Equilibrium:
         self.problem = problem
         self.chemical_potentials = np.asarray(chemical_potentials, dtype=np.float64)
         self.converged = converged
+        self._sensitivities = None
+
+    def sensitivities(self):
+        "The EquilibriumSensitivities of the equilibrium, computed once and kept."
+        if self._sensitivities is None:
+            self._sensitivities = EquilibriumSensitivities(self)
+        return self._sensitivities
 
     def __repr__(self):
         return f"Equilibrium({self.composition_sets}, chemical_potentials={self.chemical_potentials.tolist()}, " \
@@ -312,6 +345,7 @@ cdef class LocalEquilibriumState:
         self.compsets = compsets
         self.fixed_stable_compset_indices = np.array([i for i, compset in enumerate(compsets) if compset.fixed],
                                                      dtype=np.int32)
+        self.fixed_amounts = np.zeros(self.fixed_stable_compset_indices.shape[0])
         # By the Gibbs phase rule, each stable composition set fixes one free potential
         self.max_num_free_stable_phases = problem.free_chempot_indices.shape[0] + \
             problem.free_statevar_indices.shape[0] - self.fixed_stable_compset_indices.shape[0] - \
@@ -343,6 +377,8 @@ cdef class LocalEquilibriumState:
                 csst.moles_normalization += csst.masses[comp_idx]
             # The amounts of the state are in formula units, those of the composition sets in moles of atoms
             self.phase_amt[idx] /= csst.moles_normalization
+        for idx in range(self.fixed_stable_compset_indices.shape[0]):
+            self.fixed_amounts[idx] = self.phase_amt[self.fixed_stable_compset_indices[idx]]
         start_on_hyperplane(self, problem)
 
     def release(self):
@@ -422,151 +458,210 @@ cdef class LocalEquilibriumState:
         for comp_idx in range(self.mole_fractions.shape[0]):
             self.mole_fractions[comp_idx] /= self.system_amount
 
-cdef int equilibrium_system_size(EquilibriumProblem problem, LocalEquilibriumState state, int num_free_stable,
-                                 int num_reserved_rows) except -1:
-    "The size of the equilibrium system with num_free_stable free stable composition sets."
-    cdef int num_free_variables = problem.free_chempot_indices.shape[0] + num_free_stable + \
-        problem.free_statevar_indices.shape[0]
-    if num_free_stable + state.fixed_stable_compset_indices.shape[0] + problem.fraction_rhs.shape[0] \
-            + num_reserved_rows + problem.amount_rhs.shape[0] + problem.chempot_rhs.shape[0] \
-            != num_free_variables:
-        raise ValueError('Conditions do not obey Gibbs Phase Rule')
-    return num_free_variables
-
-
-cpdef construct_equilibrium_system(EquilibriumProblem problem, LocalEquilibriumState state, int num_reserved_rows,
-                                   object free_stable=None):
+cdef int equilibrium_system_size(EquilibriumProblem problem, LocalEquilibriumState state, int num_free_stable) except -1:
     """
-    The equilibrium system at the state, with the prescribed mole fractions in the order of the conditions, and
-    num_reserved_rows empty rows at the end. The free stable composition sets are `free_stable`, or those of the state.
+    The size of the equilibrium system with num_free_stable free stable composition sets. The unknowns are the chemical
+    potentials of all elements, the amounts of the stable composition sets and all state variables. Each condition is a
+    row, and so is each stable composition set.
+    """
+    cdef int num_stable = num_free_stable + state.fixed_stable_compset_indices.shape[0]
+    cdef int num_unknowns = problem.num_elements + num_stable + problem.num_statevars
+    if num_stable + problem.fraction_rhs.shape[0] + problem.amount_rhs.shape[0] + problem.chempot_rhs.shape[0] \
+            + problem.fixed_chempot_indices.shape[0] + problem.fixed_statevar_indices.shape[0] \
+            + state.fixed_stable_compset_indices.shape[0] != num_unknowns:
+        raise ValueError('Conditions do not obey Gibbs Phase Rule')
+    return num_unknowns
+
+
+cpdef construct_equilibrium_system(EquilibriumProblem problem, LocalEquilibriumState state, object free_stable=None):
+    """
+    The equilibrium system at the state, with the fixed mole fractions in the order of the conditions. The free stable
+    composition sets are `free_stable`, or those of the state.
     """
     cdef int[::1] free = state.free_stable_compset_indices if free_stable is None else np.asarray(free_stable, dtype=np.int32)
-    cdef int size = equilibrium_system_size(problem, state, free.shape[0], num_reserved_rows)
+    cdef int size = equilibrium_system_size(problem, state, free.shape[0])
     equilibrium_matrix = np.zeros((size, size), order='F')  # Fortran ordering required by call into lapack
     equilibrium_rhs = np.zeros(size)
     fill_equilibrium_system(equilibrium_matrix, equilibrium_rhs, problem, state, free, False)
     return equilibrium_matrix, equilibrium_rhs
 
 
-cdef void phase_amount_differentials_to_atoms(EquilibriumProblem problem, LocalEquilibriumState state,
-                                               double[::1] delta_chemical_potentials,
-                                               double[::1] delta_statevars, double[::1] delta_phase_amounts):
-    "The changes of the amounts in formula units to changes of NP = phase_amt * M, with M the moles per formula unit"
+def configuration_weights(EquilibriumProblem problem, LocalEquilibriumState state):
+    """
+    For each composition set, the coefficients of the changes of its site fractions in each row of the equilibrium
+    system (write_row_prescribed_moles): zero but in the rows of the fixed mole fractions and amounts of the stable
+    composition sets.
+    """
     cdef CompositionSetWork csst
-    cdef double[::1] delta_y
-    cdef double delta_moles
-    cdef int idx, i
-    for idx in range(len(state.compsets)):
+    cdef int i, idx, row, num_fractions = problem.fraction_rhs.shape[0]
+    cdef int num_stable = state.stable_compset_indices.shape[0]
+    cdef double value
+    cdef double[::1] row_coefficients
+    num_rows = num_stable + num_fractions + problem.amount_rhs.shape[0] + problem.chempot_rhs.shape[0] + \
+        problem.fixed_chempot_indices.shape[0] + problem.fixed_statevar_indices.shape[0] + \
+        state.fixed_stable_compset_indices.shape[0]
+    weights = [np.zeros((num_rows, csst.delta_y.shape[0])) for csst in state.cs_states]
+    # The rows of the fractions are of x, one over the moles of the system for each mole, and those of the amounts of n
+    rows = [(np.array(problem.fraction_coefficients[row]), True) for row in range(num_fractions)] + \
+        [(np.array(problem.amount_coefficients[row]), False) for row in range(problem.amount_rhs.shape[0])]
+    for idx in state.stable_compset_indices:
         csst = state.cs_states[idx]
-        delta_y = site_fraction_differential(csst, delta_chemical_potentials, delta_statevars)
-        delta_moles = 0
-        for i in range(delta_y.shape[0]):
-            delta_moles += csst.moles_normalization_grad[problem.num_statevars + i] * delta_y[i]
-        delta_phase_amounts[idx] = delta_phase_amounts[idx] * csst.moles_normalization + state.phase_amt[idx] * delta_moles
+        moles_jac = np.asarray(csst.mass_jac)[:, problem.num_statevars:]
+        for row, (coefficients, of_fractions) in enumerate(rows):
+            per_amount = 1 / state.system_amount if of_fractions else 1.0
+            value = coefficients @ np.asarray(state.mole_fractions) if of_fractions else 0.0
+            row_coefficients = coefficients
+            if configuration_matters(csst, &row_coefficients[0], value, problem.num_statevars):
+                weights[idx][num_stable + row] = per_amount * state.phase_amt[idx] * ((coefficients - value) @ moles_jac)
+    return weights
 
-cdef EquilibriumProblem releasing(EquilibriumProblem problem, int statevar_idx, int component_idx):
+
+cdef class EquilibriumSensitivities:
     """
-    The problem with the fixed state variable `statevar_idx` and the fixed chemical potential of the component
-    `component_idx` free (-1 for neither). The released variable is the last of its kind, so its column is the last of
-    the state variables or of the chemical potentials in the equilibrium system.
+    The sensitivities of an equilibrium to its conditions, from one singular value decomposition of its equilibrium
+    system (Sundman et al., 2015, Eqs. 73, 74 and 78). Each condition is a row of the system, so a unit change of the
+    right-hand side of its row gives the changes of the chemical potentials of all elements, of the state variables, of
+    the amounts of the composition sets (moles of atoms) and of their site fractions, with the phases held fixed. Where
+    the equilibrium does not determine an unknown, its sensitivity is NaN, and where the change of a condition has no
+    solution, all sensitivities to it are NaN. Each sensitivity checks that the composition sets and chemical potentials
+    of the equilibrium and the parameters of its phases did not change.
     """
-    cdef EquilibriumProblem released = problem.copy()
-    fixed_statevars = np.asarray(problem.fixed_statevar_indices)
-    fixed_potentials = np.asarray(problem.fixed_chempot_indices)
-    kept = fixed_statevars != statevar_idx
-    if statevar_idx >= 0:
-        released.free_statevar_indices = np.append(problem.free_statevar_indices, statevar_idx).astype(np.int32)
-        released.fixed_statevar_indices = fixed_statevars[kept].astype(np.int32)
-        released.fixed_statevar_values = np.asarray(problem.fixed_statevar_values)[kept].astype(float)
-    if component_idx >= 0:
-        released.free_chempot_indices = np.append(problem.free_chempot_indices, component_idx).astype(np.int32)
-        released.fixed_chempot_values = np.asarray(problem.fixed_chempot_values)[fixed_potentials != component_idx]
-        released.fixed_chempot_indices = fixed_potentials[fixed_potentials != component_idx].astype(np.int32)
-    return released
+    def __init__(self, Equilibrium equilibrium):
+        cdef LocalEquilibriumState state
+        cdef CompositionSetWork csst
+        cdef double[::1] chemical_potentials = np.ascontiguousarray(equilibrium.chemical_potentials).reshape(-1)
+        problem = equilibrium.problem
+        compsets = equilibrium.composition_sets
+        self.problem = problem
+        self.num_elements, self.num_statevars = problem.num_elements, problem.num_statevars
+        state = LocalEquilibriumState(problem, compsets)
+        state.chemical_potentials[:] = chemical_potentials
+        state.recompute(problem)
+        self.num_stable = state.stable_compset_indices.shape[0]
+        self.stable = np.concatenate([state.free_stable_compset_indices, state.fixed_stable_compset_indices]).astype(int)
+        self.phase_amounts = np.array(state.phase_amt)
+        self.responses = [(np.array(csst.c_component), np.array(csst.c_statevars), csst.moles_normalization,
+                           np.array(csst.moles_normalization_grad)) for csst in state.cs_states]
+        self.inverse_phase_matrices = [np.array(csst.full_e_matrix)[:csst.delta_y.shape[0], :csst.delta_y.shape[0]]
+                                       for csst in state.cs_states]
+        self.configuration_weights = configuration_weights(problem, state)
+        matrix, _ = construct_equilibrium_system(problem, state)
+        state.release()
+        self.matrix = np.asarray(matrix)
+        # Rows scaled by powers of two near their largest entries, exactly (linalg.equilibrate_rows)
+        largest = np.max(np.abs(self.matrix), axis=1)
+        self.row_scale = np.where(largest > 0, np.ldexp(1.0, -np.frexp(largest)[1]), 1.0)
+        self.U, self.singular_values, self.Vt = np.linalg.svd(self.matrix * self.row_scale[:, np.newaxis])
+        rank = int(np.count_nonzero(self.singular_values > SENSITIVITY_RCOND * self.singular_values[0])) \
+            if self.singular_values.shape[0] > 0 else 0
+        self.rank = rank
+        null_space = self.Vt[rank:]
+        self.undetermined = np.any(np.abs(null_space) > sqrt(DBL_EPSILON), axis=0)
+        self.snapshot = self._state(equilibrium)
 
+    def _state(self, Equilibrium equilibrium):
+        return ([np.array(compset.dof) for compset in equilibrium.composition_sets],
+                [compset.NP for compset in equilibrium.composition_sets], np.array(equilibrium.chemical_potentials),
+                [np.array(compset.phase_record.parameters) for compset in equilibrium.composition_sets])
+        
+    def check(self, Equilibrium equilibrium):
+        "Raise a ValueError if the composition sets, chemical potentials or parameters changed since the decomposition."
+        dofs, amounts, potentials, parameters = self._state(equilibrium)
+        old_dofs, old_amounts, old_potentials, old_parameters = self.snapshot
+        if not (all(np.array_equal(a, b) for a, b in zip(dofs, old_dofs)) and amounts == old_amounts and
+                np.array_equal(potentials, old_potentials) and
+                all(np.array_equal(a, b) for a, b in zip(parameters, old_parameters))):
+            raise ValueError('The equilibrium changed since its sensitivities were computed')
 
-cdef tuple unit_change_differentials(EquilibriumProblem problem, LocalEquilibriumState state, double[::1, :] equilibrium_matrix,
-                                     double[::1] equilibrium_rhs):
-    """
-    Solve the equilibrium system for the unit change of a condition in its right-hand side. Returns the changes of the
-    chemical potentials, of the state variables and of the amounts of the composition sets (moles of atoms).
-    """
-    cdef int num_potentials = problem.free_chempot_indices.shape[0]
-    cdef int num_free_stable = state.free_stable_compset_indices.shape[0]
-    cdef double[::1] delta_chemical_potentials = np.zeros(problem.num_elements)
-    cdef double[::1] delta_statevars = np.zeros(problem.num_statevars)
-    cdef double[::1] delta_phase_amounts = np.zeros(len(state.compsets))
-    cdef int i
-    lstsq_check_infeasible(equilibrium_matrix, equilibrium_rhs, equilibrium_rhs)
-    for i in range(num_potentials):
-        delta_chemical_potentials[problem.free_chempot_indices[i]] = equilibrium_rhs[i]
-    for i in range(num_free_stable):
-        delta_phase_amounts[state.free_stable_compset_indices[i]] = equilibrium_rhs[num_potentials + i]
-    for i in range(problem.free_statevar_indices.shape[0]):
-        delta_statevars[problem.free_statevar_indices[i]] = equilibrium_rhs[num_potentials + num_free_stable + i]
-    phase_amount_differentials_to_atoms(problem, state, delta_chemical_potentials, delta_statevars, delta_phase_amounts)
-    return np.asarray(delta_chemical_potentials), np.asarray(delta_statevars), np.asarray(delta_phase_amounts)
+    def of_row(self, int row):
+        """
+        The changes of the chemical potentials (all elements), of the state variables, of the amounts of the
+        composition sets (moles of atoms) and of the site fractions of each composition set for a unit change of the
+        right-hand side of `row` of the equilibrium system.
+        """
+        cdef int i, j, idx
+        cdef int num_elements = self.num_elements
+        rhs = np.zeros(self.matrix.shape[0])
+        rhs[row] = 1
+        solution = self._solve(rhs)
+        delta_chemical_potentials = solution[:num_elements]
+        delta_statevars = solution[num_elements + self.num_stable:]
+        delta_phase_amounts = np.zeros(len(self.responses))
+        delta_site_fractions = []
+        for idx, (c_component, c_statevars, moles, moles_grad) in enumerate(self.responses):
+            delta_y = c_statevars @ delta_statevars + delta_chemical_potentials @ c_component
+            delta_site_fractions.append(delta_y)
+        for i in range(self.num_stable):
+            idx = self.stable[i]
+            c_component, c_statevars, moles, moles_grad = self.responses[idx]
+            # From the change of the amount in formula units to the change of NP = amount * M, with M the moles per
+            # formula unit
+            delta_phase_amounts[idx] = solution[num_elements + i] * moles + \
+                self.phase_amounts[idx] * (moles_grad[self.num_statevars:] @ delta_site_fractions[idx])
+        return delta_chemical_potentials, delta_statevars, delta_phase_amounts, delta_site_fractions
 
+    def _solve(self, rhs):
+        "The solution of the equilibrium system for the right-hand side, with NaN where the system determines nothing."
+        projected = self.U[:, :self.rank].T @ (rhs * self.row_scale)
+        solution = self.Vt[:self.rank].T @ (projected / self.singular_values[:self.rank])
+        if np.sum(np.square(self.matrix @ solution - rhs)) > INFEASIBLE_RESIDUAL:
+            solution[:] = np.nan
+        solution[self.undetermined] = np.nan
+        return solution
 
-cpdef state_variable_differential(EquilibriumProblem problem, LocalEquilibriumState state, int target_statevar_index):
-    "Differentials for a unit change of a fixed state variable (Sundman et al 2015, Eq. 74)."
-    cdef EquilibriumProblem released = releasing(problem, target_statevar_index, -1)
-    equilibrium_matrix, equilibrium_rhs = construct_equilibrium_system(released, state, 1)
-    equilibrium_rhs[:] = 0
-    # The target state variable is the last column
-    equilibrium_matrix[-1, -1] = 1
-    equilibrium_rhs[-1] = 1
-    return unit_change_differentials(released, state, equilibrium_matrix, equilibrium_rhs)
+    def of_parameters(self, list energy_gradients, list mixed_hessians):
+        """
+        The derivatives of the chemical potentials (elements x parameters), of the state variables, of the amounts of
+        the composition sets (moles of atoms) and of the site fractions of each composition set with respect to the
+        parameters of the energy. energy_gradients has dG/dp of each composition set, and mixed_hessians has the
+        derivatives of the gradient of G in the site fractions with respect to the parameters (site fractions x
+        parameters). A parameter moves the energy of a stable composition set off the hyperplane, and the minimum of
+        each composition set by -E d(grad G)/dp, with E the inverse phase matrix.
+        """
+        cdef int i, idx
+        cdef int num_elements = self.num_elements
+        num_parameters = energy_gradients[0].shape[0] if len(energy_gradients) > 0 else 0
+        moved = [-inverse @ hessian for inverse, hessian in zip(self.inverse_phase_matrices, mixed_hessians)]
+        rhs = np.zeros((self.matrix.shape[0], num_parameters))
+        for i in range(self.num_stable):
+            idx = self.stable[i]
+            rhs[i] = energy_gradients[idx]
+            rhs -= self.configuration_weights[idx] @ moved[idx]
+        solutions = np.stack([self._solve(rhs[:, k]) for k in range(num_parameters)], axis=1)
+        delta_chemical_potentials = solutions[:num_elements]
+        delta_statevars = solutions[num_elements + self.num_stable:]
+        delta_site_fractions = [c_statevars @ delta_statevars + c_component.T @ delta_chemical_potentials + move
+                                for (c_component, c_statevars, _, _), move in zip(self.responses, moved)]
+        delta_phase_amounts = np.zeros((len(self.responses), num_parameters))
+        for i in range(self.num_stable):
+            idx = self.stable[i]
+            c_component, c_statevars, moles, moles_grad = self.responses[idx]
+            delta_phase_amounts[idx] = solutions[num_elements + i] * moles + \
+                self.phase_amounts[idx] * (moles_grad[self.num_statevars:] @ delta_site_fractions[idx])
+        return delta_chemical_potentials, delta_statevars, delta_phase_amounts, delta_site_fractions
 
+    def of_condition(self, str name):
+        "The sensitivities (of_row) to the condition of that name, a fixed fraction, amount or combination of potentials."
+        if name not in self.problem.condition_names:
+            if self.problem.absent_element_indices.shape[0] > 0:
+                # The condition is of an absent component, and no derivative along a composition exists on that edge of
+                # the composition space
+                return tuple(np.full(n, np.nan) for n in (self.num_elements, self.num_statevars, len(self.responses))) \
+                    + ([np.full(response[0].shape[1], np.nan) for response in self.responses],)
+            raise ValueError(f'{name} is not a condition of the present calculation')
+        return self.of_row(self.num_stable + self.problem.condition_names.index(name))
 
-cpdef fixed_condition_row_differential(EquilibriumProblem problem, LocalEquilibriumState state, int target_row_index):
-    """
-    Differentials for a unit change of the right-hand side of a condition row, which is a prescribed combination of
-    mole fractions, of moles or of chemical potentials. target_row_index is the row of the condition in
-    EquilibriumProblem.condition_names, or -1 for a condition that is not a row.
-    """
-    if target_row_index < 0 or target_row_index >= len(problem.condition_names):
-        if problem.absent_element_indices.shape[0] > 0:
-            # The fraction is of an absent component (without_absent_components). No derivative along a composition
-            # exists on that edge of the composition space.
-            return np.full(problem.num_elements, np.nan), np.full(problem.num_statevars, np.nan), np.full(len(state.compsets), np.nan)
-        raise ValueError('Target condition is not part of the present calculation')
-    equilibrium_matrix, equilibrium_rhs = construct_equilibrium_system(problem, state, 0)
-    equilibrium_rhs[:] = 0
-    # The condition rows follow the rows of the stable composition sets
-    equilibrium_rhs[state.free_stable_compset_indices.shape[0] + state.fixed_stable_compset_indices.shape[0]
-                    + target_row_index] = 1
-    return unit_change_differentials(problem, state, equilibrium_matrix, equilibrium_rhs)
+    def of_chemical_potential(self, int element):
+        "The sensitivities (of_row) to the fixed chemical potential of an element."
+        fixed = list(np.asarray(self.problem.fixed_chempot_indices))
+        if element not in fixed:
+            raise ValueError('The chemical potential is not a condition of the present calculation')
+        return self.of_row(self.num_stable + len(self.problem.condition_names) + fixed.index(element))
 
-
-cpdef chemical_potential_differential(EquilibriumProblem problem, LocalEquilibriumState state, int target_component_index):
-    "Differentials for a unit change of a fixed chemical potential (Sundman et al 2015, Eq. 74)."
-    if target_component_index not in np.asarray(problem.fixed_chempot_indices):
-        raise ValueError('Target chemical potential was not fixed in the present calculation')
-    cdef EquilibriumProblem released = releasing(problem, -1, target_component_index)
-    equilibrium_matrix, equilibrium_rhs = construct_equilibrium_system(released, state, 1)
-    equilibrium_rhs[:] = 0
-    # The target chemical potential is the last column of the chemical potentials
-    equilibrium_matrix[-1, released.free_chempot_indices.shape[0] - 1] = 1
-    equilibrium_rhs[-1] = 1
-    return unit_change_differentials(released, state, equilibrium_matrix, equilibrium_rhs)
-
-
-cpdef site_fraction_differential(CompositionSetWork csst, double[::1] delta_chempots, double[::1] delta_statevars):
-    "Sundman et al 2015, Eq. 78"
-    cdef double[::1] delta_y = np.zeros(csst.delta_y.shape[0])
-    cdef int i, chempot_idx, statevar_idx
-    for i in range(delta_y.shape[0]):
-        for statevar_idx in range(delta_statevars.shape[0]):
-            delta_y[i] += csst.c_statevars[i, statevar_idx] * delta_statevars[statevar_idx]
-        for chempot_idx in range(delta_chempots.shape[0]):
-            delta_y[i] += csst.c_component[chempot_idx, i] * delta_chempots[chempot_idx]
-    return np.asarray(delta_y)
-
-
-def state_at_solution(list compsets, EquilibriumProblem problem, double[::1] chemical_potentials):
-    "The evaluated state of an equilibrium of the problem: its composition sets and chemical potentials."
-    state = LocalEquilibriumState(problem, compsets)
-    state.chemical_potentials[:] = chemical_potentials
-    state.recompute(problem)
-    return state
+    def of_state_variable(self, int statevar):
+        "The sensitivities (of_row) to a fixed state variable, by its index."
+        fixed = list(np.asarray(self.problem.fixed_statevar_indices))
+        if statevar not in fixed:
+            raise ValueError('The state variable is not a condition of the present calculation')
+        return self.of_row(self.num_stable + len(self.problem.condition_names) +
+                           self.problem.fixed_chempot_indices.shape[0] + fixed.index(statevar))

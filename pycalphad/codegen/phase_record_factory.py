@@ -1,5 +1,5 @@
 import pycalphad.variables as v
-from pycalphad.codegen.sympydiff_utils import build_functions, build_constraint_functions
+from pycalphad.codegen.sympydiff_utils import build_functions, build_constraint_functions, build_parameter_derivatives
 from pycalphad.core.utils import get_pure_elements, unpack_species, \
     extract_parameters, get_state_variables
 from pycalphad.core.phase_rec import PhaseRecord, FastFunction, evaluate_grid, evaluate_rows
@@ -139,6 +139,21 @@ class SourcePhaseRecord(PhaseRecord):
     def obj_parameters_2d(self, out, dof, parameters):
         self.prop_parameters_2d(out, dof, parameters, 'GM')
 
+    def parameter_derivatives(self, dof, property_name='G'):
+        """
+        The gradient of a property per formula unit with respect to the parameters, and the derivatives of its gradient
+        in the site fractions with respect to the parameters (site fractions x parameters), at dof.
+        """
+        num_parameters = len(self.parameters)
+        gradient = np.zeros(num_parameters)
+        mixed = np.zeros((self._num_dof, num_parameters))
+        dof = np.atleast_2d(np.asarray(dof, dtype=np.float64))
+        evaluate_rows(self._function(property_name + '.parameters', 1), gradient.reshape(1, -1), dof, self._num_dof,
+                      self.parameters)
+        evaluate_rows(self._function(property_name + '.parameters', 2), mixed.reshape(1, -1), dof, self._num_dof,
+                      self.parameters)
+        return gradient, mixed[self.num_statevars:]
+
 
 def _phase_record_of(source, phase_name):
     return source[phase_name] if hasattr(source, '__getitem__') else SourcePhaseRecord(source, phase_name)
@@ -218,10 +233,20 @@ class PhaseRecordFactory(object):
         """
         The compiled function of a phase by name and derivative order (SourcePhaseRecord), and the number of values that
         it writes. The names are the properties of the Model, 'moles' (per formula unit of each nonvacant element), 'X'
-        (the mole fractions) and 'constraints' (the internal constraints).
+        (the mole fractions), 'constraints' (the internal constraints) and a property followed by '.parameters', whose
+        orders 1 and 2 are its gradient with respect to the parameters and the derivatives of its gradient in the
+        degrees of freedom with respect to the parameters (degrees of freedom x parameters).
         """
         num_dof = len(self.state_variables) + len(self.models[phase_name].site_fractions)
         num_elements = len(self.nonvacant_elements)
+        if name.endswith('.parameters'):
+            model = self.models[phase_name]
+            expr = getattr(model, name[:-len('.parameters')])
+            undefs = {x for x in expr.free_symbols if not isinstance(x, v.StateVariable)} - set(self.param_symbols)
+            expr = expr.xreplace(dict(zip(undefs, repeat(0., len(undefs)))))
+            functions = build_parameter_derivatives(expr, tuple(self.state_variables + model.site_fractions),
+                                                    tuple(self.param_symbols))
+            return functions[order - 1], len(self.param_symbols) * num_dof ** (order - 1)
         if name in ('moles', 'X'):
             moles = self.get_phase_moles(phase_name, per_formula_unit=name == 'moles')
             function = (moles.cons_func, moles.cons_jac, moles.cons_hess)[order]

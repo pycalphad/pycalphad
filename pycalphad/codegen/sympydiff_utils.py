@@ -229,3 +229,19 @@ def build_constraint_functions(variables, constraints, parameters=None, func_opt
         if include_hess:
             hessian_func = lambdify(inp, [_hessian(c, wrt) for c in grad_graphs], **_get_lambidfy_options(hess_options))
     return ConstraintFunctions(cons_func=constraint_func, cons_jac=jacobian_func, cons_hess=hessian_func)
+
+
+@lru_cache(maxsize=512)
+def build_parameter_derivatives(symengine_graph, variables, parameters):
+    """
+    Callables of the gradient of symengine_graph with respect to the parameters, and of the derivatives of its gradient
+    in the variables with respect to the parameters (variables x parameters). The callables take the variables, then
+    the parameters.
+    """
+    parameters = tuple(wrap_symbol(p) for p in parameters)
+    inp = sympify(tuple(variables) + parameters)
+    graph = _canonical_real_graph(symengine_graph)
+    parameter_gradient = [graph.diff(p).xreplace({zoo: oo}) for p in parameters]
+    mixed = [[graph.diff(w).diff(p).xreplace({zoo: oo}) for p in parameters] for w in variables]
+    return (lambdify(inp, parameter_gradient, **_get_lambidfy_options(None)),
+            lambdify(inp, mixed, **_get_lambidfy_options(None)))

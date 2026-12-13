@@ -89,18 +89,6 @@ cdef bint solve_positive_definite(double* A, int N, double* x, double* factor, d
     cython_lapack.dpotrs(b'U', &N, &NRHS, factor, &N, x, &N, &info)
     return True
 
-cpdef void lstsq_check_infeasible(double[:,::] A, double[::] b, double[::] out_x):
-    "Least-squares solution of A x = b, which destroys A, or NaN if the solution leaves a residual"
-    A_copy = np.copy(A)
-    b_copy = np.copy(b)
-    lstsq(&A[0,0], A.shape[0], A.shape[1],
-        &out_x[0], 1e-16)
-    residual = np.sum(np.square(np.dot(A_copy, out_x) - b_copy))
-    if residual > 1e-6:
-        # lstsq solution is spurious; throw it away
-        out_x[:] = np.nan
-
-
 @cython.boundscheck(False)
 cdef void solve(double* A, int N, double* x, int* ipiv) noexcept nogil:
     cdef int i

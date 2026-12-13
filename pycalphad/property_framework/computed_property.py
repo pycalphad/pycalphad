@@ -5,8 +5,7 @@ from symengine import Basic, Mul, Pow, S
 import pycalphad.variables as v
 from pycalphad.core.composition_set import CompositionSet
 from pycalphad.core.condition_rows import equilibrium_problem
-from pycalphad.core.equilibrium_system import state_at_solution, state_variable_differential, \
-    fixed_condition_row_differential, chemical_potential_differential, site_fraction_differential
+from pycalphad.core.equilibrium_system import Equilibrium
 from pycalphad.property_framework.types import ComputableProperty, JanssonDerivativeDeltas, \
     DifferentiableComputableProperty, ConditionableComputableProperty
 from pycalphad.property_framework import units
@@ -279,39 +278,49 @@ def as_property(inp: Union[str, Basic, ComputableProperty]) -> ComputablePropert
         prop_instance = prop
     return prop_instance
 
-def _differentials(problem, state, condition):
+def _scaled(deltas, scale):
+    delta_chemical_potentials, delta_statevars, delta_phase_amounts, delta_site_fractions = deltas
+    return (scale * delta_chemical_potentials, scale * delta_statevars, scale * delta_phase_amounts,
+            [scale * delta for delta in delta_site_fractions])
+
+
+def sensitivities_to(sensitivities, compsets, condition):
     """
     The changes of the chemical potentials, of the state variables, of the amounts of the composition sets (moles of
     atoms) and of the site fractions of each composition set for a unit change of `condition`, one of the conditions of
-    the problem (Sundman et al., 2015, Eqs. 73, 74 and 78).
+    the problem of the EquilibriumSensitivities.
     """
     if isinstance(condition, v.ChemicalPotential):
-        factory = state.compsets[0].phase_record.phase_record_factory
+        factory = compsets[0].phase_record.phase_record_factory
         row = factory.component_basis[factory.basis_component_index[str(condition.species)]]
         if np.count_nonzero(row) > 1:
-            deltas = fixed_condition_row_differential(problem, state, problem.condition_names.index(str(condition)))
-        else:
-            # The chemical potential of a component of one element, for example O2, fixes the chemical potential of
-            # the element
-            el = int(np.flatnonzero(row)[0])
-            deltas = tuple(delta / row[el] for delta in chemical_potential_differential(problem, state, el))
-    elif isinstance(condition, v.MolesRatio):
-        _, denominator = condition.coefficients(state.compsets[0].phase_record)
-        row_index = problem.condition_names.index(str(condition)) if str(condition) in problem.condition_names else -1
-        deltas = fixed_condition_row_differential(problem, state, row_index)
+            return sensitivities.of_condition(str(condition))
+        # The chemical potential of a component of one element, for example O2, fixes the chemical potential of the
+        # element
+        el = int(np.flatnonzero(row)[0])
+        return _scaled(sensitivities.of_chemical_potential(el), 1 / row[el])
+    if isinstance(condition, v.MolesRatio):
+        deltas = sensitivities.of_condition(str(condition))
+        _, denominator = condition.coefficients(compsets[0].phase_record)
         if denominator is not None:
             # The row of the fraction is (numerator - value * denominator) . x. A unit change of the value changes the
             # row by denominator . x. The row of an amount is numerator . n = value.
-            moles = sum(compset.NP * np.asarray(compset.X) for compset in state.compsets)
-            scale = denominator @ moles / moles.sum()
-            deltas = tuple(scale * delta for delta in deltas)
-    else:
-        state_variables = state.compsets[0].phase_record.state_variables
-        deltas = state_variable_differential(problem, state, sorted(state_variables, key=str).index(condition))
-    delta_chemical_potentials, delta_statevars, delta_phase_amounts = deltas
-    delta_site_fractions = [site_fraction_differential(csst, delta_chemical_potentials, delta_statevars)
-                            for csst in state.cs_states]
-    return delta_chemical_potentials, delta_statevars, delta_phase_amounts, delta_site_fractions
+            moles = sum(compset.NP * np.asarray(compset.X) for compset in compsets)
+            deltas = _scaled(deltas, denominator @ moles / moles.sum())
+        return deltas
+    state_variables = compsets[0].phase_record.state_variables
+    return sensitivities.of_state_variable(sorted(state_variables, key=str).index(condition))
+
+
+def parameter_sensitivities(equilibrium):
+    """
+    The derivatives of the chemical potentials, state variables, amounts and site fractions of a live Equilibrium with
+    respect to the parameters of its phase records (EquilibriumSensitivities.of_parameters), with the derivatives of the
+    energies from the sources of the phase records.
+    """
+    gradients, hessians = zip(*(compset.phase_record.parameter_derivatives(compset.dof)
+                                for compset in equilibrium.composition_sets))
+    return equilibrium.sensitivities().of_parameters(list(gradients), list(hessians))
 
 
 class JanssonDerivative:
@@ -365,10 +374,9 @@ class JanssonDerivative:
         if len(compsets) == 0:
             return np.nan
         problem = equilibrium_problem(cur_conds, compsets[0].phase_record)
-        state = state_at_solution(compsets, problem, np.asarray(chemical_potentials, dtype=float))
+        sensitivities = Equilibrium(list(compsets), problem, chemical_potentials, True).sensitivities()
         delta_chemical_potentials, delta_statevars, delta_phase_amounts, delta_sitefracs = \
-            _differentials(problem, state, self.denominator)
-        state.release()
+            sensitivities_to(sensitivities, compsets, self.denominator)
         deltas = JanssonDerivativeDeltas(delta_chemical_potentials=delta_chemical_potentials,
                                          delta_statevars=delta_statevars, delta_phase_amounts=delta_phase_amounts,
                                          delta_sitefracs=delta_sitefracs, delta_parameters=None)

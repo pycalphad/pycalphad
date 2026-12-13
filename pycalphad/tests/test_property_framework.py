@@ -1,8 +1,8 @@
 from pycalphad import Database
 from pycalphad.core.workspace import Workspace
 from pycalphad.core.condition_rows import equilibrium_problem
-from pycalphad.core.equilibrium_system import state_at_solution
-from pycalphad.property_framework.computed_property import _differentials
+from pycalphad.core.equilibrium_system import Equilibrium
+from pycalphad.property_framework.computed_property import sensitivities_to
 from pycalphad.property_framework.types import JanssonDerivativeDeltas
 from pycalphad.core.composition_set import CompositionSet
 from pycalphad.property_framework import as_property, JanssonDerivative, \
@@ -223,8 +223,9 @@ def test_jansson_derivative_zero_and_undefined(load_database):
 
         # Get deltas (denominator of derivative)
         problem = equilibrium_problem(conds, comp_sets[0].phase_record)
-        state = state_at_solution(comp_sets, problem, chem_pots)
-        delta_chemical_potentials, delta_statevars, delta_phase_amounts, delta_sitefracs = _differentials(problem, state, var)
+        sensitivities = Equilibrium(list(comp_sets), problem, chem_pots, True).sensitivities()
+        delta_chemical_potentials, delta_statevars, delta_phase_amounts, delta_sitefracs = \
+            sensitivities_to(sensitivities, comp_sets, var)
         deltas = JanssonDerivativeDeltas(delta_chemical_potentials=delta_chemical_potentials, delta_statevars=delta_statevars,
                                          delta_phase_amounts=delta_phase_amounts, delta_sitefracs=delta_sitefracs,
                                          delta_parameters=None)

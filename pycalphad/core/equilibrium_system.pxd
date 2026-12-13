@@ -6,6 +6,14 @@ cdef class Equilibrium:
     cdef readonly EquilibriumProblem problem
     cdef readonly object chemical_potentials
     cdef readonly bint converged
+    cdef object _sensitivities
+
+cdef class EquilibriumSensitivities:
+    cdef readonly EquilibriumProblem problem
+    cdef readonly int num_elements, num_statevars, num_stable, rank
+    cdef readonly object matrix, row_scale, U, singular_values, Vt, undetermined, stable, phase_amounts
+    cdef list responses, inverse_phase_matrices, configuration_weights
+    cdef tuple snapshot
 
 cdef class LocalEquilibriumWork:
     cdef int size
@@ -30,6 +38,7 @@ cdef class LocalEquilibriumState:
     cdef int[::1] free_stable_compset_indices
     cdef readonly int[::1] stable_compset_indices
     cdef readonly int[::1] fixed_stable_compset_indices
+    cdef double[::1] fixed_amounts
     cdef int max_num_free_stable_phases
     cdef double system_amount
     cdef double[::1] mole_fractions
@@ -42,7 +51,5 @@ cdef class LocalEquilibriumState:
 cdef void fill_equilibrium_system(double[::1,:] equilibrium_matrix, double[::1] equilibrium_rhs,
                                   EquilibriumProblem problem, LocalEquilibriumState state, int[::1] free_stable,
                                   bint dependent_balance)
-cdef int equilibrium_system_size(EquilibriumProblem problem, LocalEquilibriumState state, int num_free_stable,
-                                 int num_reserved_rows) except -1
-cpdef construct_equilibrium_system(EquilibriumProblem problem, LocalEquilibriumState state, int num_reserved_rows,
-                                   object free_stable=*)
+cdef int equilibrium_system_size(EquilibriumProblem problem, LocalEquilibriumState state, int num_free_stable) except -1
+cpdef construct_equilibrium_system(EquilibriumProblem problem, LocalEquilibriumState state, object free_stable=*)
