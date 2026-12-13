@@ -178,6 +178,19 @@ cdef class EquilibriumProblem:
                 np.array(self.fixed_statevar_indices), np.array(self.fixed_statevar_values), self.system_amount,
                 self.phases)
 
+    def with_mole_fraction(self, int element, double mole_fraction):
+        "The problem with the mole fraction of the element in place of its fixed chemical potential."
+        num_fractions = self.fraction_rhs.shape[0]
+        fixed = [k for k in range(self.fixed_chempot_indices.shape[0]) if self.fixed_chempot_indices[k] != element]
+        return EquilibriumProblem(
+            self.num_statevars, np.concatenate([self.fraction_coefficients, np.eye(self.num_elements)[element:element + 1]]),
+            np.append(self.fraction_rhs, mole_fraction), np.array(self.amount_coefficients), np.array(self.amount_rhs),
+            np.array(self.chempot_coefficients), np.array(self.chempot_rhs),
+            self.condition_names[:num_fractions] + (f'X_{element}',) + self.condition_names[num_fractions:],
+            np.asarray(self.fixed_chempot_indices)[fixed].astype(np.int32),
+            np.asarray(self.fixed_chempot_values)[fixed].astype(np.float64), np.array(self.absent_element_indices),
+            np.array(self.fixed_statevar_indices), np.array(self.fixed_statevar_values), self.system_amount, self.phases)
+
     cdef PhaseConditions of_phase(self, str phase_name):
         "What the conditions imply for the phase."
         return self.phases.get(phase_name, NO_CONDITIONS)

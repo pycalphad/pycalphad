@@ -41,6 +41,17 @@ def _same_tieline(key, other_key, potential_tol: float = 0.75, composition_tol: 
         return False
     return np.amax(np.abs(comps - other_comps)) < composition_tol
 
+def _phase_wildcard(var: v.StateVariable, is_global: bool):
+    """
+    The variable for each phase (phase name '*') if it has no phase and does not apply to the global system, else the
+    variable
+    """
+    if is_global or getattr(var, 'phase_name', '') is not None:
+        return var
+    var = copy.copy(var)
+    var.phase_name = '*'
+    return var
+
 def _get_phase_local_property(point: Point, comp_set: CompositionSet, var: v.StateVariable):
     """
     Local property of the composition set of the point that has the phase of comp_set and the composition nearest to comp_set
@@ -694,15 +705,7 @@ class MapStrategy:
         x, y coordinates for each phase in the invariant reaction
         """
         self._ensure_mapped()
-        if hasattr(x, 'phase_name') and x.phase_name is None:
-            if not global_x:
-                x = copy.copy(x)
-                x.phase_name = '*'
-
-        if hasattr(y, 'phase_name') and y.phase_name is None:
-            if not global_y:
-                y = copy.copy(y)
-                y.phase_name = '*'
+        x, y = _phase_wildcard(x, global_x), _phase_wildcard(y, global_y)
 
         invariant_data = []
         for node in self.node_queue.nodes:
@@ -741,15 +744,7 @@ class MapStrategy:
         x, y coordinates of the phase boundary for each phase
         """
         self._ensure_mapped()
-        if hasattr(x, 'phase_name') and x.phase_name is None:
-            if not global_x:
-                x = copy.copy(x)
-                x.phase_name = '*'
-
-        if hasattr(y, 'phase_name') and y.phase_name is None:
-            if not global_y:
-                y = copy.copy(y)
-                y.phase_name = '*'
+        x, y = _phase_wildcard(x, global_x), _phase_wildcard(y, global_y)
 
         zpf_data = []
         for zpf_line in self.zpf_lines:

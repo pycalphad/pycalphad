@@ -10,7 +10,7 @@ from pycalphad.core.constants import MIN_PHASE_FRACTION
 
 from pycalphad.mapping.primitives import ZPFLine, Node, Point, ExitHint, Direction, ZPFState, _get_phase_specific_variable
 import pycalphad.mapping.utils as map_utils
-from pycalphad.mapping.strategy.strategy_base import MapStrategy
+from pycalphad.mapping.strategy.strategy_base import MapStrategy, _phase_wildcard
 from pycalphad.mapping.strategy.strategy_data import SinglePhaseData, StrategyData
 
 _log = logging.getLogger(__name__)
@@ -196,15 +196,7 @@ class StepStrategy(MapStrategy):
               taken for all stable phases
         """
         self._ensure_mapped()
-        if hasattr(x, 'phase_name') and x.phase_name is None:
-            if not global_x:
-                x = copy.copy(x)
-                x.phase_name = '*'
-
-        if hasattr(y, 'phase_name') and y.phase_name is None:
-            if not global_y:
-                y = copy.copy(y)
-                y.phase_name = '*'
+        x, y = _phase_wildcard(x, global_x), _phase_wildcard(y, global_y)
 
         # if x and y are to be computed for the entire system, the we only have a single x vs y line
         # as opposed to something like v.T vs v.NP(*) where we have a T vs NP line for each phase

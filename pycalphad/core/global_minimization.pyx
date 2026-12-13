@@ -263,23 +263,6 @@ cdef bint at_one_chemical_potential(EquilibriumProblem problem) noexcept:
     return problem.chempot_rhs.shape[0] == 0 and problem.fixed_chempot_indices.shape[0] == 1
 
 
-cdef EquilibriumProblem closed_problem(EquilibriumProblem problem, int element, double mole_fraction):
-    "The problem with the mole fraction of the element in place of its fixed chemical potential."
-    cdef int k
-    num_fractions = problem.fraction_rhs.shape[0]
-    fixed = [k for k in range(problem.fixed_chempot_indices.shape[0]) if problem.fixed_chempot_indices[k] != element]
-    return EquilibriumProblem(problem.num_statevars,
-                              np.concatenate([problem.fraction_coefficients, np.eye(problem.num_elements)[element:element + 1]]),
-                              np.append(problem.fraction_rhs, mole_fraction), np.array(problem.amount_coefficients),
-                              np.array(problem.amount_rhs), np.array(problem.chempot_coefficients),
-                              np.array(problem.chempot_rhs),
-                              problem.condition_names[:num_fractions] + (f'X_{element}',) + problem.condition_names[num_fractions:],
-                              np.asarray(problem.fixed_chempot_indices)[fixed].astype(np.int32),
-                              np.asarray(problem.fixed_chempot_values)[fixed].astype(np.float64),
-                              np.array(problem.absent_element_indices), np.array(problem.fixed_statevar_indices),
-                              np.array(problem.fixed_statevar_values), problem.system_amount, problem.phases)
-
-
 cdef bint at_fixed_chemical_potential(list composition_sets, EquilibriumProblem problem, Grid grid):
     """
     Find the mole fraction of the element whose chemical potential the problem fixes at which the equilibrium has the
@@ -302,7 +285,7 @@ cdef bint at_fixed_chemical_potential(list composition_sets, EquilibriumProblem 
     moles = sum(compset.NP * np.asarray(compset.X) for compset in composition_sets)
     mole_fraction = max(float(moles[element] / moles.sum()), lower)
     for _ in range(MAX_STEPS):
-        result = global_equilibrium_from(composition_sets, closed_problem(problem, element, mole_fraction), grid, {})
+        result = global_equilibrium_from(composition_sets, problem.with_mole_fraction(element, mole_fraction), grid, {})
         residual = target - result.chemical_potentials[element]
         if not result.converged or abs(residual) < POTENTIAL_TOLERANCE:
             return result.converged
