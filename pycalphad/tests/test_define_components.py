@@ -534,3 +534,21 @@ def test_derivatives_with_respect_to_amounts_and_potentials_of_components(load_d
         derivative = Workspace(dbf, components, phases, conditions).get(JanssonDerivative(v.X('ZN'), potential))
         np.testing.assert_allclose(derivative, central_difference(components, conditions, potential), rtol=1e-4,
                                    equal_nan=False)
+
+
+
+@select_database("FeMnC_mc_fe.tdb")
+def test_paraequilibrium_keeps_the_substitutional_ratio_in_each_phase(load_database):
+    """
+    Para-equilibrium of austenite and ferrite in Fe-1.5Mn-0.5C (mole percent): with the components M = Fe(1-u)Mn(u), C and
+    MN, X(MN) = 0 in the system and in each phase keeps Mn/(Fe+Mn) = u in each phase, and only carbon partitions.
+    """
+    dbf = load_database()
+    u = 0.015 / 0.995
+    conditions = {v.N: 1, v.P: 101325, v.T: [960, 1000, 1040], v.X('C'): 0.005, v.X('MN'): 0,
+                  v.X('FCC_A1', 'MN'): 0, v.X('BCC_A2', 'MN'): 0}
+    para = Workspace(dbf, [v.Component('M', {'FE': 1 - u, 'MN': u}), 'C', 'MN', 'VA'], ['BCC_A2', 'FCC_A1'], conditions)
+    # X of the elements C, FE, MN of each phase; X(MN) by name is of the component MN, which is zero
+    x = np.squeeze(para.eq.X)[:, :2]
+    np.testing.assert_allclose(x[..., 2] / (x[..., 1] + x[..., 2]), u, rtol=1e-8)
+    np.testing.assert_allclose(para.get('NP(BCC_A2)'), [0.87165, 0.78408, 0.57160], atol=1e-5)

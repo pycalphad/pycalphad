@@ -107,14 +107,15 @@ class Conditions:
     
     def _fractions_within_limits(self, prop, fractions):
         """
-        Fractions clipped to their limits. A fraction of the system within COMPOSITION_RESOLUTION of zero or one is
-        exactly zero or one, because a component with no amount is absent (without_absent_components). A fraction of
-        the system outside zero to one stays, because a fraction of a component of several elements can be negative
-        (an oxygen deficit is a negative X(O2) of the components AO2, B2O3, O2).
+        Fractions clipped to their limits. A fraction within COMPOSITION_RESOLUTION of zero or one is exactly zero or
+        one: a component with no amount in the system is absent (without_absent_components), and one with no amount in
+        a phase is a constraint of that phase. A fraction of the system outside zero to one stays, because a fraction of
+        a component of several elements can be negative (an oxygen deficit is a negative X(O2) of the components AO2,
+        B2O3, O2).
         """
         minimum = MIN_SITE_FRACTION if isinstance(prop, v.SiteFraction) else self.minimum_composition
         of_system = not isinstance(prop, v.SiteFraction) and prop.phase_name is None
-        exact = COMPOSITION_RESOLUTION if of_system else -np.inf
+        exact = -np.inf if isinstance(prop, v.SiteFraction) else COMPOSITION_RESOLUTION
         within = [0.0 if abs(fraction) < exact else 1.0 if abs(1 - fraction) < exact
                   else fraction if of_system and not 0 < fraction < 1 else min(max(fraction, minimum), 1 - minimum)
                   for fraction in fractions]
