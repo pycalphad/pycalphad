@@ -116,6 +116,11 @@ def _repeated(array, shape):
     return array if array.shape == shape else broadcast_to(array, shape)
 
 
+def _stacked(arrays):
+    "The arrays along a new first axis, or the array itself if it is the only one, so that it is not copied."
+    return arrays[0] if len(arrays) == 1 else np.stack(arrays)
+
+
 def _sampled_dataset(phase_records, phase_points, phase_local_conditions, statevar_dict, output, broadcast, parameters):
     """
     The mole fractions (X), site fractions (Y), phase names (Phase) and output of the configurations of each phase,
@@ -156,14 +161,14 @@ def _sampled_dataset(phase_records, phase_points, phase_local_conditions, statev
             phase_outputs.append(values)
         outputs.append(np.concatenate(phase_outputs, axis=1))
     num_points = first.compositions.shape[0] - num_elements
-    output_values = np.stack(outputs).reshape(plc_shape + statevar_shape + (num_points, parameter_rows.shape[0]))
+    output_values = _stacked(outputs).reshape(plc_shape + statevar_shape + (num_points, parameter_rows.shape[0]))
     if parameter_array.shape[0] <= 1:
         output_values = output_values[..., 0]
     # The configurations, their mole fractions and phases repeat along the axes of the state variables
     once = plc_shape + (1,) * len(statevar_shape)
     full = plc_shape + statevar_shape
-    compositions = np.stack([grid.compositions[num_elements:] for grid in grids]).reshape(once + (num_points, -1))
-    site_fractions = np.stack([grid.site_fractions[num_elements:] for grid in grids])
+    compositions = _stacked([grid.compositions[num_elements:] for grid in grids]).reshape(once + (num_points, -1))
+    site_fractions = _stacked([grid.site_fractions[num_elements:] for grid in grids])
     phase_names = np.repeat(np.array(first.phase_names), [rows.stop - rows.start for rows in first.phase_slices.values()])
     columns = [str(key) for key in phase_local_conditions] + list(statevar_dict) + ['points'] if broadcast else ['points']
     coords = {'component': list(next(iter(first.phase_records.values())).nonvacant_elements)}
