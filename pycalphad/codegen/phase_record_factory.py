@@ -25,18 +25,6 @@ def _cached(method):
     return wrapper
 
 
-def _elements(species: v.Species, species_by_name: dict[str, v.Species]) -> set[str]:
-    "The element names of a species, also of a species made of other species (MQMQA quadruplets of ions)."
-    elements = set()
-    for name in species.constituents:
-        part = species_by_name.get(name)
-        if part is None or name in part.constituents:
-            elements.add(name)
-        else:
-            elements |= _elements(part, species_by_name)
-    return elements
-
-
 # The functions of a phase that the core uses, by PhaseRecord key, as (source name, derivative order)
 CORE_FUNCTIONS = {'G': ('G', 0), 'G_gradient': ('G', 1), 'G_hessian': ('G', 2), 'GM': ('GM', 0), 'moles': ('moles', 0),
                   'moles_jacobian': ('moles', 1), 'moles_hessian': ('moles', 2), 'X': ('X', 0),
@@ -54,9 +42,8 @@ class SourcePhaseRecord(PhaseRecord):
     def __init__(self, source, phase_name: str):
         site_fractions = list(source.site_fractions(phase_name))
         elements = list(source.nonvacant_elements)
-        species_by_name = {str(sp): sp for sp in getattr(source, 'comps', ())}
         sublattices = sorted({variable.sublattice_index for variable in site_fractions})
-        holds = [[element in _elements(variable.species, species_by_name) for element in elements]
+        holds = [[element in variable.species.constituents for element in elements]
                  for variable in site_fractions]
         is_vacancy = [[variable.sublattice_index == sublattice and variable.species.number_of_atoms == 0
                        for sublattice in sublattices] for variable in site_fractions]
