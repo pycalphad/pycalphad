@@ -1,6 +1,130 @@
 Release Notes
 =============
 
+Development
+-----------
+
+Breaking changes
+^^^^^^^^^^^^^^^^
+* ``N`` is no longer a state variable of ``PhaseRecord`` and ``CompositionSet``, and there is no default ``N`` condition. Conditions need at least one extensive condition (``N``, ``N(c)``, ``B`` or ``B(c)``), and the results of ``calculate`` have no ``N`` dimension (:issue:`695`, :issue:`805`)
+* The chemical potential of an element with no amount is ``-inf`` (:issue:`279`, :issue:`805`)
+* ``PhaseRecord`` objects are made by a phase record source, such as ``PhaseRecordFactory``, and have no ``mass_obj``, ``get_cons_len``, ``internal_cons_hess``, ``phase_local_cons_func`` and ``phase_local_cons_jac`` methods. ``calculate`` has no ``fake_points`` argument (:issue:`805`)
+* The ``eqsolver``, ``lower_convex_hull`` and ``starting_point`` modules are replaced by the entry points ``refine``, ``local_equilibrium``, ``find_candidates``, ``global_equilibrium`` and ``global_equilibria`` (:issue:`805`)
+* ``Solver``, ``map_binary``, and a list of species as components (more components than elements) are deprecated (:issue:`805`)
+
+Features
+^^^^^^^^
+* Component bases with ``v.Component`` objects, which are linear combinations of the elements, for example ``AO2``, ``B2O3`` and ``O2``. Conditions and outputs are of the components of the basis (:issue:`692`, :issue:`805`)
+* New conditions and properties: ``N`` other than one and ``N(c)`` (:issue:`695`), ``B``, ``B(c)`` and ``Mass(c)`` (:issue:`696`), ``MU(c)`` of a component of several elements, and fractions of components in a phase, for example for para-equilibrium (:issue:`805`)
+* A candidate search refines the best grid points of each phase for the starting points, for the global minimum check after each local equilibrium and for mapping, so the starting grid is much coarser. Point equilibria are about 4x faster, and calculations over a range of conditions use up to 10x less memory (:issue:`805`)
+* ``Equilibrium.sensitivities()`` gives the response of an equilibrium to any condition or model parameter from one decomposition of the equilibrium system. Sensitivities are NaN only for properties that the equilibrium does not determine (:issue:`805`)
+* Mapping of pseudobinary and pseudoternary diagrams and of isopleths between two materials with ``v.Component`` objects, and with any number of axis variables (:issue:`438`, :issue:`805`)
+
+Fixes
+^^^^^
+* Solver fixes (:issue:`805`):
+
+  * A component with no amount is absent, not dilute, so calculations on the edges of composition space work without a change of the components (:issue:`279`)
+  * Negative curvature, in a spinodal or between ordered and disordered configurations, is reflected so that each Newton step goes down, and a local equilibrium leaves saddle points (:issue:`670`, :issue:`746`)
+  * The solver converges on the residuals of the conditions, and needs converged chemical potentials while the residual of the amounts still decreases (:issue:`766`)
+  * Starting points of ordered phases from their disordered configurations (:issue:`762`)
+  * Composition sets leave where their amounts would go below zero, candidates enter by the ratio test at the limit of the Gibbs phase rule, and a chemical potential condition of one element is met by a search on its mole fraction
+
+* Mapping fixes: lines end where their regions end (at a pure component, where two phases reach one composition, at an axis limit or at a critical point), and the global minimum check finds ordered phases (:issue:`805`)
+* ``extract_parameters`` takes ``None`` as no parameters (:issue:`284`)
+* ``MU`` of a component by its name is of the component of the basis, as a ``MU`` condition is (:issue:`805`)
+* ``calculate`` with several values of the parameters works with more than one phase (:issue:`805`)
+* A component with an element that is not in the database raises ``ConditionError`` (:issue:`805`)
+
+Documentation
+^^^^^^^^^^^^^
+* Mapping examples with ``v.Component`` objects: the KCl-NdCl3 pseudobinary, the KCl-LiCl-NdCl3 pseudoternary and the isopleth from Fe-18Cr-8Ni to Ni-20Cr, which uses the iron database of Hallstedt (2017). A binary example of Cu-O with MQMQA liquids (:issue:`805`)
+
+Maintenance
+^^^^^^^^^^^
+* A new core with a few entry points over ``PhaseRecord``, ``CompositionSet``, ``EquilibriumProblem``, ``Grid``, ``Equilibrium`` and ``EquilibriumSensitivities``. Every condition is a row of the equilibrium system, grids and their energies are kept between calculations, the results do not depend on earlier calculations or on threads, and the refinement of a composition set runs without the GIL (:issue:`805`)
+* The internal names of the core follow the definitions of elements, components, species and constituents (:issue:`226`)
+
+0.12.1 (2026-12-15)
+-------------------
+
+This release fixes several model implementation bugs, supports more of the ChemSage DAT format, and makes ``Model`` construction and equilibrium calculations faster.
+
+We'd like to welcome and thank the new contributors to this release:
+
+* `@bustamantem12 <https://github.com/bustamantem12>`_
+* `@Rohit-Singh-01 <https://github.com/Rohit-Singh-01>`_
+
+Features
+^^^^^^^^
+* Read more of the ChemSage DAT format:
+
+  * Two-sublattice ionic liquid (``SUBI``) phases (:issue:`418`, :issue:`790`, :issue:`800`)
+  * Gibbs energies given by the enthalpy and entropy at 298.15 K and heat capacity coefficients (:issue:`401`, :issue:`789`)
+  * The function format of newer files, which have ``L`` and ``F`` in the title (:issue:`789`)
+  * Add the pressure term ``RT ln(P/P0)`` to the species of the gas phase in DAT files (:issue:`799`)
+
+* Improve ``ModelComputedProperty`` and ``JanssonDerivative`` ``__repr__`` that makes the keys of ``Workspace.get_dict`` readable (:issue:`607`, :issue:`776`)
+* When the solver adds a phase at the limit of the Gibbs phase rule, it removes the phase by the ratio test of the simplex method. Before, the solver removed the phase that it had removed the fewest times, which ignored mass balance and could cause convergence failures (:issue:`779`)
+* Performance improvements:
+
+  * Differentiate only the upper triangle of Hessians, which builds Hessians 10-40% faster (:issue:`782`)
+  * ``Model`` construction is up to 3x faster for deeply nested functions and up to 25x faster with symbolic parameters (:issue:`773`)
+  * MQMQA models build up to 13x faster and calculate 2-10x faster (:issue:`789`)
+  * Order-disorder phases no longer build a second ``Model`` for the ordering contribution (:issue:`792`)
+  * ``DormantPhase`` stops at convergence, which makes mapping the SGTE binary systems about 12% faster (:issue:`778`)
+  * Integer exponents that a database gives as floating point numbers, such as ``T**2.0``, compile to multiplications instead of calls to ``pow``, which makes multicomponent equilibrium calculations about 7% faster (:issue:`803`)
+  * ``Workspace`` filters its phases only when its database, components or phases change, instead of at each access (:issue:`803`)
+
+Fixes
+^^^^^
+* Model implementation fixes:
+
+  * Partition physical properties of order-disorder phases, such as the Curie temperature and the Bohr magneton number, in the same way as the Gibbs energy (:issue:`318`, :issue:`792`)
+  * Constituent arrays of interaction order three or higher, such as a quaternary interaction on one sublattice, are composition independent, and a degree above zero for them raises ``ValueError``. Before, some of these parameters raised for all degrees and others ignored the degree (:issue:`179`, :issue:`798`)
+  * Use 1 bar (``pycalphad.variables.P0``) as the reference pressure for volume energies and as the default pressure of ``ReferenceState``, instead of 1 atm (:issue:`799`)
+  * Extrapolate functions nested in a parameter outside the temperature range of the function (:issue:`772`, :issue:`773`)
+  * Keep the parameters of the disordered part of an order-disorder phase symbolic when they are given to ``Model(..., parameters=...)``. This fixes ESPEI fits of disordered phase parameters, which stayed at their database values (:issue:`769`)
+  * In the Kohler-Toop terms of QKTO phases, a species of a third chemical group is Kohler type. This changes the energies of QKTO phases with more than one chemical group (:issue:`801`)
+  * Define ``RTLNP`` for TDB files that use it without a definition, such as COST507 (:issue:`799`)
+
+* MQMQA and DAT file fixes (:issue:`789`):
+
+  * The constituent compositions of MQMQA phases come from the pair records, so names such as ``Fe2`` are only labels, and the moles of atoms include dimers such as ``Al2`` (:issue:`419`)
+  * Correct the MQMQA reference energy, the configurational entropy of ``SUBG`` and ``SUBQ`` phases, and the Bragg-Williams (``B``), reciprocal (``R``) and ternary excess terms (:issue:`403`)
+  * Apply chemical group override records around their common ion (:issue:`402`)
+  * Raise an error for MQMQA mixing codes that PyCalphad does not support, such as ``H``
+  * Leave dummy (``#``) and dormant (``!``) phases out of the ``Database`` (:issue:`417`)
+  * Treat the constituents of ``SUBL`` phases as charged only when the file has an electron species
+  * Read the correct constituent array for magnetic parameters of stoichiometric phases
+  * Read species names with a colon, such as ``(Al2O3):2``, as one constituent, and give species unique names when their uppercase names are equal, such as ``CO`` and ``Co`` (:issue:`425`)
+  * Warn about non-standard input, such as pair records that are not charge balanced
+
+* Numerical correctness fixes:
+
+  * Compiled energies no longer depend on the order of database parameters, on ``PYTHONHASHSEED``, or on calculations that ran earlier in the process. Results differ from earlier versions by amounts within the solver tolerances (:issue:`739`)
+  * ``IsolatedPhase`` returns NaN when the solver does not converge, instead of values from the failed calculation (:issue:`777`)
+  * Pass leading dimensions to LAPACK in ``lstsq`` that are valid for non-square matrices (:issue:`779`)
+  * The value of a ratio condition, such as ``X(AL)/X(FE)``, is the ratio of the mole fractions. Before, the value was only the numerator, so mapping at a fixed ratio could calculate points at other ratios (:issue:`803`)
+  * ``calculate`` and ``CompositionSet.update`` raise ``ValueError`` when an array of state variables has a different length than the state variables of the phase record. Before, they wrote past the end of an array or read the wrong columns, and gave wrong results without an error (:issue:`803`)
+
+* ``filter_phases`` keeps a disordered phase when its ordered phase cannot form with the components. Before, neither phase was in the result (:issue:`803`)
+* Each ``PhaseRecordFactory`` has its own cache of compiled functions and phase records. Before, all factories shared caches of 128 entries, so systems with more than 128 phases compiled their phase records again at each lookup, and the caches kept all factories in memory (:issue:`803`)
+* ``PhaseRecordFactory.get`` accepts NumPy string phase names. Before, equilibrium calculations with many phases could raise ``TypeError`` (:issue:`787`)
+* ``StateVariable`` objects are not iterable, so they can be elements of SymEngine matrices (:issue:`547`, :issue:`774`)
+
+Documentation
+^^^^^^^^^^^^^
+* Add an example that calculates surface tension with the Butler equation (:issue:`768`)
+* The energy surface example calculates all phases in one call, and the formation enthalpy convex hull example calculates at 298.15 K instead of 2800 K (:issue:`321`, :issue:`793`)
+* Fix a spelling error in the onboarding guide (:issue:`785`)
+
+Maintenance
+^^^^^^^^^^^
+* Deprecate ``Model.atomic_ordering_energy``, which now returns zero, and remove the ``ord`` contribution from ``Model.contributions``. The parameter sums of an order-disorder phase include the ordering part, and ``Model.disordering_substitutions`` gives the substitutions for the disordered configuration of an ordered phase (:issue:`792`)
+* Source distributions no longer include the C/C++ files that Cython generates. Cython generates these files at build time, so builds from a source distribution work with older NumPy versions than the one that made the source distribution (:issue:`765`)
+* The ``Species`` of an MQMQA quadruplet has the elements of its ions as constituents, for example ``{"CU": 1, "FE": 1, "CL": 2}`` instead of ``{"CU+1": 1, "FE+3": 1, "CL-1": 2}`` (:issue:`803`)
+
 0.12.0 (2026-11-09)
 -------------------
 
