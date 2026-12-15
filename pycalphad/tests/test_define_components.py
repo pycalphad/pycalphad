@@ -552,3 +552,4 @@ def test_paraequilibrium_keeps_the_substitutional_ratio_in_each_phase(load_datab
     x = np.squeeze(para.eq.X)[:, :2]
     np.testing.assert_allclose(x[..., 2] / (x[..., 1] + x[..., 2]), u, rtol=1e-8)
     np.testing.assert_allclose(para.get('NP(BCC_A2)'), [0.87165, 0.78408, 0.57160], atol=1e-5)
+    np.testing.assert_allclose(para.get('MU(M)'), (1 - u) * para.get('MU(FE)') + u * para.get('MU(MN)'), rtol=1e-12)

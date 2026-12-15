@@ -793,28 +793,29 @@ class ChemicalPotential(StateVariable):
     def expand_wildcard(self, components):
         return [self.__class__(comp) for comp in components]
 
+    def _terms(self, phase_record):
+        """
+        The index and the coefficient of each nonvacant element in the chemical potential: the row of the component
+        basis with the name of the component, else the formula of the component (AL2CR in the basis of the elements).
+        """
+        factory = getattr(phase_record, 'phase_record_factory', None)
+        index = getattr(factory, 'basis_component_index', {}).get(str(self.species))
+        if index is None:
+            return [(phase_record.nonvacant_elements.index(el), amount)
+                    for el, amount in self.species.constituents.items()]
+        return [(el, amount) for el, amount in enumerate(factory.component_basis[index]) if amount != 0]
+
     def compute_property(self, compsets, cur_conds, chemical_potentials):
         if len(compsets) == 0:
             return np.atleast_1d(np.full(self.shape, fill_value=np.nan))
-        phase_record = compsets[0].phase_record
-        el_indices = [(phase_record.nonvacant_elements.index(k), v)
-                       for k, v in self.species.constituents.items()]
-        result = np.atleast_1d(np.zeros(self.shape))
-        for el_idx, multiplicity in el_indices:
-            result[0] += multiplicity * chemical_potentials[el_idx]
-        return result
+        return np.atleast_1d(sum(amount * chemical_potentials[el] for el, amount in self._terms(compsets[0].phase_record)))
 
     def jansson_derivative(self, compsets, cur_conds, chemical_potentials, deltas: JanssonDerivativeDeltas):
         "Compute Jansson derivative with self as numerator, with the given deltas"
         if len(compsets) == 0:
             return np.full(self.shape, np.nan)
-        phase_record = compsets[0].phase_record
-        el_indices = [(phase_record.nonvacant_elements.index(k), v)
-                       for k, v in self.species.constituents.items()]
-        result = np.zeros(self.shape)
-        for el_idx, multiplicity in el_indices:
-            result += multiplicity * deltas.delta_chemical_potentials[el_idx]
-        return result
+        return np.full(self.shape, sum(amount * deltas.delta_chemical_potentials[el]
+                                       for el, amount in self._terms(compsets[0].phase_record)))
 
     def __reduce__(self):
         return self.__class__, (self.species,)
