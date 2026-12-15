@@ -547,20 +547,20 @@ def test_derivatives_with_respect_to_amounts_and_potentials_of_components(load_d
 
 
 
-@select_database("iron04.tdb")
+@select_database("COST507.tdb")
 def test_paraequilibrium_keeps_the_substitutional_ratio_in_each_phase(load_database):
     """
-    Para-equilibrium of austenite and ferrite in Fe-1.5Mn-0.5C (mole percent): with the components M = Fe(1-u)Mn(u), C and
-    MN, X(MN) = 0 in the system and in each phase keeps Mn/(Fe+Mn) = u in each phase, and only carbon partitions. MU(M)
-    by name is of the component M.
+    Para-equilibrium of beta (BCC_A2) and alpha (HCP_A3) titanium with X(N) = 0.01 and V/(Ti+V) = u: with the components
+    M = Ti(1-u)V(u), N and V, X(V) = 0 in the system and in each phase keeps V/(Ti+V) = u in each phase, and only
+    nitrogen partitions. MU(M) by name is of the component M.
     """
     dbf = load_database()
-    u = 0.015 / 0.995
-    conditions = {v.N: 1, v.P: 101325, v.T: [960, 1000, 1040], v.X('C'): 0.005, v.X('MN'): 0,
-                  v.X('FCC_A1', 'MN'): 0, v.X('BCC_A2', 'MN'): 0}
-    para = Workspace(dbf, [v.Component('M', {'FE': 1 - u, 'MN': u}), 'C', 'MN', 'VA'], ['BCC_A2', 'FCC_A1'], conditions)
-    # X of the elements C, FE, MN of each phase; X(MN) by name is of the component MN, which is zero
+    u = 0.05
+    conditions = {v.N: 1, v.P: 101325, v.T: [1000, 1050, 1100], v.X('N'): 0.01, v.X('V'): 0,
+                  v.X('BCC_A2', 'V'): 0, v.X('HCP_A3', 'V'): 0}
+    para = Workspace(dbf, [v.Component('M', {'TI': 1 - u, 'V': u}), 'N', 'V', 'VA'], ['BCC_A2', 'HCP_A3'], conditions)
+    # X of the elements N, TI, V of each phase; X(V) by name is of the component V, which is zero
     x = np.squeeze(para.eq.X)[:, :2]
     np.testing.assert_allclose(x[..., 2] / (x[..., 1] + x[..., 2]), u, rtol=1e-8)
-    np.testing.assert_allclose(para.get('NP(BCC_A2)'), [0.87171, 0.78415, 0.57168], atol=1e-5)
-    np.testing.assert_allclose(para.get('MU(M)'), (1 - u) * para.get('MU(FE)') + u * para.get('MU(MN)'), rtol=1e-12)
+    np.testing.assert_allclose(para.get('NP(BCC_A2)'), [0.37316, 0.76003, 0.87937], atol=1e-5)
+    np.testing.assert_allclose(para.get('MU(M)'), (1 - u) * para.get('MU(TI)') + u * para.get('MU(V)'), rtol=1e-12)
