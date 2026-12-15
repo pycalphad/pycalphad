@@ -1,4 +1,5 @@
 import warnings
+import weakref
 from collections import OrderedDict, Counter, defaultdict
 from copy import copy
 from pycalphad.property_framework.computed_property import JanssonDerivative
@@ -171,13 +172,22 @@ class PhasesField(TypedField):
     def __init__(self, depends_on=None):
         super().__init__(default_factory=lambda obj: filter_phases(obj.database, obj.components),
                          depends_on=depends_on)
+        # The phases that are valid for the database and the components of each object, until one of them changes
+        self.valid_phases = weakref.WeakKeyDictionary()
+
     def __set__(self, obj, value):
         phases = sorted(unpack_phases(value))
+        self.valid_phases.pop(obj, None)
         super().__set__(obj, phases)
 
     def __get__(self, obj, objtype=None):
         getobj = super().__get__(obj, objtype=objtype)
-        return filter_phases(obj.database, obj.components, getobj)
+        if obj not in self.valid_phases:
+            self.valid_phases[obj] = filter_phases(obj.database, obj.components, getobj)
+        return list(self.valid_phases[obj])
+
+    def on_dependency_update(self, obj, updated_attribute, old_val, new_val):
+        self.valid_phases.pop(obj, None)
 
 class DictField(TypedField):
     def get_proxy(self, obj):

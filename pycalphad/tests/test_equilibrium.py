@@ -10,7 +10,7 @@ from importlib.resources import files
 from symengine import Symbol
 from numpy.testing import assert_allclose
 import numpy as np
-from pycalphad import Database, Model, calculate, equilibrium, EquilibriumError, ConditionError
+from pycalphad import Database, Model, Workspace, calculate, equilibrium, EquilibriumError, ConditionError
 from pycalphad.codegen.phase_record_factory import PhaseRecordFactory
 from pycalphad.core.solver import SolverBase, Solver
 from pycalphad.core.utils import get_state_variables, instantiate_models
@@ -220,13 +220,13 @@ def test_eq_four_sublattice(load_database):
 
 
 @select_database("alnifcc4sl.tdb")
-def test_eq_missing_component(load_database):
+def test_eq_component_not_in_the_database_raises(load_database):
     """
     Specifying a non-existent component raises an error.
     """
     dbf = load_database()
     # No Co or Cr in this database ; Co component specification should cause failure
-    with pytest.raises(EquilibriumError):
+    with pytest.raises(ValueError, match="degrees of freedom"):
         equilibrium(dbf, ['AL', 'CO', 'CR', 'VA'], ['LIQUID'],
                     {v.T: 1523, v.X('AL'): 0.88811111111111107,
                      v.X('CO'): 0.11188888888888888, v.P: 101325})
@@ -1503,3 +1503,43 @@ def test_eq_more_than_25_unknowns():
     eq = equilibrium(dbf, comps, list(dbf.phases), conds)
     assert_allclose(eq.NP.values.squeeze()[:13], 1/13)
     assert_allclose(eq.MU.values.squeeze(), -1000*np.arange(1, 14))
+
+
+@pytest.mark.solver
+@select_database("COST507.tdb")
+def test_eq_cost507_quinary_five_phase_equilibrium(load_database):
+    "Al-Cu-Mg-Si-Zn at 550 K: five-phase equilibrium, where the first solve from the starting point does not converge."
+    dbf = load_database()
+    phases = ["ALCU_DELTA", "ALCU_ZETA", "BCC_B2", "DIAMOND_A4", "GAMMA_D83", "HCP_A3", "MG2SI"]
+    conds = {v.N: 1, v.P: 101325, v.T: 550.0, v.X("CU"): 0.30127131394180595, v.X("MG"): 0.1670765134883564,
+             v.X("SI"): 0.2630414006900153, v.X("ZN"): 0.06069273405911062}
+    eq = equilibrium(dbf, ["AL", "CU", "MG", "SI", "ZN", "VA"], phases, conds)
+    assert set(np.unique(eq.Phase.values.squeeze())) - {""} == {"ALCU_DELTA", "ALCU_ZETA", "DIAMOND_A4", "HCP_A3", "MG2SI"}
+    assert_allclose(eq.GM.values.squeeze(), -34101.0872, atol=1e-3)
+    # component order: AL, CU, MG, SI, ZN; no phase of the database has a positive driving force against these
+    assert_allclose(eq.MU.values.squeeze(), [-32676.447, -45418.318, -50329.821, -12176.942, -33148.237], rtol=1e-5)
+
+
+@pytest.mark.solver
+@select_database("TiO-17Yan.tdb")
+def test_eq_oxygen_bisection_from_bcc_titanium(load_database):
+    "Bisection on oxygen from BCC titanium at 1273.15 K: HCP_A3 is the first other phase, at X(O)=0.019505."
+    wks = Workspace(load_database(), ["O", "TI", "VA"], ["BCC_A2", "HCP_A3", "TIO_ALPHA", "TI3O2"],
+                    {v.N: 1, v.P: 1e5, v.T: 1273.15, v.X("O"): 0})
+
+    def phases_other_than_bcc(x_o):
+        wks.conditions[v.X("O")] = x_o
+        phases = {str(p) for p in np.ravel(wks.eq.Phase) if p}
+        assert len(phases) > 0
+        return phases - {"BCC_A2"}
+
+    assert phases_other_than_bcc(0) == set()
+    lo, hi = 0, 0.3
+    while hi - lo > 1e-5:
+        if phases_other_than_bcc((lo + hi) / 2):
+            hi = (lo + hi) / 2
+        else:
+            lo = (lo + hi) / 2
+    assert phases_other_than_bcc(hi) == {"HCP_A3"}
+    # boundary from the driving force of HCP_A3 against BCC_A2 alone
+    assert_allclose(hi, 0.019505, atol=2e-5)
