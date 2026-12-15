@@ -61,6 +61,11 @@ def _phase_samples(phase_records, phase_names, conditions, options, pdens, grid_
                                     for name in sorted(phase_names)}
 
 
+def _configurations_at(phase_points, plc_index):
+    "The site fractions of the configurations of each phase at the index of the values of the phase-local conditions."
+    return {name: np.asarray(points)[plc_index] if np.ndim(points) > 2 else points for name, points in phase_points.items()}
+
+
 def starting_grids(phase_records, phase_names, conditions, calc_opts):
     """
     The grids of the starting points of an equilibrium calculation of the phases under the conditions, a dict of each
@@ -84,10 +89,7 @@ def starting_grids(phase_records, phase_names, conditions, calc_opts):
     parameters = np.asarray(phase_records.param_values).tobytes()
     statevar_values = [np.atleast_1d(conditions[statevar]) for statevar in state_variables]
     for plc_index in np.ndindex(plc_shape):
-        configurations = {}
-        for name, points in phase_points.items():
-            points = np.atleast_2d(points)
-            configurations[name] = points[plc_index] if points.ndim > 2 else points
+        configurations = _configurations_at(phase_points, plc_index)
         key = tuple((name, id(points)) for name, points in configurations.items())
         base, kept_at = kept.get(key, (None, {}))
         if base is None or any(base.configurations[name] is not points for name, points in configurations.items()):
@@ -114,130 +116,74 @@ def _repeated(array, shape):
     return array if array.shape == shape else broadcast_to(array, shape)
 
 
-def _concatenate(arrays, axis):
-    "np.concatenate that does not copy along the axes where every array only repeats itself (see _repeated)."
-    repeated = [ax for ax in range(arrays[0].ndim) if ax != axis and all(a.strides[ax] == 0 for a in arrays)]
-    once = tuple(slice(0, 1) if ax in repeated else slice(None) for ax in range(arrays[0].ndim))
-    out = np.concatenate([a[once] for a in arrays], axis=axis)
-    return _repeated(out, tuple(arrays[0].shape[ax] if ax in repeated else n for ax, n in enumerate(out.shape)))
-
-
-def _compute_phase_values(statevar_dict, str_phase_local_conditions,
-                          points, phase_record, output, maximum_internal_dof, broadcast=True,
-                          parameters=None):
+def _sampled_dataset(phase_records, phase_points, phase_local_conditions, statevar_dict, output, broadcast, parameters):
     """
-    Calculate output values for a particular phase.
-
-    Parameters
-    ----------
-    statevar_dict : OrderedDict {str -> float or sequence}
-        Mapping of state variables to desired values. This will broadcast if necessary.
-    str_phase_local_conditions : OrderedDict[str, sequence]
-        Phase-local conditions array, which are the leading dimensions of `points`, by construction.
-    points : ndarray
-        Inputs to 'func', except state variables. Columns should be in 'variables' order.
-    phase_record : PhaseRecord
-        Contains callable for energy and phase metadata.
-    output : string
-        Desired name of the output result in the Dataset.
-    maximum_internal_dof : int
-        Largest number of internal degrees of freedom of any phase. This is used
-        to guarantee different phase's Datasets can be concatenated.
-    broadcast : bool
-        If True, broadcast state variables against each other to create a grid.
-        If False, assume state variables are given as equal-length lists (or single-valued).
-    parameters : OrderedDict {str -> float or sequence}, optional
-        Maps SymEngine symbols to a scalar or 1-D array. The arrays must be equal length.
-        The corresponding PhaseRecord must have been initialized with the same parameters.
-
-    Returns
-    -------
-    Dataset of the output attribute as a function of state variables
-
-    Examples
-    --------
-    None yet.
+    The mole fractions (X), site fractions (Y), phase names (Phase) and output of the configurations of each phase,
+    phase_points, whose leading dimensions are of the values of the phase-local conditions, one Grid for each value.
+    statevar_dict and phase_local_conditions are dicts of the name of each condition to its values. With broadcast, each
+    configuration is at each combination of the state variables. Without broadcast, configuration i of each phase is at
+    the values i of the state variables, which can also be one value for all configurations.
     """
-    if len(statevar_dict) != phase_record.num_statevars:
-        raise ValueError(f'The functions of {phase_record.phase_name} take the state variables '
-                         f'{phase_record.state_variables}, got {list(statevar_dict)}')
-    plc_shape = tuple(len(x) for x in str_phase_local_conditions.values())
-    if points.size == 0:
-        # np.atleast_2d makes a (1, N) array even if its size is zero, so an array of no points gets the shape (0, N)
-        points = points.reshape(points.shape[:-2] + (0, points.shape[-1],))
-    if broadcast:
-        # Each point at each combination of the state variables. Only the output depends on the state variables. The
-        # compositions, site fractions and phase names are computed once and repeat along the axes of the state
-        # variables.
-        statevar_shape = tuple(len(np.atleast_1d(x)) for x in statevar_dict.values())
-        leading = np.array(list(itertools.product(*map(np.atleast_1d, statevar_dict.values()))), dtype=np.float64)
-        points = np.expand_dims(points, axis=tuple(range(len(plc_shape), len(plc_shape) + len(statevar_shape))))
-        statevars = [np.full(points[..., 0].size, x) for x in leading[0]]
-    else:
-        statevar_shape = ()
-        leading = np.empty((1, 0))
-        statevars = list(np.atleast_1d(x) for x in statevar_dict.values())
-        statevars_ = []
-        for statevar in statevars:
-            if (len(statevar) != len(points)) and (len(statevar) == 1):
-                statevar = np.repeat(statevar, len(points))
-            if (len(statevar) != len(points)) and (len(statevar) != 1):
-                raise ValueError('Length of state variable list and number of given points must be equal when '
-                                 'broadcast=False.')
-            statevars_.append(statevar)
-        statevars = statevars_
-    pure_elements = list(phase_record.nonvacant_elements)
+    plc_shape = tuple(len(values) for values in phase_local_conditions.values())
+    grids = [Grid(phase_records, _configurations_at(phase_points, index)) for index in np.ndindex(plc_shape)]
+    first = grids[0]
+    num_elements = first.compositions.shape[1]
     param_symbols, parameter_array = extract_parameters(parameters)
-    parameter_array_length = parameter_array.shape[0]
-    # One row of degrees of freedom for each point, at the first of the state variables if they are broadcast
-    pts = points.reshape(-1, points.shape[-1])
-    dof = np.ascontiguousarray(np.concatenate((np.array(statevars, dtype=np.float64).T, pts), axis=1))
-    phase_compositions = np.zeros((dof.shape[0], len(pure_elements)))
-    phase_record.mole_fractions_2d(phase_compositions, dof)
-    phase_compositions = phase_compositions.reshape(points.shape[:-1] + (len(pure_elements),))
-
-    parameter_rows = parameter_array if parameter_array_length > 0 else np.atleast_2d(phase_record.parameters)
-    phase_output = np.zeros((leading.shape[0], dof.shape[0], parameter_rows.shape[0]))
-    phase_record.prop_grid(phase_output, leading, np.ascontiguousarray(pts) if broadcast else dof, parameter_rows,
-                           output.encode('utf-8'))
-    # From (state variables, phase-local conditions, points) to the order of the dimensions of the result
-    phase_output = phase_output.reshape(statevar_shape + plc_shape + (-1, parameter_rows.shape[0]))
-    phase_output = np.ascontiguousarray(np.moveaxis(phase_output, range(len(statevar_shape), len(statevar_shape) + len(plc_shape)),
-                                                    range(len(plc_shape))))
-    if parameter_array_length <= 1:
-        phase_output = phase_output[..., 0]
-
-    phase_names = np.full(points.shape[:-1], phase_record.phase_name, dtype='U' + str(len(phase_record.phase_name)))
-    # Site fractions with as many columns as the phase with the most, so that the phases can be concatenated
-    expanded_points = np.full(points.shape[:-1] + (maximum_internal_dof,), np.nan)
-    expanded_points[..., :points.shape[-1]] = points
-    phase_compositions, phase_names, expanded_points = (
-        _repeated(array, plc_shape + statevar_shape + array.shape[len(plc_shape) + len(statevar_shape):])
-        for array in (phase_compositions, phase_names, expanded_points))
-
-    coordinate_dict = {'component': pure_elements}
+    parameter_rows = parameter_array if parameter_array.shape[0] > 0 else \
+        np.atleast_2d(next(iter(first.phase_records.values())).parameters)
+    statevars = [np.atleast_1d(values) for values in statevar_dict.values()]
+    statevar_shape = tuple(len(values) for values in statevars) if broadcast else ()
+    leading = np.array(list(itertools.product(*statevars)), dtype=np.float64) if broadcast else np.empty((1, 0))
+    outputs, statevar_columns = [], []
+    for grid in grids:
+        phase_outputs = []
+        for name in grid.phase_names:
+            phase_record = grid.phase_records[name]
+            dof = grid.configurations[name].reshape(-1, phase_record.phase_dof)
+            if not broadcast:
+                if any(len(values) not in (1, len(dof)) for values in statevars):
+                    raise ValueError('Length of state variable list and number of given points must be equal when '
+                                     'broadcast=False.')
+                columns = [np.broadcast_to(values, len(dof)) for values in statevars]
+                statevar_columns.append(columns)
+                dof = np.column_stack(columns + [dof])
+            values = np.zeros((leading.shape[0], dof.shape[0], parameter_rows.shape[0]))
+            phase_record.prop_grid(values, leading, np.ascontiguousarray(dof, dtype=np.float64), parameter_rows,
+                                   output.encode('utf-8'))
+            if values.size == 0:
+                warnings.warn(f"No valid points found for phase {name}. This can be caused by the point samplers "
+                              f"failing to produce feasible points with the given conditions and state variables.")
+            phase_outputs.append(values)
+        outputs.append(np.concatenate(phase_outputs, axis=1))
+    num_points = first.compositions.shape[0] - num_elements
+    output_values = np.stack(outputs).reshape(plc_shape + statevar_shape + (num_points, parameter_rows.shape[0]))
+    if parameter_array.shape[0] <= 1:
+        output_values = output_values[..., 0]
+    # The configurations, their mole fractions and phases repeat along the axes of the state variables
+    once = plc_shape + (1,) * len(statevar_shape)
+    full = plc_shape + statevar_shape
+    compositions = np.stack([grid.compositions[num_elements:] for grid in grids]).reshape(once + (num_points, -1))
+    site_fractions = np.stack([grid.site_fractions[num_elements:] for grid in grids])
+    phase_names = np.repeat(np.array(first.phase_names), [rows.stop - rows.start for rows in first.phase_slices.values()])
+    columns = [str(key) for key in phase_local_conditions] + list(statevar_dict) + ['points'] if broadcast else ['points']
+    coords = {'component': list(next(iter(first.phase_records.values())).nonvacant_elements)}
     if broadcast:
-        coordinate_dict.update({key: np.atleast_1d(value) for key, value in statevar_dict.items()})
-        output_columns = list(str_phase_local_conditions.keys()) + [str(x) for x in statevar_dict.keys()] + ['points']
-    else:
-        output_columns = ['points']
-    if parameter_array_length > 1:
-        parameter_column = ['samples']
-        coordinate_dict['param_symbols'] = [str(x) for x in param_symbols]
-    else:
-        parameter_column = []
-    data_arrays = {'X': (output_columns + ['component'], phase_compositions),
-                   'Phase': (output_columns, phase_names),
-                   'Y': (output_columns + ['internal_dof'], expanded_points),
-                   output: (['dim_'+str(i) for i in range(len(phase_output.shape) - (len(output_columns)+len(parameter_column)))] + output_columns + parameter_column, phase_output)
-                   }
+        coords.update({key: np.atleast_1d(value) for key, value in statevar_dict.items()})
+    data_vars = {'X': (columns + ['component'], _repeated(compositions, full + compositions.shape[-2:])),
+                 'Phase': (columns, _repeated(phase_names.reshape((1,) * len(full) + (-1,)), full + (num_points,))),
+                 'Y': (columns + ['internal_dof'], _repeated(site_fractions.reshape(once + site_fractions.shape[-2:]),
+                                                             full + site_fractions.shape[-2:])),
+                 output: (columns + (['samples'] if parameter_array.shape[0] > 1 else []), output_values)}
     if not broadcast:
-        # Add state variables as data variables rather than as coordinates
-        for sym, vals in zip(statevar_dict.keys(), statevars):
-            data_arrays.update({sym: (output_columns, vals)})
-    if parameter_array_length > 1:
-        data_arrays['param_values'] = (['samples', 'param_symbols'], parameter_array)
-    return LightDataset(data_arrays, coords=coordinate_dict)
+        for idx, key in enumerate(statevar_dict):
+            data_vars[key] = (columns, np.concatenate([columns_of_phase[idx] for columns_of_phase in statevar_columns]))
+    if parameter_array.shape[0] > 1:
+        coords['param_symbols'] = [str(x) for x in param_symbols]
+        data_vars['param_values'] = (['samples', 'param_symbols'], parameter_array)
+    dataset = LightDataset(data_vars, coords=coords)
+    dataset.attrs['phase_indices'] = {name: slice(rows.start - num_elements, rows.stop - num_elements)
+                                      for name, rows in first.phase_slices.items()}
+    return dataset
 
 
 def calculate(dbf, comps, phases, mode=None, output='GM', broadcast=True, parameters=None, to_xarray=True, phase_records=None, conditions=None, **kwargs):
@@ -311,8 +257,6 @@ def calculate(dbf, comps, phases, mode=None, output='GM', broadcast=True, parame
     if sampling.get('points') is None and broadcast is False:
         raise ValueError('The \'points\' keyword argument must be specified if broadcast=False is also given.')
 
-    all_phase_data = []
-
     # Consider only the active phases
     list_of_possible_phases = filter_phases(dbf, species)
     if len(list_of_possible_phases) == 0:
@@ -368,43 +312,9 @@ def calculate(dbf, comps, phases, mode=None, output='GM', broadcast=True, parame
             f"arguments to calculate(), e.g. calculate(..., T=300)."
         )
 
-    maximum_internal_dof = max(len(models[phase_name].site_fractions) for phase_name in active_phases)
-
     phase_local_conditions, phase_points = _phase_samples(phase_records, active_phases, conditions, sampling, 2000, True)
-    str_phase_local_conditions = {str(k): v for k, v in phase_local_conditions.items()}
-
-    for phase_name in sorted(active_phases):
-        phase_record = phase_records[phase_name]
-        points = np.atleast_2d(phase_points[phase_name])
-
-        phase_ds = _compute_phase_values(str_statevar_dict, str_phase_local_conditions,
-                                         points, phase_record, output,
-                                         maximum_internal_dof, broadcast=broadcast, parameters=parameters)
-        if phase_ds[output].size == 0:
-            warnings.warn(f"No valid points found for phase {phase_name}. This can be caused by the point samplers failing to produce feasible points with the given conditions ({conditions}) and state variables ({statevar_dict}).")
-        all_phase_data.append(phase_ds)
-
-    running_total = [0] + list(np.cumsum([phase_ds['X'].shape[-2] for phase_ds in all_phase_data]))
-    islice_by_phase = {phase_name: slice(running_total[phase_idx], running_total[phase_idx+1], None)
-                       for phase_idx, phase_name in enumerate(sorted(active_phases))}
-    # speedup for single-phase case (found by profiling)
-    if len(all_phase_data) > 1:
-        concatenated_coords = all_phase_data[0].coords
-
-        data_vars = all_phase_data[0].data_vars
-        concatenated_data_vars = {}
-        for var in data_vars.keys():
-            data_coords = data_vars[var][0]
-            points_idx = data_coords.index('points')  # concatenation axis
-            arrs = []
-            for phase_data in all_phase_data:
-                arrs.append(getattr(phase_data, var))
-            concat_data = _concatenate(arrs, points_idx)
-            concatenated_data_vars[var] = (data_coords, concat_data)
-        final_ds = LightDataset(data_vars=concatenated_data_vars, coords=concatenated_coords)
-    else:
-        final_ds = all_phase_data[0]
-    final_ds.attrs['phase_indices'] = islice_by_phase
+    final_ds = _sampled_dataset(phase_records, phase_points, phase_local_conditions, str_statevar_dict, output, broadcast,
+                                parameters)
     if final_ds[output].size == 0:
         raise ConditionError(f"No valid points found in any of the active phases ({active_phases}). This can be caused by the point samplers failing to produce feasible points with the given conditions ({conditions}) and state variables ({statevar_dict}).")
     if to_xarray:
