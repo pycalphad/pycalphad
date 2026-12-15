@@ -61,22 +61,21 @@ def _phase_samples(phase_records, phase_names, conditions, options, pdens, grid_
                                     for name in sorted(phase_names)}
 
 
-def starting_grids(phase_records, conditions, calc_opts=None, phase_names=None):
+def starting_grids(phase_records, phase_names, conditions, calc_opts):
     """
-    The grids of the starting points of an equilibrium calculation of the phases (all phases of the phase records if
-    phase_names is None) under the conditions, a dict of each condition to its values. The grids are by the index of the
-    values of the phase-local conditions, then of the state variables, each in the order of their names. calc_opts are
-    the options 'pdens', 'points', 'sampler' and 'grid_points' of calculate, with the defaults of an equilibrium
-    calculation.
+    The grids of the starting points of an equilibrium calculation of the phases under the conditions, a dict of each
+    condition to its values. The grids are by the index of the values of the phase-local conditions, then of the state
+    variables, each in the order of their names. calc_opts are the options 'pdens', 'points', 'sampler' and
+    'grid_points' of calculate, with the defaults of an equilibrium calculation. The phase record factory, not only the
+    records of the phases, is the key of the grids that the next call can use again (_GRIDS).
     """
     state_variables = [statevar for statevar in phase_records.state_variables if statevar in conditions]
     if len(state_variables) < len(phase_records.state_variables):
         raise ConditionError(f'The starting grid needs the state variables {phase_records.state_variables} as conditions')
-    phase_names = phase_records.keys() if phase_names is None else phase_names
     if len(phase_names) == 0:
         raise ConditionError('None of the phases of the calculation are active')
     phase_local_conditions, phase_points = _phase_samples(phase_records, phase_names, conditions,
-                                                          calc_opts or {}, STARTING_GRID_DENSITY,
+                                                          calc_opts, STARTING_GRID_DENSITY,
                                                           STARTING_GRID_LINE_POINTS)
     plc_shape = tuple(len(values) for values in phase_local_conditions.values())
     grids = {}

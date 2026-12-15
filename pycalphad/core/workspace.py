@@ -422,7 +422,7 @@ class Workspace:
         # Assumes implementation units from this point
         unitless_conds = OrderedDict((key, as_quantity(key, value).to(key.implementation_units).magnitude) for key, value in self.conditions.items())
         self.phase_record_factory.update_parameters(self.parameters.unwrap())
-        grids = starting_grids(self.phase_record_factory, unitless_conds, self.calc_opts.unwrap(), self.phases)
+        grids = starting_grids(self.phase_record_factory, self.phases, unitless_conds, self.calc_opts.unwrap())
         properties = _equilibrium_dataset(unitless_conds, self.phase_record_factory)
         conds_keys = list(unitless_conds.keys())
         # The grids are by the values of the phase-local conditions, then of the state variables
