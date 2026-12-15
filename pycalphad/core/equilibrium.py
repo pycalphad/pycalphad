@@ -42,7 +42,7 @@ def equilibrium(dbf, comps, phases, conditions, output=None, model=None,
         Whether to return an xarray Dataset (True, default) or an EquilibriumResult.
     parameters : dict, optional
         Maps SymEngine Symbol to numbers, for overriding the values of parameters in the Database.
-    phase_records : Optional[Mapping[str, PhaseRecord]]
+    phase_records : Optional[Mapping[PhaseName, PhaseRecord]]
         Mapping of phase names to PhaseRecord objects with `'GM'` output. Must include
         all active phases. The `model` argument must be a mapping of phase names to
         instances of Model objects.

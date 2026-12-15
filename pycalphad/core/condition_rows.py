@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from pycalphad.core.constants import COMPOSITION_RESOLUTION
 from pycalphad.core.errors import ConditionError
 from pycalphad.core.problem import EquilibriumProblem, phase_absence
+from pycalphad.core.types import ComponentName
 import pycalphad.variables as v
 
 if TYPE_CHECKING:
@@ -14,7 +15,7 @@ if TYPE_CHECKING:
     from pycalphad.core.phase_rec import PhaseRecord
 
 
-def without_absent_components(conds: Mapping, components: Sequence["v.Component"]) -> tuple[Mapping, list[str]]:
+def without_absent_components(conds: Mapping, components: Sequence["v.Component"]) -> tuple[Mapping, list[ComponentName]]:
     """
     A copy of the conditions without the fractions of the components that have no amount, and the names of those
     components. These are the components with a mole or mass fraction of zero, and the dependent component when the
@@ -53,7 +54,7 @@ def _fraction_row(key, value: float, numerator: np.ndarray, denominator: np.ndar
     return row, value if plain else 0.0, str(key)
 
 
-def _absent_elements(phase_records: "PhaseRecordFactory", absent: list[str]) -> tuple[list[int], list[tuple]]:
+def _absent_elements(phase_records: "PhaseRecordFactory", absent: list[ComponentName]) -> tuple[list[int], list[tuple]]:
     """
     The elements that only the components with no amount have, and the rows of zero amount of the absent components
     whose elements the other components all have, for example zero oxygen beyond the oxides of a join.

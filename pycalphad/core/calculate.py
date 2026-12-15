@@ -277,7 +277,7 @@ def calculate(dbf, comps, phases, mode=None, output='GM', broadcast=True, parame
         With True, the number of points between two end-members is 'pdens'
     parameters : dict, optional
         Maps SymEngine Symbol to numbers, for overriding the values of parameters in the Database.
-    phase_records : Optional[Mapping[str, PhaseRecord]]
+    phase_records : Optional[Mapping[PhaseName, PhaseRecord]]
         Mapping of phase names to PhaseRecord objects. Must include all active phases.
         The `model` argument must be a mapping of phase names to instances of Model
         objects. Callers must take care that the PhaseRecord objects were created with

@@ -96,8 +96,9 @@ cdef class PhaseRecord:
 
     Parameters
     ----------
-    phase_name : str
-    nonvacant_elements, state_variable_names, site_fraction_names : tuple of str
+    phase_name : PhaseName
+    nonvacant_elements : tuple of ElementName
+    state_variable_names, site_fraction_names : tuple of str
     constituent_sublattice : ndarray of int, shape (Y,)
         The sublattice of each constituent
     constituent_is_vacancy : ndarray of int, shape (Y, num_sublattices)
