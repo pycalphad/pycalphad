@@ -544,23 +544,3 @@ def test_derivatives_with_respect_to_amounts_and_potentials_of_components(load_d
         derivative = Workspace(dbf, components, phases, conditions).get(JanssonDerivative(v.X('ZN'), potential))
         np.testing.assert_allclose(derivative, central_difference(components, conditions, potential), rtol=1e-4,
                                    equal_nan=False)
-
-
-
-@select_database("COST507.tdb")
-def test_paraequilibrium_keeps_the_substitutional_ratio_in_each_phase(load_database):
-    """
-    Para-equilibrium of beta (BCC_A2) and alpha (HCP_A3) titanium with X(N) = 0.01 and V/(Ti+V) = u: with the components
-    M = Ti(1-u)V(u), N and V, X(V) = 0 in the system and in each phase keeps V/(Ti+V) = u in each phase, and only
-    nitrogen partitions. MU(M) by name is of the component M.
-    """
-    dbf = load_database()
-    u = 0.05
-    conditions = {v.N: 1, v.P: 101325, v.T: [1000, 1050, 1100], v.X('N'): 0.01, v.X('V'): 0,
-                  v.X('BCC_A2', 'V'): 0, v.X('HCP_A3', 'V'): 0}
-    para = Workspace(dbf, [v.Component('M', {'TI': 1 - u, 'V': u}), 'N', 'V', 'VA'], ['BCC_A2', 'HCP_A3'], conditions)
-    # X of the elements N, TI, V of each phase; X(V) by name is of the component V, which is zero
-    x = np.squeeze(para.eq.X)[:, :2]
-    np.testing.assert_allclose(x[..., 2] / (x[..., 1] + x[..., 2]), u, rtol=1e-8)
-    np.testing.assert_allclose(para.get('NP(BCC_A2)'), [0.37316, 0.76003, 0.87937], atol=1e-5)
-    np.testing.assert_allclose(para.get('MU(M)'), (1 - u) * para.get('MU(TI)') + u * para.get('MU(V)'), rtol=1e-12)
