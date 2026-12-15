@@ -99,6 +99,7 @@ def test_solver_starts_from_site_fractions_of_zero(load_database):
         result = local_equilibrium([compset], equilibrium_problem({v.N: 1, v.P: 101325, v.T: 600, v.X("ZN"): 0}, prf))
         assert result.converged
         np.testing.assert_allclose(result.chemical_potentials[0], -20002.97565398, rtol=1e-10)
+        assert np.isneginf(result.chemical_potentials[1])
 
 
 @select_database("alzn_mey.tdb")

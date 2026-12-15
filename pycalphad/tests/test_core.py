@@ -1,4 +1,5 @@
 """The contracts of the core: local equilibrium, candidates, sensitivities, phase record sources and reproducibility."""
+import pickle
 import re
 import threading
 from pathlib import Path
@@ -328,3 +329,61 @@ def test_an_equilibrium_made_again_from_its_record_has_the_same_properties_and_s
     again = sensitivities_to(bound.sensitivities(), bound.composition_sets, v.T)
     for a, b in zip(live[:3], again[:3]):
         assert np.array_equal(a, b)
+
+
+@select_database("alzn_mey.tdb")
+def test_grid_arrays_follow_the_configurations_of_each_phase(load_database):
+    """
+    The rows of each phase (phase_slices) of the arrays of a Grid have its configurations, their mole fractions and
+    their energies, after one fictitious point for each element.
+    """
+    dbf = load_database()
+    factory = PhaseRecordFactory(dbf, ['AL', 'ZN', 'VA'], [v.P, v.T], instantiate_models(dbf, ['AL', 'ZN', 'VA'], ['FCC_A1', 'LIQUID']))
+    configurations = {name: sample_phase_record(factory[name]) for name in ['FCC_A1', 'LIQUID']}
+    grid = Grid(factory, configurations).at([101325.0, 600.0])
+    assert grid.phase_name(0) == grid.phase_name(1) == ''
+    for name, points in configurations.items():
+        rows = grid.phase_slices[name]
+        record = factory[name]
+        assert grid.phase_name(rows.start) == grid.phase_name(rows.stop - 1) == name
+        assert_allclose(grid.site_fractions[rows, :record.phase_dof], points)
+        compositions = np.zeros((points.shape[0], 2))
+        record.mole_fractions_2d(compositions, np.hstack([np.tile([101325.0, 600.0], (points.shape[0], 1)), points]))
+        assert_allclose(grid.compositions[rows], compositions)
+        assert_allclose(grid.energies[rows], record.molar_energies(np.array([101325.0, 600.0]), np.ascontiguousarray(points)))
+
+
+@select_database("alcrni.tdb")
+def test_an_equilibrium_problem_after_pickling_gives_the_same_equilibrium(load_database):
+    "A problem with an absent element and a phase-local condition gives the same equilibrium after a pickle round trip."
+    dbf = load_database()
+    conditions = {v.N: 1, v.P: 101325, v.T: 1273, v.X('AL'): 0.2, v.X('CR'): 0, v.X('L12_FCC', 'AL'): 0.22}
+    phases = ['L12_FCC', 'BCC_A2']
+    factory = PhaseRecordFactory(dbf, ['AL', 'CR', 'NI', 'VA'], [v.P, v.T], instantiate_models(dbf, ['AL', 'CR', 'NI', 'VA'], phases))
+    problem = equilibrium_problem(conditions, factory)
+    assert len(problem.absent_element_indices) == 1 and 'L12_FCC' in problem.phases
+    grid = Grid(factory, {name: sample_phase_record(factory[name], problem.phases.get(name)) for name in phases})
+    grid = grid.at([101325.0, 1273.0])
+    results = [global_equilibrium([], p, grid) for p in (problem, pickle.loads(pickle.dumps(problem)))]
+    assert all(result.converged for result in results)
+    np.testing.assert_array_equal(results[0].chemical_potentials, results[1].chemical_potentials)
+
+
+@select_database("cumg_parameters.tdb")
+def test_parameters_written_into_a_shared_phase_record_factory_reach_the_next_equilibrium(load_database):
+    """
+    Parameter values written into a phase record factory that Workspaces share, as ESPEI does, give the equilibrium of a
+    new factory with those values, also after an equilibrium at other values with the same grid.
+    """
+    dbf = load_database()
+    conditions = {v.N: 1, v.P: 101325, v.T: 1000, v.X('MG'): 0.4}
+    phases = ['LIQUID', 'LAVES_C15']
+    first = Workspace(dbf, ['CU', 'MG', 'VA'], phases, conditions, parameters={'VV0006': -39591.3})
+    shared = first.phase_record_factory
+    first.get('GM')
+    second = Workspace(dbf, ['CU', 'MG', 'VA'], phases, conditions, parameters={'VV0006': -30000.0},
+                       models=first.models, phase_record_factory=shared)
+    fresh = Workspace(dbf, ['CU', 'MG', 'VA'], phases, conditions, parameters={'VV0006': -30000.0})
+    assert second.get('GM') == fresh.get('GM')
+    assert second.get('GM') != first.get('GM')
+
