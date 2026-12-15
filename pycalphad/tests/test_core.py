@@ -387,3 +387,16 @@ def test_parameters_written_into_a_shared_phase_record_factory_reach_the_next_eq
     assert second.get('GM') == fresh.get('GM')
     assert second.get('GM') != first.get('GM')
 
+
+
+@select_database("alcrni.tdb")
+def test_global_equilibrium_of_conditions_that_fix_a_negative_mole_fraction(load_database):
+    "X(AL) + X(CR) > 1 in Al-Cr-Ni fixes a negative X(NI), so the global equilibrium has no composition sets and NaN."
+    dbf = load_database()
+    phases = ['LIQUID', 'FCC_A1', 'B2']
+    factory = PhaseRecordFactory(dbf, ['AL', 'CR', 'NI', 'VA'], [v.P, v.T], instantiate_models(dbf, ['AL', 'CR', 'NI', 'VA'], phases))
+    problem = equilibrium_problem({v.N: 1, v.P: 101325, v.T: 1373, v.X('AL'): 0.49, v.X('CR'): 0.53}, factory)
+    grid = Grid(factory, {name: sample_phase_record(factory[name]) for name in phases}).at([101325.0, 1373.0])
+    result = global_equilibrium([], problem, grid)
+    assert not result.converged and result.composition_sets == []
+    assert np.all(np.isnan(result.chemical_potentials))

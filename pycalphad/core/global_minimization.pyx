@@ -380,6 +380,8 @@ cdef Equilibrium global_equilibrium_from(list composition_sets, EquilibriumProbl
     cdef int MAX_ROUNDS = 20
     cdef int ROUNDS_BEFORE_COMPOSITION_SEARCH = 2
     cdef Equilibrium result
+    if problem.fixes_negative_composition():
+        return Equilibrium(composition_sets, problem, np.full(problem.num_elements, np.nan), False)
     if len(composition_sets) == 0:
         composition_sets[:] = starting_composition_sets(problem, grid, basis_compositions)
         if len(composition_sets) == 0:

@@ -18,11 +18,9 @@ def is_composition(conditions: dict, phase_records) -> bool:
     AO2, B2O3, O2.
     """
     try:
-        coefficients, rhs = equilibrium_problem(conditions, phase_records).of_mole_fractions()
+        return not equilibrium_problem(conditions, phase_records).fixes_negative_composition()
     except ConditionError:
         return False
-    return coefficients.shape[0] != coefficients.shape[1] or \
-        not np.any(np.linalg.solve(coefficients, rhs) < -COMPOSITION_RESOLUTION)
 
 def degrees_of_freedom(point: Union[Point, Node], num_components: int, num_fixed_potentials: int):
     """

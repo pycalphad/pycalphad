@@ -4,6 +4,7 @@ The equilibrium problem at one point: the conditions written over the elements, 
 import numpy as np
 cimport numpy as np
 cimport cython
+from pycalphad.core.constants import COMPOSITION_RESOLUTION
 
 
 cdef bint holds_absent_element(PhaseRecord phase_record, int i, const int[::1] absent_elements) noexcept:
@@ -221,6 +222,17 @@ cdef class EquilibriumProblem:
         result = np.array(chemical_potentials, dtype=np.float64).reshape(-1)
         result[np.asarray(self.absent_element_indices)] = 0
         return result
+
+    def fixes_negative_composition(self):
+        """
+        Whether the rows on the mole fractions of the elements (of_mole_fractions) fix a negative mole fraction of an
+        element, for example X(A) + X(B) > 1 in A-B-C, so that no equilibrium meets the conditions. A negative fraction
+        of a component of several elements can leave positive fractions of the elements, for example X(O2) = -0.1 in the
+        basis AO2, B2O3, O2.
+        """
+        coefficients, rhs = self.of_mole_fractions()
+        return coefficients.shape[0] == coefficients.shape[1] and \
+            bool(np.any(np.linalg.solve(coefficients, rhs) < -COMPOSITION_RESOLUTION))
 
     def of_mole_fractions(self):
         """
