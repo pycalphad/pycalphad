@@ -15,7 +15,7 @@ Replace their values with the last public release's version number and the new v
 #. ``python setup.py build_ext --inplace`` (assuming an editable development version is already installed).
 #. ``pytest pycalphad`` to ensure that all tests pass locally.
 #. ``sphinx-apidoc -f -H 'API Documentation' -o docs/api/ pycalphad/ pycalphad/tests 'pycalphad/core/*.pxd' 'pycalphad/core/*.so'`` to regenerate the API documentation.
-#. Update ``CHANGES.rst`` with a human-readable list of changes since the last commit.
+#. In ``CHANGES.rst``, rename the ``Development`` heading to ``0.2 (YYYY-MM-DD)`` with the release date, make its underline as long as the new heading, and check that the release notes include the changes since the last version.
    ``git log --oneline --no-decorate --color 0.1^..develop`` can be used to list the changes since the last version.
 #. ``git add docs/api CHANGES.rst`` to stage the updated documentation.
 #. ``git commit -m "REL: 0.2"`` to commit the changes.
