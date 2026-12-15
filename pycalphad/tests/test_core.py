@@ -325,9 +325,9 @@ def test_an_equilibrium_made_again_from_its_record_has_the_same_properties_and_s
         prop = as_property(name)
         assert np.array_equal(prop.compute_property(compsets, stored_conditions, stored_mu),
                               prop.compute_property(result.composition_sets, stored_conditions, result.chemical_potentials))
-    live = sensitivities_to(result.sensitivities(), result.composition_sets, v.T)
+    current = sensitivities_to(result.sensitivities(), result.composition_sets, v.T)
     again = sensitivities_to(bound.sensitivities(), bound.composition_sets, v.T)
-    for a, b in zip(live[:3], again[:3]):
+    for a, b in zip(current[:3], again[:3]):
         assert np.array_equal(a, b)
 
 

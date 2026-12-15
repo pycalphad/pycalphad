@@ -333,7 +333,7 @@ def determined(prop, sensitivities, compsets, cur_conds, chemical_potentials):
 
 def parameter_sensitivities(equilibrium):
     """
-    The derivatives of the chemical potentials, state variables, amounts and site fractions of a live Equilibrium with
+    The derivatives of the chemical potentials, state variables, amounts and site fractions of a current Equilibrium with
     respect to the parameters of its phase records (EquilibriumSensitivities.of_parameters), with the derivatives of the
     energies from the sources of the phase records.
     """
