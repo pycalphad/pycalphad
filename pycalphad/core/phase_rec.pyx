@@ -1,7 +1,8 @@
 # distutils: language = c++
 """
-The phase record: the functions of one phase that the core uses, as compiled functions with the C ABI
-f(out, in, user_data), and the tables of its constituents.
+Phase records: the data and compiled functions of a phase that the core uses.
+
+Shapes: E nonvacant elements, Y constituents (site fractions), S state variables, D = S + Y degrees of freedom.
 """
 cimport cython
 from libc.stdlib cimport malloc, calloc, free
@@ -13,8 +14,9 @@ import ctypes
 
 cdef class FastFunction:
     """
-    A compiled function with the C ABI f(out, in, user_data), from an object with as_ctypes(), which gives the function
-    pointer and its user data. The object stays referenced, so that the compiled code stays in memory.
+    A compiled function with the C ABI f(out, in, user_data), from an object with as_ctypes().
+
+    The object stays referenced, so the compiled code stays in memory.
     """
     def __cinit__(self, object func):
         if func is None:
@@ -56,9 +58,9 @@ cdef void call_with_parameters(FastFunction func, double* out, const double* dof
 def evaluate_grid(FastFunction func, double[:, :, ::1] out, const double[:, ::1] statevars, const double[:, ::1] points,
                   const double[:, ::1] parameters, int num_dof):
     """
-    out[i, j, k] is the function at statevars[i], points[j] and parameters[k], for each combination, without an array of
-    all combinations. The degrees of freedom are a row of statevars followed by a row of points. statevars has no
-    columns if each row of points starts with its own state variables.
+    out[i, j, k] is the function at statevars[i], points[j] and parameters[k].
+
+    statevars has no columns if each row of points starts with its own state variables.
     """
     cdef size_t i, j, k, idx
     cdef size_t num_leading = statevars.shape[1]
@@ -96,16 +98,15 @@ cdef class PhaseRecord:
     ----------
     phase_name : str
     nonvacant_elements, state_variable_names, site_fraction_names : tuple of str
-    constituent_sublattice : ndarray of int
+    constituent_sublattice : ndarray of int, shape (Y,)
         The sublattice of each constituent
-    constituent_is_vacancy : ndarray of int
+    constituent_is_vacancy : ndarray of int, shape (Y, num_sublattices)
         Whether each constituent is a vacancy, by sublattice
-    constituent_holds_element : ndarray of int
+    constituent_holds_element : ndarray of int, shape (Y, E)
         Whether each constituent holds each nonvacant element
-    constituent_charge : ndarray
-        The charge of each constituent
-    parameters : ndarray
-        The parameter values of the functions, an array that the source can change between calculations
+    constituent_charge : ndarray, shape (Y,)
+    parameters : ndarray, shape (num_parameters,)
+        Parameter values of the functions, which the source can change between calculations
     functions : dict
         'G', 'G_gradient', 'G_hessian', 'GM', 'moles', 'moles_jacobian', 'moles_hessian' (None if the moles are linear),
         'X', 'constraints' and 'constraints_jacobian', each an object with as_ctypes()
@@ -186,13 +187,15 @@ cdef class PhaseRecord:
         self.call(self._constraint_jacobian, out, dof)
 
     def molar_energies(self, const double[::1] statevars, const double[:, ::1] points):
-        "GM at the state variables of each row of site fractions."
+        "GM (N,) at the state variables (S,) for each row of points (N, Y)."
         out = np.zeros((1, points.shape[0], 1))
         evaluate_grid(self._molar_energy, out, np.atleast_2d(statevars), points, np.atleast_2d(self.parameters),
                       self.num_statevars + self.phase_dof)
         return out[0, :, 0]
 
-    # The functions for Python callers. dof has the state variables, then the site fractions.
+    # The functions for Python callers. dof has shape (D,): the state variables, then the site fractions. out has the
+    # shape of the function: G and GM (1,), the gradient of G (D,) and its Hessian (D, D), the moles (E,) and their
+    # Jacobian (E, D), the constraints (num_internal_cons,) and their Jacobian (num_internal_cons, D).
 
     def formulaobj(self, double[::1] out, const double[::1] dof):
         self.energy(&out[0], &dof[0])
@@ -216,7 +219,7 @@ cdef class PhaseRecord:
         self.mole_fractions_at(&out[0], &dof[0])
 
     def mole_fractions_2d(self, double[:, ::1] out, const double[:, ::1] dof):
-        "Mole fractions of the nonvacant elements at every row of dof."
+        "Mole fractions (N, E) at each row of dof (N, at least D)."
         cdef int i
         for i in range(dof.shape[0]):
             self.mole_fractions_at(&out[i, 0], &dof[i, 0])
@@ -228,7 +231,7 @@ cdef class PhaseRecord:
         self.constraint_jacobian(&out[0, 0], &dof[0])
 
     def _element(self, FastFunction func, double[::1] out, const double[::1] dof, int element, size_t size):
-        "The `size` values of one element from a function of all elements, for callers that use one element at a time."
+        "The `size` values of one element from a function of all elements."
         cdef double* values = <double *> calloc(self.num_elements * size, sizeof(double))
         self.call(func, values, &dof[0])
         memcpy(&out[0], values + element * size, size * sizeof(double))

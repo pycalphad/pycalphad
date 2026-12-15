@@ -2049,6 +2049,7 @@ def test_eq_dilute_iron_carried_by_a_line_compound():
     assert_allclose(wks.get("GM"), [-23496.0764, -23485.7990], atol=1e-3)
 
 
+@pytest.mark.solver
 @select_database("COST507.tdb")
 def test_eq_cost507_quinary_five_phase_equilibrium(load_database):
     "Al-Cu-Mg-Si-Zn at 550 K: five-phase equilibrium, where the first solve from the starting point does not converge."
@@ -2064,8 +2065,6 @@ def test_eq_cost507_quinary_five_phase_equilibrium(load_database):
 
 
 @pytest.mark.solver
-
-
 @select_database("TaNbTi-ion.tdb")
 def test_eq_ionic_liquid_dilute_cation_solid_liquid_two_phase(load_database):
     "BCC + ionic liquid in Ta-Nb-Ti with the TaO-22Geb Ta description: TA+5 in ION is ~1e-8 in the metallic liquid."
@@ -2120,9 +2119,6 @@ def test_eq_alni_b2_and_ordered_fcc_below_invariants(load_database):
     assert_allclose(np.sort([wks.get(v.Y('B2_BCC', s, 'NI')) for s in range(2)]), [0.435702, 0.997516], atol=1e-4)
     assert_allclose(np.sort([wks.get(v.Y('FCC_4SL', s, 'NI')) for s in range(4)]),
                     [0.110135, 0.967973, 0.967973, 0.967973], atol=1e-4)
-
-
-@pytest.mark.solver
 
 
 @pytest.mark.solver

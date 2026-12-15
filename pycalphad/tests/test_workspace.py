@@ -696,7 +696,7 @@ def test_starting_amounts_add_up_to_the_moles_of_the_system(load_database):
 def test_jansson_derivatives_with_the_moles_of_a_component_prescribed(load_database):
     """
     With N(AL) prescribed, the moles of the system change with X(ZN), and the derivatives of molar properties, fractions
-    and amounts are the finite differences.
+    and amounts equal the finite differences.
     """
     dbf = load_database()
     properties = [as_property('GM'), v.X('AL'), v.W('AL'), v.N, v.B, v.NP('FCC_A1')]

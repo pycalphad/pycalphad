@@ -13,7 +13,7 @@ from pycalphad.codegen.phase_record_factory import PhaseRecordFactory
 from pycalphad.core.constants import MIN_SITE_FRACTION
 from pycalphad.core.polytope import sample
 from pycalphad.core.calculate import _compute_phase_values
-from pycalphad.core.utils import instantiate_models, unpack_species
+from pycalphad.core.utils import instantiate_models
 from pycalphad import ConditionError
 from pycalphad.tests.fixtures import select_database, load_database
 
@@ -570,8 +570,7 @@ def test_compute_phase_values_without_parameters(load_database):
     models = instantiate_models(dbf, comps, ['LIQUID'])
     phase_records = PhaseRecordFactory(dbf, comps, {v.P: 101325, v.T: 600}, models)
     points = np.array([[0.3, 0.7], [0.6, 0.4]])
-    values = _compute_phase_values(unpack_species(dbf, comps), {'P': 101325, 'T': 600}, {}, points,
-                                   phase_records['LIQUID'], 'GM', 2)
+    values = _compute_phase_values({'P': 101325, 'T': 600}, {}, points, phase_records['LIQUID'], 'GM', 2)
     expected = calculate(dbf, comps, 'LIQUID', P=101325, T=600, points=points)
     assert_allclose(values.GM, expected.GM.values.reshape(values.GM.shape))
 

@@ -132,8 +132,8 @@ def test_global_equilibrium_with_a_free_temperature_finds_candidates_at_the_solv
 
 
 @select_database("alzn_mey.tdb")
-def test_sensitivities_to_conditions_are_central_differences(load_database):
-    "The sensitivities of a two-phase equilibrium to T and X(ZN) are the central differences of the equilibria."
+def test_sensitivities_to_conditions_equal_central_differences(load_database):
+    "The sensitivities of a two-phase equilibrium to T and X(ZN) equal the central differences of the equilibria."
     dbf = load_database()
     conditions = {v.N: 1, v.P: 101325, v.T: 550, v.X("ZN"): 0.6}
     wks, result = _solve(dbf, conditions)
@@ -160,10 +160,10 @@ def test_sensitivities_are_of_the_current_state_of_the_equilibrium(load_database
 
 
 @select_database("cumg_parameters.tdb")
-def test_sensitivities_to_parameters_are_central_differences(load_database):
+def test_sensitivities_to_parameters_equal_central_differences(load_database):
     """
-    The sensitivities of the chemical potentials and of the amounts of LAVES_C15 + LIQUID to the parameters are central
-    differences.
+    The sensitivities of the chemical potentials and of the amounts of LAVES_C15 + LIQUID to the parameters equal the
+    central differences.
     """
     dbf = load_database()
     parameters = {'VV0000': -33134.699474175846, 'VV0001': 7734.114029426941, 'VV0002': -13498.542175596054,

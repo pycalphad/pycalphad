@@ -140,11 +140,13 @@ cdef int fill_rows_of_fixed_values(double[::1,:] equilibrium_matrix, double[::1]
 cdef void fill_equilibrium_system(double[::1,:] equilibrium_matrix, double[::1] equilibrium_rhs,
                                   EquilibriumProblem problem, LocalEquilibriumState state, int[::1] free_stable):
     """
-    Write the equilibrium system at the state, with the free stable composition sets `free_stable`. Every condition is a
-    row, and every chemical potential, amount of a stable composition set and state variable is an unknown
-    (equilibrium_system_size). The rows are of the stable composition sets (Eq. 60, Sundman et al 2015), then of the
-    fixed mole fractions, amounts and combinations of chemical potentials, then of the fixed chemical potentials of
-    single elements, state variables and amounts of fixed composition sets (fill_rows_of_fixed_values).
+    Write the equilibrium system at the state, with the free stable composition sets `free_stable`. The columns are the
+    chemical potentials of the present elements, the amounts of the stable composition sets and the state variables
+    (equilibrium_system_size). A fixed one has a column too, and a row that gives its value, so that every condition is
+    a row and one matrix gives the Newton step and the sensitivities. The rows are of the stable composition sets (Eq.
+    60, Sundman et al 2015), then of the fixed mole fractions, amounts and combinations of chemical potentials, then of
+    the fixed chemical potentials of single elements, state variables and amounts of fixed composition sets
+    (fill_rows_of_fixed_values).
     """
     cdef int i, idx, el, cond_idx
     cdef int num_elements = problem.num_elements
@@ -468,9 +470,9 @@ cdef class LocalEquilibriumState:
 
 cdef int equilibrium_system_size(EquilibriumProblem problem, LocalEquilibriumState state, int num_free_stable) except -1:
     """
-    The size of the equilibrium system with num_free_stable free stable composition sets. The unknowns are the chemical
-    potentials of the present elements, the amounts of the stable composition sets and all state variables. Each
-    condition is a row, and so is each stable composition set.
+    The size of the equilibrium system with num_free_stable free stable composition sets. The columns are the chemical
+    potentials of the present elements, the amounts of the stable composition sets and the state variables, fixed or
+    free. Each condition is a row, and so is each stable composition set.
     """
     cdef int num_stable = num_free_stable + state.fixed_stable_compset_indices.shape[0]
     cdef int num_unknowns = problem.present_element_indices.shape[0] + num_stable + problem.num_statevars

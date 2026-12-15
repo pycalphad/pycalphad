@@ -1,6 +1,7 @@
 """
 The grid: a sample of the configurations of all phases of a calculation, and their energies at given state variables.
 """
+from bisect import bisect_right
 import numpy as np
 cimport numpy as np
 from pycalphad.core.phase_rec cimport PhaseRecord
@@ -17,9 +18,9 @@ cdef class Grid:
 
     Parameters
     ----------
-    phase_records : Mapping[str, PhaseRecord]
-    configurations : Mapping[str, ndarray]
-        Site fractions of the configurations of each phase, one row for each configuration.
+    phase_records : Mapping[PhaseName, PhaseRecord]
+    configurations : Mapping[PhaseName, ndarray]
+        Site fractions of the configurations of each phase, shape (num_configurations, Y).
     """
     def __init__(self, phase_records, configurations):
         self.phase_records = {name: phase_records[name] for name in sorted(configurations)}
@@ -38,10 +39,9 @@ cdef class Grid:
         max_dof = max((phase_record.phase_dof for phase_record in self.phase_records.values()), default=0)
         site_fractions = [np.full((num_elements, max_dof), np.nan)]
         compositions = [np.eye(num_elements)]
-        point_phases = [np.full(num_elements, -1, dtype=np.int32)]
         self.phase_slices = {}
         start = num_elements
-        for phase_idx, name in enumerate(self.phase_names):
+        for name in self.phase_names:
             phase_record = self.phase_records[name]
             points = self.configurations[name].reshape(-1, phase_record.phase_dof)
             padded = np.full((points.shape[0], max_dof), np.nan)
@@ -52,20 +52,19 @@ cdef class Grid:
             moles = np.zeros((points.shape[0], num_elements))
             phase_record.mole_fractions_2d(moles, dof)
             compositions.append(moles)
-            point_phases.append(np.full(points.shape[0], phase_idx, dtype=np.int32))
             self.phase_slices[name] = slice(start, start + points.shape[0])
             start += points.shape[0]
         self.site_fractions = np.concatenate(site_fractions)
         self.compositions = np.concatenate(compositions)
-        self.point_phases = np.concatenate(point_phases)
+        self.phase_ends = tuple(self.phase_slices[name].stop for name in self.phase_names)
 
     def at(self, state_variables):
         "The grid with the energies of its configurations at the state variables. The arrays of points are shared."
         cdef Grid other = Grid.__new__(Grid)
         other.phase_records, other.phase_names, other.configurations = \
             self.phase_records, self.phase_names, self.configurations
-        other.site_fractions, other.compositions, other.point_phases, other.phase_slices = \
-            self.site_fractions, self.compositions, self.point_phases, self.phase_slices
+        other.site_fractions, other.compositions, other.phase_slices, other.phase_ends = \
+            self.site_fractions, self.compositions, self.phase_slices, self.phase_ends
         other.state_variables = np.array(state_variables, dtype=np.float64)
         other.energies = self._energies(other.state_variables)
         return other
@@ -84,5 +83,6 @@ cdef class Grid:
 
     def phase_name(self, int point):
         "The name of the phase of a point, or '' for a fictitious point."
-        phase_idx = self.point_phases[point]
-        return '' if phase_idx < 0 else self.phase_names[phase_idx]
+        if point < self.compositions.shape[1]:
+            return ''
+        return self.phase_names[bisect_right(self.phase_ends, point)]

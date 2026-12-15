@@ -123,7 +123,7 @@ def _concatenate(arrays, axis):
     return _repeated(out, tuple(arrays[0].shape[ax] if ax in repeated else n for ax, n in enumerate(out.shape)))
 
 
-def _compute_phase_values(species, statevar_dict, str_phase_local_conditions,
+def _compute_phase_values(statevar_dict, str_phase_local_conditions,
                           points, phase_record, output, maximum_internal_dof, broadcast=True,
                           parameters=None):
     """
@@ -131,8 +131,6 @@ def _compute_phase_values(species, statevar_dict, str_phase_local_conditions,
 
     Parameters
     ----------
-    species : list
-        The species of the calculation (v.Species), whose elements are the elements of the compositions.
     statevar_dict : OrderedDict {str -> float or sequence}
         Mapping of state variables to desired values. This will broadcast if necessary.
     str_phase_local_conditions : OrderedDict[str, sequence]
@@ -189,8 +187,7 @@ def _compute_phase_values(species, statevar_dict, str_phase_local_conditions,
                                  'broadcast=False.')
             statevars_.append(statevar)
         statevars = statevars_
-    pure_elements = sorted({el.upper() for sp in species for el in sp.constituents})
-    pure_elements = [x for x in pure_elements if x != 'VA']
+    pure_elements = list(phase_record.nonvacant_elements)
     param_symbols, parameter_array = extract_parameters(parameters)
     parameter_array_length = parameter_array.shape[0]
     # One row of degrees of freedom for each point, at the first of the state variables if they are broadcast
@@ -314,7 +311,6 @@ def calculate(dbf, comps, phases, mode=None, output='GM', broadcast=True, parame
     species = sorted(unpack_species(dbf, comps))
     if sampling.get('points') is None and broadcast is False:
         raise ValueError('The \'points\' keyword argument must be specified if broadcast=False is also given.')
-    nonvacant_species = [x for x in species if x.number_of_atoms > 0]
 
     all_phase_data = []
 
@@ -382,7 +378,7 @@ def calculate(dbf, comps, phases, mode=None, output='GM', broadcast=True, parame
         phase_record = phase_records[phase_name]
         points = np.atleast_2d(phase_points[phase_name])
 
-        phase_ds = _compute_phase_values(nonvacant_species, str_statevar_dict, str_phase_local_conditions,
+        phase_ds = _compute_phase_values(str_statevar_dict, str_phase_local_conditions,
                                          points, phase_record, output,
                                          maximum_internal_dof, broadcast=broadcast, parameters=parameters)
         if phase_ds[output].size == 0:
