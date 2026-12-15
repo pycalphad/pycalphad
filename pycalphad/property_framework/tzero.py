@@ -70,8 +70,10 @@ class T0(object):
         gm_two_grad = JanssonDerivative(gm_two, self.property_to_optimize)
         conditions = initial_conditions.copy()
         for _ in range(self.maximum_iterations):
-            one_result = local_equilibrium([self._phase_one], equilibrium_problem(conditions, self._phase_one.phase_record))
-            two_result = local_equilibrium([self._phase_two], equilibrium_problem(conditions, self._phase_two.phase_record))
+            one_problem = equilibrium_problem(conditions, self._phase_one.phase_record)
+            two_problem = equilibrium_problem(conditions, self._phase_two.phase_record)
+            one_result = local_equilibrium([self._phase_one], one_problem)
+            two_result = local_equilibrium([self._phase_two], two_problem)
             one_gm = gm_one.compute_property([self._phase_one], conditions, one_result.chemical_potentials)
             one_grad = gm_one_grad.compute_property([self._phase_one], conditions, one_result.chemical_potentials)
 

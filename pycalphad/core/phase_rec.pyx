@@ -92,7 +92,8 @@ def evaluate_rows(FastFunction func, double[:, ::1] out, const double[:, ::1] do
 
 cdef class PhaseRecord:
     """
-    Data (name, elements, constituents, state variables) and functions (energy, moles, phase-local constraints and their derivatives) describing a phase.
+    Data (name, elements, constituents, state variables) and functions (energy, moles, phase-local constraints and their
+    derivatives) describing a phase.
 
     Parameters
     ----------
@@ -194,9 +195,9 @@ cdef class PhaseRecord:
                       self.num_statevars + self.phase_dof)
         return out[0, :, 0]
 
-    # The functions for Python callers. dof has shape (D,): the state variables, then the site fractions. out has the
-    # shape of the function: G and GM (1,), the gradient of G (D,) and its Hessian (D, D), the moles (E,) and their
-    # Jacobian (E, D), the constraints (num_internal_cons,) and their Jacobian (num_internal_cons, D).
+    # The functions for Python callers. dof has shape (D,), the state variables followed by the site fractions. The
+    # shape of out is (1,) for G and GM, (D,) for the gradient of G, (D, D) for its Hessian, (E,) for the moles, (E, D)
+    # for their Jacobian, (num_internal_cons,) for the constraints and (num_internal_cons, D) for their Jacobian.
 
     def formulaobj(self, double[::1] out, const double[::1] dof):
         self.energy(&out[0], &dof[0])

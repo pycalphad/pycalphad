@@ -208,9 +208,9 @@ class PhaseRecordFactory(object):
         """
         The compiled function of a phase by name and derivative order, and the number of values that it writes.
 
-        Names: a Model property, 'moles' (per formula unit), 'X', 'constraints', or '<property>.parameters', whose
-        orders 1 and 2 are derivatives by the parameters, shape (num_parameters,), and by the degrees of freedom and
-        the parameters, shape (D, num_parameters).
+        The name is a Model property, 'moles' (per formula unit), 'X', 'constraints', or '<property>.parameters'. The
+        orders 1 and 2 of '<property>.parameters' are the derivatives by the parameters, shape (num_parameters,), and
+        by the degrees of freedom and the parameters, shape (D, num_parameters).
         """
         num_dof = len(self.state_variables) + len(self.models[phase_name].site_fractions)
         num_elements = len(self.nonvacant_elements)
@@ -263,8 +263,9 @@ class PhaseRecordFactory(object):
         # TODO: In principle, we should also check for undefs in mod.moles()
         moles = [sympify(mod.moles(element, per_formula_unit=per_formula_unit)) for element in self.nonvacant_elements]
         nonlinear = per_formula_unit and any(mole.diff(y).free_symbols for mole in moles for y in mod.site_fractions)
-        return build_constraint_functions(self.state_variables + mod.site_fractions, moles, parameters=self.param_symbols,
-                                          include_jac=per_formula_unit, include_hess=nonlinear)
+        return build_constraint_functions(self.state_variables + mod.site_fractions, moles,
+                                          parameters=self.param_symbols, include_jac=per_formula_unit,
+                                          include_hess=nonlinear)
 
     @_cached
     def get_phase_property(self, phase_name, property_name, include_grad=True, include_hess=True, include_obj=True):

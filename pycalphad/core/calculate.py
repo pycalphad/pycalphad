@@ -34,7 +34,8 @@ def _phase_points(phase_records, phase_name, phase_local_conditions, sampler, fi
         local = {key: values[idx] for idx, (key, values) in zip(index, phase_local_conditions.items())
                  if key.phase_name == phase_name}
         phase = phase_conditions(local, phase_records).get(phase_name)
-        collected_points_arrays.append(sample_phase_record(phase_records[phase_name], phase, sampler, fixed_grid, pdens))
+        collected_points_arrays.append(sample_phase_record(phase_records[phase_name], phase, sampler, fixed_grid,
+                                                           pdens))
     if len(plc_shape) == 0:
         return collected_points_arrays[0]
     # Assumes all points arrays for this phase will be the same shape (no zero-solutions)
@@ -63,7 +64,8 @@ def _phase_samples(phase_records, phase_names, conditions, options, pdens, grid_
 
 def _configurations_at(phase_points, plc_index):
     "The site fractions of the configurations of each phase at the index of the values of the phase-local conditions."
-    return {name: np.asarray(points)[plc_index] if np.ndim(points) > 2 else points for name, points in phase_points.items()}
+    return {name: np.asarray(points)[plc_index] if np.ndim(points) > 2 else points
+            for name, points in phase_points.items()}
 
 
 def starting_grids(phase_records, phase_names, conditions, calc_opts):
@@ -76,7 +78,8 @@ def starting_grids(phase_records, phase_names, conditions, calc_opts):
     """
     state_variables = [statevar for statevar in phase_records.state_variables if statevar in conditions]
     if len(state_variables) < len(phase_records.state_variables):
-        raise ConditionError(f'The starting grid needs the state variables {phase_records.state_variables} as conditions')
+        raise ConditionError(f'The starting grid needs the state variables {phase_records.state_variables} as '
+                             f'conditions')
     if len(phase_names) == 0:
         raise ConditionError('None of the phases of the calculation are active')
     phase_local_conditions, phase_points = _phase_samples(phase_records, phase_names, conditions,
@@ -98,7 +101,8 @@ def starting_grids(phase_records, phase_names, conditions, calc_opts):
         for statevar_index in np.ndindex(tuple(len(values) for values in statevar_values)):
             values = tuple(float(values[idx]) for idx, values in zip(statevar_index, statevar_values))
             grid = kept_at.get((values, parameters))
-            evaluated[(values, parameters)] = grids[plc_index + statevar_index] = base.at(values) if grid is None else grid
+            grid = base.at(values) if grid is None else grid
+            evaluated[(values, parameters)] = grids[plc_index + statevar_index] = grid
         arranged[key] = (base, evaluated)
     _GRIDS[phase_records] = arranged
     return grids
@@ -169,8 +173,11 @@ def _sampled_dataset(phase_records, phase_points, phase_local_conditions, statev
     full = plc_shape + statevar_shape
     compositions = _stacked([grid.compositions[num_elements:] for grid in grids]).reshape(once + (num_points, -1))
     site_fractions = _stacked([grid.site_fractions[num_elements:] for grid in grids])
-    phase_names = np.repeat(np.array(first.phase_names), [rows.stop - rows.start for rows in first.phase_slices.values()])
-    columns = [str(key) for key in phase_local_conditions] + list(statevar_dict) + ['points'] if broadcast else ['points']
+    phase_names = np.repeat(np.array(first.phase_names),
+                            [rows.stop - rows.start for rows in first.phase_slices.values()])
+    columns = ['points']
+    if broadcast:
+        columns = [str(key) for key in phase_local_conditions] + list(statevar_dict) + columns
     coords = {'component': list(next(iter(first.phase_records.values())).nonvacant_elements)}
     if broadcast:
         coords.update({key: np.atleast_1d(value) for key, value in statevar_dict.items()})
@@ -191,7 +198,8 @@ def _sampled_dataset(phase_records, phase_points, phase_local_conditions, statev
     return dataset
 
 
-def calculate(dbf, comps, phases, mode=None, output='GM', broadcast=True, parameters=None, to_xarray=True, phase_records=None, conditions=None, **kwargs):
+def calculate(dbf, comps, phases, mode=None, output='GM', broadcast=True, parameters=None, to_xarray=True,
+              phase_records=None, conditions=None, **kwargs):
     """
     Sample the property surface of 'output' containing the specified
     components and phases. Model parameters are taken from 'dbf' and any
@@ -317,9 +325,10 @@ def calculate(dbf, comps, phases, mode=None, output='GM', broadcast=True, parame
             f"arguments to calculate(), e.g. calculate(..., T=300)."
         )
 
-    phase_local_conditions, phase_points = _phase_samples(phase_records, active_phases, conditions, sampling, 2000, True)
-    final_ds = _sampled_dataset(phase_records, phase_points, phase_local_conditions, str_statevar_dict, output, broadcast,
-                                parameters)
+    phase_local_conditions, phase_points = _phase_samples(phase_records, active_phases, conditions, sampling, 2000,
+                                                          True)
+    final_ds = _sampled_dataset(phase_records, phase_points, phase_local_conditions, str_statevar_dict, output,
+                                broadcast, parameters)
     if final_ds[output].size == 0:
         raise ConditionError(f"No valid points found in any of the active phases ({active_phases}). This can be caused by the point samplers failing to produce feasible points with the given conditions ({conditions}) and state variables ({statevar_dict}).")
     if to_xarray:

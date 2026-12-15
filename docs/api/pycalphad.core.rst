@@ -100,6 +100,14 @@ pycalphad.core.global\_minimization module
    :show-inheritance:
    :undoc-members:
 
+pycalphad.core.grid module
+--------------------------
+
+.. automodule:: pycalphad.core.grid
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 pycalphad.core.halton module
 ----------------------------
 
@@ -132,14 +140,6 @@ pycalphad.core.linalg module
    :show-inheritance:
    :undoc-members:
 
-pycalphad.core.lower\_convex\_hull module
------------------------------------------
-
-.. automodule:: pycalphad.core.lower_convex_hull
-   :members:
-   :show-inheritance:
-   :undoc-members:
-
 pycalphad.core.minimizer module
 -------------------------------
 
@@ -164,6 +164,22 @@ pycalphad.core.polytope module
    :show-inheritance:
    :undoc-members:
 
+pycalphad.core.problem module
+-----------------------------
+
+.. automodule:: pycalphad.core.problem
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+pycalphad.core.sampling module
+------------------------------
+
+.. automodule:: pycalphad.core.sampling
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 pycalphad.core.solver module
 ----------------------------
 
@@ -172,18 +188,18 @@ pycalphad.core.solver module
    :show-inheritance:
    :undoc-members:
 
-pycalphad.core.starting\_point module
--------------------------------------
-
-.. automodule:: pycalphad.core.starting_point
-   :members:
-   :show-inheritance:
-   :undoc-members:
-
 pycalphad.core.tolerances module
 --------------------------------
 
 .. automodule:: pycalphad.core.tolerances
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+pycalphad.core.types module
+---------------------------
+
+.. automodule:: pycalphad.core.types
    :members:
    :show-inheritance:
    :undoc-members:

@@ -42,10 +42,10 @@ cdef bint invert_phase_matrix(double[:, ::1] inverse, double[:, ::1] phase_matri
     """
     Inverse of the phase matrix K = [[H, J^T], [J, 0]], scaled by diag(sqrt(y), 1), from its Bunch-Kaufman
     factorization. With curvature_correction, the negative curvature of H on the null space of J is reflected first
-    (reflect_negative_curvature, with the `gradient` of G - mu.N), so that the Newton steps go down. By Sylvester's law of
-    inertia, H has such curvature if K has more negative eigenvalues than J has rows. Returns whether curvature was
-    reflected; then negative_curvature_step is the step along the most negative curvature. With fixed_configuration,
-    the response of the site fractions is exactly zero and not rounding error.
+    (reflect_negative_curvature, with the `gradient` of G - mu.N), so that the Newton steps go down. By Sylvester's law
+    of inertia, H has such curvature if K has more negative eigenvalues than J has rows. Returns whether curvature was
+    reflected; then negative_curvature_step is the step along the most negative curvature. With fixed_configuration, the
+    response of the site fractions is exactly zero and not rounding error.
     """
     cdef int N = phase_matrix.shape[0]
     cdef int num_dof = site_fractions.shape[0]
@@ -123,7 +123,10 @@ cdef void compute_phase_matrix(double[:, ::1] phase_matrix, double[:, ::1] hess,
 
 @cython.boundscheck(False)
 cdef void compute_free_mass_jac(CompositionSetWork csst, int num_statevars) noexcept nogil:
-    "The moles that each constituent adds, without the part along the constraints, which no step of the site fractions has."
+    """
+    The moles that each constituent adds, without the part along the constraints, which no step of the site fractions
+    has.
+    """
     cdef int el, i, j
     cdef int num_dof = csst.free_mass_jac.shape[1]
     cdef double projection
@@ -140,7 +143,10 @@ cdef void compute_free_mass_jac(CompositionSetWork csst, int num_statevars) noex
 
 @cython.boundscheck(False)
 cdef void compute_gradient(CompositionSetWork csst, int num_statevars, double[::1] chemical_potentials) noexcept nogil:
-    "The gradient of G - mu.N in the site fractions in c_G, and the sum of the magnitudes of its terms in gradient_scale."
+    """
+    The gradient of G - mu.N in the site fractions in c_G, and the sum of the magnitudes of its terms in
+    gradient_scale.
+    """
     cdef int el, i
     for i in range(csst.c_G.shape[0]):
         csst.c_G[i] = csst.grad[num_statevars + i]
@@ -166,7 +172,8 @@ cdef void compute_responses(CompositionSetWork csst, int num_statevars) noexcept
     for i in range(num_dof):
         for j in range(num_dof):
             for statevar_idx in range(num_statevars):
-                csst.c_statevars[i, statevar_idx] -= csst.full_e_matrix[i, j] * csst.hess[num_statevars + j, statevar_idx]
+                csst.c_statevars[i, statevar_idx] -= (csst.full_e_matrix[i, j]
+                                                      * csst.hess[num_statevars + j, statevar_idx])
     for el in range(csst.c_chempots.shape[0]):
         for i in range(num_dof):
             for j in range(num_dof):
@@ -201,8 +208,8 @@ cdef void keep_at_lower_limit(CompositionSetWork csst, double[::1] y, double[::1
 cdef int without_fixed_constituents(CompositionSetWork csst, PhaseRecord phase_record,
                                      const int[::1] fixed_constituents) noexcept nogil:
     """
-    The phase matrix without the constituents that the conditions fix at the lower limit (csst.fixed_constituent), which then do
-    not change the steps of the other constituents. Returns the number of the other constituents.
+    The phase matrix without the constituents that the conditions fix at the lower limit (csst.fixed_constituent), which
+    then do not change the steps of the other constituents. Returns the number of the other constituents.
     """
     cdef int i
     cdef int num_constituents = phase_record.phase_dof
@@ -220,8 +227,8 @@ cdef int without_fixed_constituents(CompositionSetWork csst, PhaseRecord phase_r
 @cython.boundscheck(False)
 cdef void fixed_constituents_to_limit(CompositionSetWork csst, double[::1] y) noexcept nogil:
     """
-    The steps that take the fixed constituents (csst.fixed_constituent) to the lower limit, at any chemical potentials. A
-    decrease of a site fraction is y * exp(delta_y / y) (step_site_fractions), so the full step
+    The steps that take the fixed constituents (csst.fixed_constituent) to the lower limit, at any chemical potentials.
+    A decrease of a site fraction is y * exp(delta_y / y) (step_site_fractions), so the full step
     y * ln(MIN_SITE_FRACTION / y) ends at the lower limit.
     """
     cdef int i
@@ -363,7 +370,10 @@ cdef void release_work(CompositionSetWork work):
 
 
 cdef class CompositionSetWork:
-    "Energy, moles, their derivatives and the inverse phase matrix of a composition set, with work arrays for its steps."
+    """
+    Energy, moles, their derivatives and the inverse phase matrix of a composition set, with work arrays for its
+    steps.
+    """
 
     def __init__(self, tuple shape):
         cdef int num_statevars, num_elements, num_dof, num_cons
@@ -442,7 +452,8 @@ cdef class CompositionSetWork:
             self.constraint_jac[row, :] = 0
             for el in range(self.condition_moles_jac.shape[0]):
                 for k in range(self.constraint_jac.shape[1]):
-                    self.constraint_jac[row, k] += self.phase.moles_coefficients[i, el] * self.condition_moles_jac[el, k]
+                    self.constraint_jac[row, k] += (self.phase.moles_coefficients[i, el]
+                                                    * self.condition_moles_jac[el, k])
             row += 1
         for i in range(self.phase.site_fraction_indices.shape[0]):
             self.constraint_jac[row, :] = 0
@@ -527,7 +538,8 @@ cdef class CompositionSetWork:
         keep_at_lower_limit(self, x[num_statevars:], chemical_potentials)
 
     @cython.boundscheck(False)
-    cdef void invert_with_lower_limits(self, double[::1] y, int num_constituents, bint curvature_correction) noexcept nogil:
+    cdef void invert_with_lower_limits(self, double[::1] y, int num_constituents,
+                                       bint curvature_correction) noexcept nogil:
         """
         Invert the phase matrix (invert_phase_matrix) without the constituents held at the lower limit. A constituent
         at the limit is held if the step at these chemical potentials would take it below the limit, so that the other
@@ -605,7 +617,8 @@ cdef bint step_site_fractions(CompositionSet compset, CompositionSetWork csst, d
 
 
 @cython.boundscheck(False)
-cdef bint restore_constraints(CompositionSet compset, CompositionSetWork csst, double[::1] x, double[::1] y) noexcept nogil:
+cdef bint restore_constraints(CompositionSet compset, CompositionSetWork csst, double[::1] x,
+                              double[::1] y) noexcept nogil:
     """
     Gauss-Newton steps in the metric of the site fractions y (the end of x) onto the constraints, which are linear in
     the site fractions. For a site fraction balance, such a step divides the site fractions of the sublattice by their
@@ -630,10 +643,12 @@ cdef bint restore_constraints(CompositionSet compset, CompositionSetWork csst, d
             for j in range(num_cons):
                 csst.restoring_matrix[i, j] = 0
                 for k in range(num_dof):
-                    csst.restoring_matrix[i, j] += csst.phase_matrix[num_dof + i, k] * y[k] * csst.phase_matrix[num_dof + j, k]
+                    csst.restoring_matrix[i, j] += (csst.phase_matrix[num_dof + i, k] * y[k]
+                                                    * csst.phase_matrix[num_dof + j, k])
         if not solve_positive_definite(&csst.restoring_matrix[0, 0], num_cons, &csst.restoring_multipliers[0],
                                        &csst.restoring_factor[0, 0], num_cons * DBL_EPSILON):
-            lstsq(&csst.restoring_matrix[0, 0], num_cons, num_cons, &csst.restoring_multipliers[0], num_cons * DBL_EPSILON)
+            lstsq(&csst.restoring_matrix[0, 0], num_cons, num_cons, &csst.restoring_multipliers[0],
+                  num_cons * DBL_EPSILON)
         for k in range(num_dof):
             correction = 0
             for i in range(num_cons):
@@ -682,8 +697,8 @@ cdef double slope_of_step(CompositionSetWork csst, double[::1] chemical_potentia
 @cython.boundscheck(False)
 cdef bint is_vacant_lattice(PhaseRecord phase_record, double[::1] site_fractions) noexcept nogil:
     """
-    Whether each sublattice holds more vacancies than atoms. That configuration is a dilute solution of atoms in the pure
-    vacancy endmember.
+    Whether each sublattice holds more vacancies than atoms. That configuration is a dilute solution of atoms in the
+    pure vacancy endmember.
     """
     cdef int sublattice_idx, k
     cdef double vacancies
@@ -717,7 +732,8 @@ cdef bint unbounded_vacant_lattice(PhaseRecord phase_record, double[::1] x) noex
 
 @cython.boundscheck(False)
 cdef int trial_step(CompositionSetWork csst, CompositionSet compset, double[::1] x, double[::1] y, double step_size,
-                    bint in_log, double[::1] chemical_potentials, double* trial_energy, double* resolution) noexcept nogil:
+                    bint in_log, double[::1] chemical_potentials, double* trial_energy,
+                    double* resolution) noexcept nogil:
     """
     G - mu.N in `trial_energy`, with its resolution, after a step of step_size along csst.delta_y (in ln(y) if in_log)
     from y into x (step_site_fractions). Returns -1 if the step leaves a vacant lattice with no bound on its energy
@@ -775,7 +791,8 @@ cdef bint negative_curvature_search(CompositionSetWork csst, CompositionSet comp
     for side in range(2):
         step_size = NEGATIVE_CURVATURE_STEP / largest_step
         while step_size * largest_step > NEWTON_RTOL:
-            feasible = trial_step(csst, compset, x, y, step_size, False, chemical_potentials, &trial_energy, &resolution)
+            feasible = trial_step(csst, compset, x, y, step_size, False, chemical_potentials, &trial_energy,
+                                  &resolution)
             if feasible < 0:
                 break
             if feasible and trial_energy < energy[0] - resolution:
@@ -794,11 +811,11 @@ cdef double refine_site_fractions(CompositionSetWork csst, CompositionSet compse
                                   bint leave_saddle_points=True) noexcept nogil:
     """
     Minimize G - mu.N of a composition set over its site fractions at fixed chemical potentials and state variables,
-    under the conditions of the phase (csst.phase). x has the state variables, then the site fractions. The
-    constituents that the conditions fix stay at the lower limit. Returns the driving force per mole of atoms at the minimum, or -inf if the minimum holds more of an absent
-    element than COMPOSITION_RESOLUTION, because the potential of an absent element is not determined. Where GM has no
-    lower bound in the vacant lattice (unbounded_vacant_lattice), a step into the vacant lattice ends the minimization,
-    because the phase has no minimum that holds atoms in the vacant lattice.
+    under the conditions of the phase (csst.phase). x has the state variables, then the site fractions. The constituents
+    that the conditions fix stay at the lower limit. Returns the driving force per mole of atoms at the minimum, or -inf
+    if the minimum holds more of an absent element than COMPOSITION_RESOLUTION, because the potential of an absent
+    element is not determined. Where GM has no lower bound in the vacant lattice (unbounded_vacant_lattice), a step into
+    the vacant lattice ends the minimization, because the phase has no minimum that holds atoms in the vacant lattice.
     """
     cdef int num_statevars = compset.phase_record.num_statevars
     cdef int iteration, k

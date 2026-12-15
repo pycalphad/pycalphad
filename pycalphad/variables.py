@@ -611,7 +611,8 @@ class MolesRatio(StateVariable):
                 delta_formula = jacobian[:, :num_statevars] @ deltas.delta_statevars \
                     + jacobian[:, num_statevars:] @ deltas.delta_sitefracs[idx]
                 delta_x = (delta_formula - np.asarray(compset.X) * delta_formula.sum()) / formula_moles.sum()
-                change += (0.0 if of_phase else deltas.delta_phase_amounts[idx]) * np.asarray(compset.X) + amount * delta_x
+                delta_amount = 0.0 if of_phase else deltas.delta_phase_amounts[idx]
+                change += delta_amount * np.asarray(compset.X) + amount * delta_x
         if denominator is not None and denominator @ moles == 0:
             raise ValueError(f"{self} is a fraction of nothing. Got composition sets: {compsets}")
         return numerator, denominator, moles, change
@@ -795,8 +796,9 @@ class ChemicalPotential(StateVariable):
 
     def _terms(self, phase_record):
         """
-        The index and the coefficient of each nonvacant element in the chemical potential: the row of the component
-        basis with the name of the component, else the formula of the component (AL2CR in the basis of the elements).
+        The index and the coefficient of each nonvacant element in the chemical potential. The coefficients are the row
+        of the component basis with the name of the component, else the formula of the component (AL2CR in the basis
+        of the elements).
         """
         factory = getattr(phase_record, 'phase_record_factory', None)
         index = getattr(factory, 'basis_component_index', {}).get(str(self.species))
@@ -808,7 +810,8 @@ class ChemicalPotential(StateVariable):
     def compute_property(self, compsets, cur_conds, chemical_potentials):
         if len(compsets) == 0:
             return np.atleast_1d(np.full(self.shape, fill_value=np.nan))
-        return np.atleast_1d(sum(amount * chemical_potentials[el] for el, amount in self._terms(compsets[0].phase_record)))
+        terms = self._terms(compsets[0].phase_record)
+        return np.atleast_1d(sum(amount * chemical_potentials[el] for el, amount in terms))
 
     def jansson_derivative(self, compsets, cur_conds, chemical_potentials, deltas: JanssonDerivativeDeltas):
         "Compute Jansson derivative with self as numerator, with the given deltas"
@@ -862,7 +865,8 @@ class Moles(MolesRatio):
 
     * ``Moles()``                -> total system moles (returns a ``SystemMolesType``)
     * ``Moles('AL')``            -> moles of a component (symbol ``N_AL``)
-    * ``Moles('FCC_A1', 'AL')``  -> phase-local moles of a component; valid to construct (like ``X('FCC_A1', 'AL')``) but not yet a solver condition
+    * ``Moles('FCC_A1', 'AL')``  -> phase-local moles of a component, which can be made (like ``X('FCC_A1', 'AL')``)
+      but are not a condition of the solver
     """
     implementation_units = 'mol'
     display_units = 'mol'

@@ -29,7 +29,8 @@ functions or PhaseRecords. The following issues track this behavior:
 """
 from pycalphad.core.cache import lru_cache
 from pycalphad.core.utils import wrap_symbol
-from symengine import Add, Basic, ComplexDouble, Integer, Piecewise, Pow, RealDouble, sympify, lambdify, I, zoo, oo, have_llvm
+from symengine import Add, Basic, ComplexDouble, Integer, Piecewise, Pow, RealDouble, sympify, lambdify, I, zoo, oo, \
+    have_llvm
 from collections import namedtuple
 
 BuildFunctionsResult = namedtuple('BuildFunctionsResult', ['func', 'grad', 'hess'])
@@ -171,8 +172,8 @@ def build_functions(symengine_graph, variables, parameters=None, wrt=None,
 
 
 @lru_cache(maxsize=512)
-def build_constraint_functions(variables, constraints, parameters=None, func_options=None, jac_options=None, hess_options=None,
-                               include_jac=True, include_hess=True):
+def build_constraint_functions(variables, constraints, parameters=None, func_options=None, jac_options=None,
+                               hess_options=None, include_jac=True, include_hess=True):
     """Build callables functions for the constraints, constraint Jacobian, and constraint Hessian.
 
     Parameters

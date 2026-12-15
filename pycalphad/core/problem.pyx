@@ -48,8 +48,8 @@ def phase_absence(PhaseRecord phase_record, const int[::1] absent_elements, doub
     cdef int i, j, k
     cdef int num_dof = phase_record.num_statevars + phase_record.phase_dof
     fixed = np.asarray(constituents_to_fix(phase_record, absent_elements))
-    unfixable = sorted({absent_elements[k] for i in range(phase_record.phase_dof) for k in range(absent_elements.shape[0])
-                        if not fixed[i] and phase_record.constituent_holds_element[i, absent_elements[k]]})
+    unfixable = sorted({el for i in range(phase_record.phase_dof) for el in absent_elements
+                        if not fixed[i] and phase_record.constituent_holds_element[i, el]})
     can_form = len(unfixable) == 0 or not phase_record.linear_moles
     if len(unfixable) > 0 and not phase_record.linear_moles:
         # The moles depend on the site fractions through the site ratios, so a configuration inside every sublattice
@@ -60,7 +60,8 @@ def phase_absence(PhaseRecord phase_record, const int[::1] absent_elements, doub
         jacobian = np.zeros((phase_record.num_elements, num_dof))
         phase_record.formulamoles_jac(jacobian, point)
         carries = np.any(jacobian[unfixable, phase_record.num_statevars:] != 0, axis=0)
-        holds = np.array([holds_absent_element(phase_record, i, absent_elements) for i in range(phase_record.phase_dof)])
+        holds = np.array([holds_absent_element(phase_record, i, absent_elements)
+                          for i in range(phase_record.phase_dof)])
         for i in range(phase_record.phase_dof):
             if carries[i] and not holds[i] and any(sublattices[j] == sublattices[i] and not carries[j] and not holds[j]
                                                    for j in range(phase_record.phase_dof)):
@@ -71,8 +72,8 @@ def phase_absence(PhaseRecord phase_record, const int[::1] absent_elements, doub
 
 cdef class PhaseConditions:
     """
-    What the conditions at a point imply for one phase: the constituents that they fix at the lower limit, and the
-    phase-local conditions as rows. A row on the moles M of the elements per formula unit is coefficients . M = 0, for
+    The constituents of one phase that the conditions at a point fix at the lower limit, and the phase-local conditions
+    of the phase as rows. A row on the moles M of the elements per formula unit is coefficients . M = 0, for
     example (x(AL) - 0.3) . M = 0 for X(LIQUID, AL) = 0.3. A row on a site fraction is y[index] = value.
 
     Parameters
@@ -121,8 +122,8 @@ cdef class EquilibriumProblem:
     fraction_coefficients, fraction_rhs, amount_coefficients, amount_rhs, chempot_coefficients, chempot_rhs : ndarray
         The rows of the conditions on fractions, amounts and chemical potentials of several elements
     condition_names : tuple of str
-        The condition of each row: the fractions, the amounts, the combinations of chemical potentials, the fixed
-        chemical potentials and the fixed state variables
+        The condition of each row, in the order fractions, amounts, combinations of chemical potentials, fixed chemical
+        potentials and fixed state variables
     fixed_chempot_indices, fixed_chempot_values : ndarray
         The elements with a fixed chemical potential, and their chemical potentials
     absent_element_indices : ndarray
@@ -173,12 +174,13 @@ cdef class EquilibriumProblem:
         self.phases = {} if phases is None else phases
 
     def __reduce__(self):
-        return EquilibriumProblem, (self.num_statevars, np.array(self.fraction_coefficients), np.array(self.fraction_rhs),
-                np.array(self.amount_coefficients), np.array(self.amount_rhs), np.array(self.chempot_coefficients),
-                np.array(self.chempot_rhs), self.condition_names, np.array(self.fixed_chempot_indices),
-                np.array(self.fixed_chempot_values), np.array(self.absent_element_indices),
-                np.array(self.fixed_statevar_indices), np.array(self.fixed_statevar_values), self.system_amount,
-                self.phases)
+        return EquilibriumProblem, (
+            self.num_statevars, np.array(self.fraction_coefficients), np.array(self.fraction_rhs),
+            np.array(self.amount_coefficients), np.array(self.amount_rhs), np.array(self.chempot_coefficients),
+            np.array(self.chempot_rhs), self.condition_names, np.array(self.fixed_chempot_indices),
+            np.array(self.fixed_chempot_values), np.array(self.absent_element_indices),
+            np.array(self.fixed_statevar_indices), np.array(self.fixed_statevar_values), self.system_amount,
+            self.phases)
 
     def with_mole_fraction(self, int element, double mole_fraction):
         "The problem with the mole fraction of the element in place of its fixed chemical potential."
@@ -187,14 +189,16 @@ cdef class EquilibriumProblem:
         first = num_fractions + self.amount_rhs.shape[0] + self.chempot_rhs.shape[0]
         names = self.condition_names
         return EquilibriumProblem(
-            self.num_statevars, np.concatenate([self.fraction_coefficients, np.eye(self.num_elements)[element:element + 1]]),
+            self.num_statevars,
+            np.concatenate([self.fraction_coefficients, np.eye(self.num_elements)[element:element + 1]]),
             np.append(self.fraction_rhs, mole_fraction), np.array(self.amount_coefficients), np.array(self.amount_rhs),
             np.array(self.chempot_coefficients), np.array(self.chempot_rhs),
             names[:num_fractions] + (f'X_{element}',) + names[num_fractions:first] +
             tuple(names[first + k] for k in fixed) + names[first + self.fixed_chempot_indices.shape[0]:],
             np.asarray(self.fixed_chempot_indices)[fixed].astype(np.int32),
             np.asarray(self.fixed_chempot_values)[fixed].astype(np.float64), np.array(self.absent_element_indices),
-            np.array(self.fixed_statevar_indices), np.array(self.fixed_statevar_values), self.system_amount, self.phases)
+            np.array(self.fixed_statevar_indices), np.array(self.fixed_statevar_values), self.system_amount,
+            self.phases)
 
     cdef PhaseConditions of_phase(self, str phase_name):
         "What the conditions imply for the phase."

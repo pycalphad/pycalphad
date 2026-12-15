@@ -6,7 +6,8 @@ cimport cython
 
 cdef public class CompositionSet(object)[type CompositionSetType, object CompositionSetObject]:
     """
-    A configuration of a phase's site fractions with an amount (NP, in moles of atoms) and its energy at the current state variables.
+    A configuration of a phase's site fractions with an amount (NP, in moles of atoms) and its energy at the current
+    state variables.
 
     The core changes composition set objects in place.
     A fixed composition set is enforced to be stable with the given amount, usually zero.

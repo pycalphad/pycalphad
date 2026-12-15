@@ -15,7 +15,8 @@ if TYPE_CHECKING:
     from pycalphad.core.phase_rec import PhaseRecord
 
 
-def without_absent_components(conds: Mapping, components: Sequence["v.Component"]) -> tuple[Mapping, list[ComponentName]]:
+def without_absent_components(conds: Mapping,
+                              components: Sequence["v.Component"]) -> tuple[Mapping, list[ComponentName]]:
     """
     A copy of the conditions without the fractions of the components that have no amount, and the names of those
     components. These are the components with a mole or mass fraction of zero, and the dependent component when the
@@ -75,7 +76,9 @@ def _named_condition(key):
     "The property of a condition that the conditions can give by its name ('N', 'N_AL', 'MU_AL')"
     if not isinstance(key, str):
         return key
-    return v.N if key == 'N' else v.Moles(key[2:]) if key.startswith('N_') else v.MU(key[3:]) if key.startswith('MU_') else key
+    if key == 'N':
+        return v.N
+    return v.Moles(key[2:]) if key.startswith('N_') else v.MU(key[3:]) if key.startswith('MU_') else key
 
 
 def equilibrium_problem(conds: Mapping, phase_records: "PhaseRecordFactory | PhaseRecord") -> EquilibriumProblem:
@@ -101,7 +104,8 @@ def equilibrium_problem(conds: Mapping, phase_records: "PhaseRecordFactory | Pha
         values[str(key)] = value
         if key == v.N:
             system_amount = value
-        if isinstance(key, (str, v.IndependentPotential, v.SiteFraction)) or getattr(key, 'phase_name', None) is not None:
+        phase_local = getattr(key, 'phase_name', None) is not None
+        if isinstance(key, (str, v.IndependentPotential, v.SiteFraction)) or phase_local:
             continue
         for symbol in getattr(key, 'symbols', [key]):
             if getattr(symbol, 'species', None) is not None and str(symbol.species) not in components:
@@ -139,8 +143,8 @@ def equilibrium_problem(conds: Mapping, phase_records: "PhaseRecordFactory | Pha
 
 def _local_rows(conditions: list, phase_record, phase_records) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
-    The phase-local conditions of one phase as rows: the rows of its fractions of components on the moles per formula
-    unit, (numerator - value * denominator) . M = 0, and the constituents and values of its site fractions.
+    The phase-local conditions of one phase as rows. A fraction of a component is a row on the moles per formula unit,
+    (numerator - value * denominator) . M = 0, and a site fraction is a constituent and its value.
     """
     rows, indices, values = [], [], []
     for key, value in conditions:
@@ -158,8 +162,8 @@ def _local_rows(conditions: list, phase_record, phase_records) -> tuple[np.ndarr
 
 def phase_conditions(conds: Mapping, phase_records: "PhaseRecordFactory", absent_elements=()) -> dict:
     """
-    The PhaseConditions of each phase that the conditions imply something for: what the absent elements imply
-    (phase_absence), and the phase-local conditions as rows (_local_rows).
+    The PhaseConditions of each phase that the absent elements (phase_absence) or the phase-local conditions
+    (_local_rows) constrain.
     """
     local = {}
     for key, value in conds.items():

@@ -12,8 +12,8 @@ from pycalphad.core.composition_set cimport CompositionSet
 from pycalphad.core.grid cimport Grid
 from pycalphad.core.problem cimport EquilibriumProblem, PhaseConditions
 from pycalphad.core.compset_refinement cimport refine, refine_at
-from pycalphad.core.tolerances cimport COMP_DIFFERENCE_TOL, COMPOSITION_RESOLUTION, FICTITIOUS_ENERGY, MIN_DRIVING_FORCE, \
-    MIN_PHASE_AMOUNT, NEWTON_RTOL
+from pycalphad.core.tolerances cimport COMP_DIFFERENCE_TOL, COMPOSITION_RESOLUTION, FICTITIOUS_ENERGY, \
+    MIN_DRIVING_FORCE, MIN_PHASE_AMOUNT, NEWTON_RTOL
 from pycalphad.core.hyperplane cimport hyperplane
 from pycalphad.core.minimizer cimport local_equilibrium, largest_row_residual
 from pycalphad.core.equilibrium_system cimport Equilibrium
@@ -247,8 +247,8 @@ cdef tuple hull_of(EquilibriumProblem problem, compositions, energies, dict basi
 
 cdef object hull_fixed_indices(EquilibriumProblem problem):
     """
-    The elements whose chemical potentials a hyperplane keeps: the fixed chemical potentials and the absent elements,
-    whose chemical potentials are zero in the calculation, so that the hull is in the space of the other elements.
+    The elements with a fixed chemical potential and the absent elements, whose chemical potentials are zero in the
+    calculation. The hull is in the space of the other elements.
     """
     return np.union1d(problem.fixed_chempot_indices, problem.absent_element_indices).astype(np.uintp)
 
@@ -336,7 +336,7 @@ cdef list starting_composition_sets(EquilibriumProblem problem, Grid grid, dict 
     the chemical potentials of the hull, and points of a phase that reach the same state are one composition set.
     Without potential conditions, the composition sets get the amounts of their own lower convex hull.
     """
-    cdef double amount
+    cdef double amount, driving_force
     cdef CompositionSet compset
     chemical_potentials, simplex, fractions = hull_of(problem, grid.compositions, grid.energies, basis_compositions)
     chemical_potentials[np.asarray(problem.fixed_chempot_indices)] = problem.fixed_chempot_values
@@ -348,7 +348,8 @@ cdef list starting_composition_sets(EquilibriumProblem problem, Grid grid, dict 
         # An amount below MIN_PHASE_AMOUNT is the rounding error of zero, for a grid point on the starting hyperplane
         amount = (0 if amount < MIN_PHASE_AMOUNT else amount) * problem.system_amount
         compset = grid_composition_set(grid, point, amount)
-        other = same_state(compset, refine(compset, problem, chemical_potentials), composition_sets, chemical_potentials)
+        driving_force = refine(compset, problem, chemical_potentials)
+        other = same_state(compset, driving_force, composition_sets, chemical_potentials)
         if other is None:
             composition_sets.append(compset)
         else:
@@ -411,9 +412,9 @@ def global_equilibrium(list composition_sets, EquilibriumProblem problem, Grid g
     The global equilibrium under the conditions of the problem, from the composition sets, which change in place, or
     from the lower convex hull of the grid if no composition sets are given (starting_composition_sets). Rounds of a
     local equilibrium, the candidates below its hyperplane (find_candidates) and the amounts of the lower convex hull
-    end where no candidate is below the hyperplane. The grid is at the state variables of the problem. With a free
-    state variable, the equilibrium is global over the configurations of the grid. With the chemical potential of one
-    element fixed, the search goes through problems at fixed mole fractions of that element (at_fixed_chemical_potential).
+    end where no candidate is below the hyperplane. The grid is at the state variables of the problem. With a free state
+    variable, the equilibrium is global over the configurations of the grid. With the chemical potential of one element
+    fixed, the search goes through problems at fixed mole fractions of that element (at_fixed_chemical_potential).
     """
     return global_equilibrium_from(list(composition_sets), problem, grid, {})
 

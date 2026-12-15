@@ -40,7 +40,8 @@ cdef void simplex_fractions(const double[:,::1] compositions, int* trial_simplex
         for i in range(simplex_size):
             f_matrix[row + simplex_size*i] = 0
             for j in range(compositions.shape[1]):
-                f_matrix[row + simplex_size*i] += fixed_lincomb_molefrac_coefs[row, j] * compositions[trial_simplex[i], j]
+                f_matrix[row + simplex_size*i] += (fixed_lincomb_molefrac_coefs[row, j]
+                                                   * compositions[trial_simplex[i], j])
         out_fractions[row] = fixed_lincomb_molefrac_rhs[row]
     solve(f_matrix, simplex_size, &out_fractions[0], int_tmp)
 
@@ -59,7 +60,8 @@ cdef bint same_free_composition(const double[:,::1] compositions, int point, int
         other_total += compositions[other, free_chempot_indices[i]]
     for i in range(num_free):
         if fabs(compositions[point, free_chempot_indices[i]] * other_total
-                - compositions[other, free_chempot_indices[i]] * total) > COMPOSITION_RESOLUTION * fabs(total * other_total):
+                - compositions[other, free_chempot_indices[i]] * total) \
+                > COMPOSITION_RESOLUTION * fabs(total * other_total):
             return False
     return total != 0 and other_total != 0
 

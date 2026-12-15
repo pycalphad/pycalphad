@@ -1,6 +1,6 @@
 """
-The equilibrium system of Sundman et al. (2015): the state of the iterations (LocalEquilibriumState) under the conditions of an
-EquilibriumProblem, the rows of the system, and the differentials of an equilibrium.
+The equilibrium system of Sundman et al. (2015): the state of the iterations (LocalEquilibriumState) under the
+conditions of an EquilibriumProblem, the rows of the system, and the differentials of an equilibrium.
 """
 cimport cython
 import numpy as np
@@ -47,7 +47,8 @@ cdef void write_row_stable_phase(double[:] out_row, double* out_rhs, Equilibrium
 
 
 @cython.boundscheck(False)
-cdef bint configuration_matters(CompositionSetWork csst, double* coefficients, double value, int num_statevars) noexcept nogil:
+cdef bint configuration_matters(CompositionSetWork csst, double* coefficients, double value,
+                                int num_statevars) noexcept nogil:
     """
     Whether a step of the site fractions that keeps the constraints (free_mass_jac) changes (coefficients - value) . n
     by more than the rounding error of the sum. For example, no such step changes the mole fraction of the element
@@ -112,7 +113,8 @@ cdef int fill_rows_of_fixed_values(double[::1,:] equilibrium_matrix, double[::1]
     """
     The rows of the fixed combinations of chemical potentials, of the fixed chemical potentials of single elements, of
     the fixed state variables and of the amounts of the fixed composition sets, from `row`. The right-hand sides of the
-    chemical potentials are their values, and those of the state variables and amounts are changes. Returns the next row.
+    chemical potentials are their values, and those of the state variables and amounts are changes. Returns the next
+    row.
     """
     cdef int num_present = problem.present_element_indices.shape[0]
     cdef int num_stable = num_free + state.fixed_stable_compset_indices.shape[0]
@@ -165,8 +167,8 @@ cdef void fill_equilibrium_system(double[::1,:] equilibrium_matrix, double[::1] 
             for el in range(num_elements):
                 value += problem.fraction_coefficients[cond_idx, el] * state.mole_fractions[el]
             write_row_fixed_moles(equilibrium_matrix[row + cond_idx, :], &equilibrium_rhs[row + cond_idx],
-                                       &problem.fraction_coefficients[cond_idx, 0], value, 1 / state.system_amount, problem,
-                                       state, idx, num_present + i, num_stable)
+                                  &problem.fraction_coefficients[cond_idx, 0], value, 1 / state.system_amount, problem,
+                                  state, idx, num_present + i, num_stable)
         for cond_idx in range(num_amounts):
             write_row_fixed_moles(equilibrium_matrix[row + num_fractions + cond_idx, :],
                                        &equilibrium_rhs[row + num_fractions + cond_idx],
@@ -189,8 +191,8 @@ cdef void fill_equilibrium_system(double[::1,:] equilibrium_matrix, double[::1] 
 
 cdef class Equilibrium:
     """
-    One live equilibrium: its composition sets, the problem that it solves, its chemical potentials and whether the
-    solve converged. The composition sets are those in the equilibrium, fixed composition sets included.
+    The composition sets of one equilibrium, fixed composition sets included, the problem that it solves, its chemical
+    potentials and whether the solve converged.
     """
     def __init__(self, list composition_sets, EquilibriumProblem problem, chemical_potentials, bint converged):
         self.composition_sets = composition_sets
@@ -336,7 +338,8 @@ cdef void tangent_hyperplane(LocalEquilibriumState state, EquilibriumProblem pro
         constraints = np.asarray(csst.constraint_jac)[:, num_statevars:]
         of_potentials.append(metric * (moles[free].T @ open_directions))
         of_multipliers.append(metric * constraints.T)
-        gradients.append(metric[:, 0] * (np.asarray(csst.grad)[num_statevars:] - np.asarray(state.chemical_potentials) @ moles))
+        chemical_potentials = np.asarray(state.chemical_potentials)
+        gradients.append(metric[:, 0] * (np.asarray(csst.grad)[num_statevars:] - chemical_potentials @ moles))
     # The unknowns are the change of the hyperplane along the open directions and the multipliers of the constraints
     matrix = np.hstack([np.concatenate(of_potentials), block_diag(*of_multipliers)])
     solution = np.linalg.lstsq(matrix, np.concatenate(gradients), rcond=sqrt(DBL_EPSILON))[0]
@@ -405,7 +408,8 @@ cdef class LocalEquilibriumState:
         "Set the composition sets in the equilibrium whose amounts are free. The others, unless fixed, have no amount."
         cdef int idx
         self.free_stable_compset_indices = np.array(sorted(indices), dtype=np.int32)
-        self.stable_compset_indices = np.union1d(self.free_stable_compset_indices, self.fixed_stable_compset_indices).astype(np.int32)
+        self.stable_compset_indices = np.union1d(self.free_stable_compset_indices,
+                                                 self.fixed_stable_compset_indices).astype(np.int32)
         # The brackets of the state variables (bracket_state_variables) are from other composition sets
         self.statevar_below[:] = -INFINITY
         self.statevar_above[:] = INFINITY
@@ -468,7 +472,8 @@ cdef class LocalEquilibriumState:
         for el in range(self.mole_fractions.shape[0]):
             self.mole_fractions[el] /= self.system_amount
 
-cdef int equilibrium_system_size(EquilibriumProblem problem, LocalEquilibriumState state, int num_free_stable) except -1:
+cdef int equilibrium_system_size(EquilibriumProblem problem, LocalEquilibriumState state,
+                                 int num_free_stable) except -1:
     """
     The size of the equilibrium system with num_free_stable free stable composition sets. The columns are the chemical
     potentials of the present elements, the amounts of the stable composition sets and the state variables, fixed or
@@ -483,11 +488,13 @@ cdef int equilibrium_system_size(EquilibriumProblem problem, LocalEquilibriumSta
     return num_unknowns
 
 
-cdef tuple construct_equilibrium_system(EquilibriumProblem problem, LocalEquilibriumState state, object free_stable=None):
+cdef tuple construct_equilibrium_system(EquilibriumProblem problem, LocalEquilibriumState state,
+                                        object free_stable=None):
     """
     The equilibrium system at the state. The free stable composition sets are `free_stable`, or those of the state.
     """
-    cdef int[::1] free = state.free_stable_compset_indices if free_stable is None else np.asarray(free_stable, dtype=np.int32)
+    cdef int[::1] free = state.free_stable_compset_indices if free_stable is None \
+        else np.asarray(free_stable, dtype=np.int32)
     cdef int size = equilibrium_system_size(problem, state, free.shape[0])
     equilibrium_matrix = np.zeros((size, size), order='F')  # Fortran ordering required by call into lapack
     equilibrium_rhs = np.zeros(size)
@@ -521,7 +528,8 @@ cdef list configuration_weights(EquilibriumProblem problem, LocalEquilibriumStat
             value = coefficients @ np.asarray(state.mole_fractions) if of_fractions else 0.0
             row_coefficients = coefficients
             if configuration_matters(csst, &row_coefficients[0], value, problem.num_statevars):
-                weights[idx][num_stable + row] = per_amount * state.phase_amt[idx] * ((coefficients - value) @ moles_jac)
+                weights[idx][num_stable + row] = (per_amount * state.phase_amt[idx]
+                                                  * ((coefficients - value) @ moles_jac))
     return weights
 
 
@@ -532,9 +540,9 @@ cdef class EquilibriumSensitivities:
     right-hand side of its row gives the changes of the chemical potentials of all elements, of the state variables, of
     the amounts of the composition sets (moles of atoms) and of their site fractions, with the phases held fixed. Where
     the equilibrium does not determine an unknown, the sensitivities are the least-norm solution, and `null_space` has
-    the changes of the unknowns that the equilibrium leaves free (rows). Where the change of a condition has no solution,
-    all sensitivities to it are NaN. The sensitivities are of the composition sets, chemical potentials and parameters
-    of the decomposition (describes).
+    the changes of the unknowns that the equilibrium leaves free (rows). Where the change of a condition has no
+    solution, all sensitivities to it are NaN. The sensitivities are of the composition sets, chemical potentials and
+    parameters of the decomposition (describes).
     """
     def __init__(self, Equilibrium equilibrium):
         cdef LocalEquilibriumState state
@@ -548,7 +556,8 @@ cdef class EquilibriumSensitivities:
         state.chemical_potentials[:] = chemical_potentials
         state.recompute(problem)
         self.num_stable = state.stable_compset_indices.shape[0]
-        self.stable = np.concatenate([state.free_stable_compset_indices, state.fixed_stable_compset_indices]).astype(int)
+        self.stable = np.concatenate([state.free_stable_compset_indices,
+                                      state.fixed_stable_compset_indices]).astype(int)
         self.phase_amounts = np.array(state.phase_amt)
         self.responses = [(np.array(csst.c_chempots), np.array(csst.c_statevars), csst.moles_normalization,
                            np.array(csst.moles_normalization_grad)) for csst in state.cs_states]

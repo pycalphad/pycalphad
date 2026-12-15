@@ -108,10 +108,10 @@ class Conditions:
     def _fractions_within_limits(self, prop, fractions):
         """
         Fractions clipped to their limits. A fraction within COMPOSITION_RESOLUTION of zero or one is exactly zero or
-        one: a component with no amount in the system is absent (without_absent_components), and one with no amount in
-        a phase is a constraint of that phase. A fraction of the system outside zero to one stays, because a fraction of
-        a component of several elements can be negative (an oxygen deficit is a negative X(O2) of the components AO2,
-        B2O3, O2).
+        one, because a component with no amount in the system is absent (without_absent_components) and a component with
+        no amount in a phase is a constraint of that phase. A fraction of the system outside zero to one stays, because
+        a fraction of a component of several elements can be negative (an oxygen deficit is a negative X(O2) of the
+        components AO2, B2O3, O2).
         """
         minimum = MIN_SITE_FRACTION if isinstance(prop, v.SiteFraction) else self.minimum_composition
         of_system = not isinstance(prop, v.SiteFraction) and prop.phase_name is None
@@ -135,7 +135,8 @@ class Conditions:
                 if symbol not in self._wks.models[phase_name].variables:
                     raise ConditionError(f'{symbol} refers to non-existent constituent')
             elif phase_name is not None and (symbol is not prop or isinstance(symbol, v.Moles)):
-                raise ConditionError(f'{symbol} is of one phase: moles, masses and the terms of a linear combination can only be of the system')
+                raise ConditionError(f'{symbol} is of one phase, but moles, masses and the terms of a linear '
+                                     f'combination can only be of the system')
             elif species is not None and species.number_of_atoms == 0:
                 raise ConditionError(f'{symbol}: pure vacancy components cannot be conditions')
             elif species is not None and species not in components:

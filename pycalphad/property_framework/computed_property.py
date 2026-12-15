@@ -71,7 +71,7 @@ class ModelComputedProperty(object):
             return None
 
     def _is_molar(self) -> bool:
-        "Whether the property is per mole of atoms, by its units (as in units.py). TODO: suffixes that say how a property is normalized."
+        "Whether the property is per mole of atoms, by its units (as in units.py)."
         return '/ mol' in str(self.implementation_units)
 
     def compute_property(self, compsets: List[CompositionSet], cur_conds: Dict[str, float], chemical_potentials: npt.ArrayLike) -> npt.ArrayLike:
@@ -80,7 +80,9 @@ class ModelComputedProperty(object):
         if self.phase_name is None:
             result = np.sum([compset.NP*self._compute_per_phase_property(compset, cur_conds) for compset in compsets])
             # Per mole of atoms of the system. The system need not have one mole of atoms.
-            return result / v.N.compute_property(compsets, cur_conds, chemical_potentials) if self._is_molar() else result
+            if self._is_molar():
+                return result / v.N.compute_property(compsets, cur_conds, chemical_potentials)
+            return result
         else:
             tokens = self.phase_name.split('#')
             phase_name = tokens[0]
@@ -308,10 +310,14 @@ def sensitivities_to(sensitivities, compsets, condition):
 
 
 def jansson_deltas(deltas):
-    "The JanssonDerivativeDeltas of each column of the changes of the chemical potentials, state variables, amounts and site fractions."
+    """
+    The JanssonDerivativeDeltas of each column of the changes of the chemical potentials, state variables, amounts and
+    site fractions.
+    """
     delta_chemical_potentials, delta_statevars, delta_phase_amounts, delta_site_fractions = deltas
     return [JanssonDerivativeDeltas(delta_chemical_potentials=delta_chemical_potentials[:, k],
-                                    delta_statevars=delta_statevars[:, k], delta_phase_amounts=delta_phase_amounts[:, k],
+                                    delta_statevars=delta_statevars[:, k],
+                                    delta_phase_amounts=delta_phase_amounts[:, k],
                                     delta_sitefracs=[delta_y[:, k] for delta_y in delta_site_fractions],
                                     delta_parameters=None)
             for k in range(delta_chemical_potentials.shape[1])]
@@ -342,7 +348,8 @@ class JanssonDerivative:
         if not isinstance(self.numerator, DifferentiableComputableProperty):
             raise TypeError(f'{self.numerator} is not a differentiable property')
         self.denominator = as_property(denominator)
-        if not isinstance(self.denominator, v.StateVariable) or getattr(self.denominator, 'phase_name', None) is not None:
+        phase_local = getattr(self.denominator, 'phase_name', None) is not None
+        if not isinstance(self.denominator, v.StateVariable) or phase_local:
             raise TypeError(f'{self.denominator} cannot be used in the denominator of a Jansson derivative')
 
     @property

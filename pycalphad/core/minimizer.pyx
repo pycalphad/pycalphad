@@ -14,10 +14,8 @@ from pycalphad.core.compset_refinement cimport CompositionSetWork, take_work, re
     slope_of_step, refine_site_fractions, largest_relative_step, is_vacant_lattice, unbounded_vacant_lattice, \
     free_energy_gradient
 from pycalphad.core.problem cimport EquilibriumProblem, PhaseConditions
-from pycalphad.core.equilibrium_system cimport Equilibrium, LocalEquilibriumState, LocalEquilibriumWork, fill_equilibrium_system, \
-    take_solve_work, \
-    release_solve_work, \
-    equilibrium_system_size, construct_equilibrium_system
+from pycalphad.core.equilibrium_system cimport Equilibrium, LocalEquilibriumState, LocalEquilibriumWork, \
+    fill_equilibrium_system, take_solve_work, release_solve_work, equilibrium_system_size, construct_equilibrium_system
 from pycalphad.core.tolerances cimport MIN_DRIVING_FORCE, COMPOSITION_RESOLUTION, COMP_DIFFERENCE_TOL, \
     POTENTIAL_SCALE, NEWTON_RTOL, ALLOWED_PHASE_RESIDUAL, BACKTRACKING_FACTOR, SUFFICIENT_DECREASE, SUM_RTOL
 
@@ -146,8 +144,9 @@ cdef PhaseConditions at_fixed_composition(PhaseConditions phase, const double[::
     x = np.asarray(mole_fractions)
     rows = [np.eye(num_elements)[el] - x[el] for el in range(num_elements) if el != int(np.argmax(x))]
     existing = np.asarray(phase.moles_coefficients).reshape(-1, num_elements)
-    return PhaseConditions(phase.fixed_constituents, np.ascontiguousarray(np.concatenate([existing, rows]), dtype=np.float64),
-                           phase.site_fraction_indices, phase.site_fraction_values, phase.can_form)
+    moles_coefficients = np.ascontiguousarray(np.concatenate([existing, rows]), dtype=np.float64)
+    return PhaseConditions(phase.fixed_constituents, moles_coefficients, phase.site_fraction_indices,
+                           phase.site_fraction_values, phase.can_form)
 
 
 cdef bint leave_saddle_points(EquilibriumProblem problem, LocalEquilibriumState state):
@@ -187,7 +186,7 @@ cdef bint leave_saddle_points(EquilibriumProblem problem, LocalEquilibriumState 
 
 
 cdef bint changes_energies(LocalEquilibriumState state, int statevar_idx, double delta) noexcept:
-    "Whether a step of a state variable changes the energy of a stable composition set by more than ALLOWED_PHASE_RESIDUAL"
+    "Whether a step of a state variable changes the energy of a stable composition set by more than the tolerance."
     cdef CompositionSetWork csst
     cdef int k
     for k in range(state.stable_compset_indices.shape[0]):
@@ -198,7 +197,8 @@ cdef bint changes_energies(LocalEquilibriumState state, int statevar_idx, double
 
 
 @cython.boundscheck(False)
-cdef void bracket_state_variables(EquilibriumProblem problem, LocalEquilibriumState state, double[::1] equilibrium_soln) noexcept:
+cdef void bracket_state_variables(EquilibriumProblem problem, LocalEquilibriumState state,
+                                  double[::1] equilibrium_soln) noexcept:
     """
     Shorten the solution where the step of a free state variable would leave its bracket, and set whether the free
     state variables are resolved (state.statevars_resolved).
@@ -215,7 +215,7 @@ cdef void bracket_state_variables(EquilibriumProblem problem, LocalEquilibriumSt
     cdef int i, idx
     cdef double value, delta, other
     cdef double fraction = 1
-    cdef bint toward, near
+    cdef bint toward, near, returned
     if state.statevars_resolved:
         return
     state.statevars_resolved = problem.free_statevar_indices.shape[0] > 0
@@ -235,7 +235,8 @@ cdef void bracket_state_variables(EquilibriumProblem problem, LocalEquilibriumSt
         toward = (other - value) * delta > 0
         near = fabs(other - value) <= NEWTON_RTOL * fabs(value)
         # Resolved where the last step came from the other end
-        if not (toward and near and fabs(value - state.last_statevar_step[idx] - other) <= 4 * DBL_EPSILON * fabs(value)):
+        returned = fabs(value - state.last_statevar_step[idx] - other) <= 4 * DBL_EPSILON * fabs(value)
+        if not (toward and near and returned):
             state.statevars_resolved = False
         if not toward:
             if delta > 0:
@@ -257,13 +258,15 @@ cdef double largest_internal_step(EquilibriumProblem problem, LocalEquilibriumSt
     cdef int i, cs_idx
     cdef CompositionSetWork csst
     cdef CompositionSet compset
+    cdef double[::1] site_fractions
     state.delta_statevars[:] = 0
     for i in range(state.stable_compset_indices.shape[0]):
         cs_idx = state.stable_compset_indices[i]
         compset = state.compsets[cs_idx]
         csst = state.cs_states[cs_idx]
         csst.newton_step(state.chemical_potentials, state.delta_statevars)
-        largest = fmax(largest, largest_relative_step(csst, state.dof[cs_idx, problem.num_statevars:compset.dof.shape[0]]))
+        site_fractions = state.dof[cs_idx, problem.num_statevars:compset.dof.shape[0]]
+        largest = fmax(largest, largest_relative_step(csst, site_fractions))
     return largest
 
 
@@ -271,10 +274,10 @@ cdef double largest_internal_step(EquilibriumProblem problem, LocalEquilibriumSt
 cdef void subtract_known_unknowns(EquilibriumProblem problem, LocalEquilibriumState state, double[::1, :] matrix,
                                   double[::1] rhs, int num_rows, double[::1] solution):
     """
-    Move the unknowns that a row determines alone to the right-hand side of the first num_rows rows: the fixed chemical
-    potentials of single elements, then the changes of the fixed state variables and of the amounts of the fixed
-    composition sets, which `solution` receives, then the free chemical potentials, so that the unknowns of those are
-    their changes.
+    Move the unknowns that a row determines alone to the right-hand side of the first num_rows rows. These unknowns are
+    the fixed chemical potentials of single elements, the changes of the fixed state variables and the changes of the
+    amounts of the fixed composition sets, which `solution` receives. The free chemical potentials then move too, so
+    that their unknowns are their changes.
     """
     cdef int num_present = problem.present_element_indices.shape[0]
     cdef int num_free = state.free_stable_compset_indices.shape[0]
@@ -319,7 +322,7 @@ cdef int write_newton_system(EquilibriumProblem problem, LocalEquilibriumState s
     cdef list columns = [problem.element_columns[problem.free_chempot_indices[i]]
                          for i in range(problem.free_chempot_indices.shape[0])] + \
         list(range(num_present, num_present + num_free)) + \
-        [num_present + num_stable + problem.free_statevar_indices[i] for i in range(problem.free_statevar_indices.shape[0])]
+        [num_present + num_stable + idx for idx in problem.free_statevar_indices]
     cdef int size = len(columns)
     fill_equilibrium_system(full.matrix, full.rhs, problem, state, state.free_stable_compset_indices)
     subtract_known_unknowns(problem, state, full.matrix, full.rhs, size, solution)
@@ -408,10 +411,10 @@ cdef void solve_state(EquilibriumProblem problem, LocalEquilibriumState state):
 cdef double compute_step(EquilibriumProblem problem, LocalEquilibriumState state, double[::1] equilibrium_soln):
     """
     The size of the Newton step of the solution (solve_state), which stops where the first phase amount becomes zero.
-    Sets the changes of the state variables, the changes of the site fractions (CompositionSetWork.delta_y) and the chemical
-    potentials after the step (state.next_chemical_potentials), all shortened by that size. The row of a fixed chemical
-    potential of an element or of a fixed state variable determines that unknown alone, so the step takes it exactly to
-    its value.
+    Sets the changes of the state variables, the changes of the site fractions (CompositionSetWork.delta_y) and the
+    chemical potentials after the step (state.next_chemical_potentials), all shortened by that size. The row of a fixed
+    chemical potential of an element or of a fixed state variable determines that unknown alone, so the step takes it
+    exactly to its value.
     """
     cdef int num_present = problem.present_element_indices.shape[0]
     cdef int num_free = state.free_stable_compset_indices.shape[0]
@@ -485,8 +488,12 @@ cdef void step_down(EquilibriumProblem problem, LocalEquilibriumState state, int
 
 
 @cython.boundscheck(False)
-cdef void advance_state(EquilibriumProblem problem, LocalEquilibriumState state, double[::1] equilibrium_soln, double step):
-    "Take the step of compute_step, of size `step`, in the chemical potentials, amounts, state variables and site fractions."
+cdef void advance_state(EquilibriumProblem problem, LocalEquilibriumState state, double[::1] equilibrium_soln,
+                        double step):
+    """
+    Take the step of compute_step, of size `step`, in the chemical potentials, amounts, state variables and site
+    fractions.
+    """
     cdef int num_present = problem.present_element_indices.shape[0]
     cdef int i, idx, statevar_idx
     cdef double amount
@@ -525,7 +532,8 @@ cdef bint remove_depleted_phase(EquilibriumProblem problem, LocalEquilibriumStat
     return True
 
 
-cdef double site_fraction_distance(EquilibriumProblem problem, LocalEquilibriumState state, int idx, int other) noexcept:
+cdef double site_fraction_distance(EquilibriumProblem problem, LocalEquilibriumState state, int idx,
+                                   int other) noexcept:
     "The largest difference of a site fraction of two composition sets of one phase"
     cdef CompositionSet compset = state.compsets[idx]
     cdef double largest = 0
@@ -657,8 +665,8 @@ cdef void release_negligible_amounts(EquilibriumProblem problem, LocalEquilibriu
 @cython.boundscheck(False)
 cdef void scale_to_system_amount(EquilibriumProblem problem, LocalEquilibriumState state):
     """
-    Scale the amounts of the free composition sets so that the system has the first fixed amount to rounding
-    error, where a convergence test accepts it to NEWTON_RTOL (check_convergence). The amount of the system is only a scale.
+    Scale the amounts of the free composition sets so that the system has the first fixed amount to rounding error,
+    where a convergence test accepts it to NEWTON_RTOL (check_convergence). The amount of the system is only a scale.
     """
     cdef int i, idx, el
     cdef double factor, coefficient

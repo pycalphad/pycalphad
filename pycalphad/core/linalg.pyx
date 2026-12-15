@@ -133,11 +133,12 @@ cdef void reduced_hessian(double* matrix, int N, double* Z, int n, int r, double
 
 
 @cython.boundscheck(False)
-cdef void reflect_negative_curvature(double* matrix, int n, int m, double* lowest_direction, double* gradient) noexcept nogil:
+cdef void reflect_negative_curvature(double* matrix, int n, int m, double* lowest_direction,
+                                     double* gradient) noexcept nogil:
     """
     In the phase matrix [[H, J^T], [J, 0]] (n + m square, C order), replace each negative eigenvalue lambda of the
-    reduced Hessian Z^T H Z by |lambda|, so that a Newton step goes down along its eigenvector. Z is an orthonormal basis
-    of the null space of J. lowest_direction (n) is the eigenvector of the lowest eigenvalue. The step along an
+    reduced Hessian Z^T H Z by |lambda|, so that a Newton step goes down along its eigenvector. Z is an orthonormal
+    basis of the null space of J. lowest_direction (n) is the eigenvector of the lowest eigenvalue. The step along an
     eigenvector is at most MAX_STEP for the `gradient` (n), because the curvature and the gradient along a direction
     scale with the change of the site fractions along it, for example with the few defects of a nearly stoichiometric
     phase. A negative eigenvalue within the rounding error of zero gives no step.

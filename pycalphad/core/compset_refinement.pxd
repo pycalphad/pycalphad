@@ -54,7 +54,8 @@ cdef class CompositionSetWork:
     cdef void evaluate_energy(self, CompositionSet compset, double[::1] x) noexcept nogil
     cdef void evaluate(self, CompositionSet compset, double[::1] x, double[::1] chemical_potentials,
                        bint curvature_correction) noexcept nogil
-    cdef void invert_with_lower_limits(self, double[::1] y, int num_constituents, bint curvature_correction) noexcept nogil
+    cdef void invert_with_lower_limits(self, double[::1] y, int num_constituents,
+                                       bint curvature_correction) noexcept nogil
     cdef void newton_step(self, double[::1] chemical_potentials, double[::1] delta_statevars) noexcept nogil
 
 cdef bint step_site_fractions(CompositionSet compset, CompositionSetWork csst, double[::1] x, double step_size,
