@@ -229,7 +229,7 @@ def test_eq_component_not_in_the_database_raises(load_database):
     """
     dbf = load_database()
     # No Co or Cr in this database ; Co component specification should cause failure
-    with pytest.raises(ValueError, match="degrees of freedom"):
+    with pytest.raises(ConditionError, match="not among the elements"):
         equilibrium(dbf, ['AL', 'CO', 'CR', 'VA'], ['LIQUID'],
                     {v.T: 1523, v.X('AL'): 0.88811111111111107,
                      v.X('CO'): 0.11188888888888888, v.P: 101325, v.N: 1})

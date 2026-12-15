@@ -165,6 +165,10 @@ class PhaseRecordFactory(object):
             if c.number_of_atoms > 0:
                 by_composition.setdefault(frozenset((el, amt) for el, amt in c.constituents.items() if el != 'VA'), c)
         components = sorted(by_composition.values(), key=str)
+        foreign = [str(c) for c in components if not set(c.constituents) - {'VA'} <= set(elements)]
+        if len(foreign) > 0:
+            raise ConditionError(f"The components {foreign} have elements that are not among the elements {elements} "
+                                 f"of the database and the components")
         S = np.array([[c.constituents.get(el, 0.0) for el in elements] for c in components], dtype=float)
         if 0 < len(components) < len(elements):
             raise ConditionError(
