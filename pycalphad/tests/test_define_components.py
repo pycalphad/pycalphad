@@ -6,7 +6,10 @@ elements). For a list of pure elements, S is the identity.
 import numpy as np
 import pytest
 from pycalphad import Workspace, calculate, variables as v
+from pycalphad.codegen.phase_record_factory import PhaseRecordFactory
+from pycalphad.core.condition_rows import equilibrium_problem
 from pycalphad.core.errors import ConditionError
+from pycalphad.core.utils import instantiate_models
 from pycalphad.property_framework import as_property, JanssonDerivative
 from pycalphad.tests.fixtures import select_database, load_database
 
@@ -84,17 +87,18 @@ def test_incomplete_basis_raises(load_database):
 
 
 @select_database("alzn_mey.tdb")
-def test_more_components_than_elements_are_species_of_the_element_basis(load_database):
+def test_more_components_than_elements_are_deprecated_species_of_the_element_basis(load_database):
     """
-    More components than elements are a list of species, as ESPEI gives from unpack_species, so the components are the
-    elements and a condition on another species raises.
+    More components than elements are a list of species, which is deprecated, so the components are the elements and a
+    condition on another species raises.
     """
     dbf = load_database()
-    wks = Workspace(dbf, ['AL', 'ZN', 'ALZN', 'VA'], ['FCC_A1'])
-    np.testing.assert_array_equal(wks.phase_record_factory.component_basis, np.eye(2))
+    models = instantiate_models(dbf, ['AL', 'ZN', 'VA'], ['FCC_A1'])
+    with pytest.warns(DeprecationWarning, match="Species as components are deprecated"):
+        factory = PhaseRecordFactory(dbf, ['AL', 'ZN', 'ALZN', 'VA'], [v.P, v.T], models)
+    np.testing.assert_array_equal(factory.component_basis, np.eye(2))
     with pytest.raises(ConditionError, match="not one of the components"):
-        wks.conditions = {v.N: 1, v.P: 101325, v.T: 600, v.X('ALZN'): 0.1}
-        wks.eq
+        equilibrium_problem({v.N: 1, v.P: 101325, v.T: 600, v.X('ALZN'): 0.1}, factory)
 
 
 @select_database("alzn_mey.tdb")

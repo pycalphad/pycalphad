@@ -1,4 +1,5 @@
 import operator
+import warnings
 import pycalphad.variables as v
 from pycalphad.codegen.sympydiff_utils import build_functions, build_constraint_functions, build_parameter_derivatives
 from pycalphad.core.utils import get_pure_elements, unpack_species, \
@@ -169,7 +170,12 @@ class PhaseRecordFactory(object):
             raise ConditionError(
                 f"The components {[str(c) for c in components]} are no basis of the {len(elements)} non-vacant "
                 f"elements {elements}. Give one component for each non-vacant element.")
-        # More components than elements are a list of species (ESPEI, calculate), whose components are the elements
+        if len(components) > len(elements):
+            warnings.warn(
+                f"The components {[str(c) for c in components]} are more than the {len(elements)} non-vacant elements "
+                f"{elements}, so they are a list of species and the components are the elements. Species as components "
+                f"are deprecated and will raise in pycalphad 1.0. Give the elements, or one component for each "
+                f"non-vacant element.", DeprecationWarning, stacklevel=3)
         if len(components) != len(elements) or np.allclose(S, np.eye(len(elements))):
             components, S = [v.Component(el, {el: 1.0}) for el in elements], np.eye(len(elements))
         elif np.linalg.matrix_rank(S) < len(components):
