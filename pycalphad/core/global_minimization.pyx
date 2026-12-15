@@ -423,9 +423,8 @@ def global_equilibrium(list composition_sets, EquilibriumProblem problem, Grid g
 
 def global_equilibria(problems, Grid grid):
     """
-    One live Equilibrium for each problem, from the lower convex hull of the grid (global_equilibrium). The problems
-    share the grid, which is at their state variables and the values of their phase-local conditions.
+    A list of one live Equilibrium for each problem, from the lower convex hull of the grid (global_equilibrium). The
+    problems share the grid, which is at their state variables and the values of their phase-local conditions.
     """
     cdef dict basis_compositions = {}
-    for problem in problems:
-        yield global_equilibrium_from([], problem, grid, basis_compositions)
+    return [global_equilibrium_from([], problem, grid, basis_compositions) for problem in problems]
