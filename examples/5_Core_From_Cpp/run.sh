@@ -5,4 +5,4 @@ cd "$(dirname "$0")"
 PY=${PYTHON:-python}
 SITE=$($PY -c 'import site; print(site.getsitepackages()[0])')
 DATABASE=$($PY -c 'from importlib.resources import files; print(files("pycalphad.tests.databases") / "COST507.tdb")')
-PYTHONPATH=$PWD:$SITE:$PYTHONPATH ./high_throughput "${1:-$DATABASE}"
+PYTHONPATH=$PWD${PYTHONPATH:+:$PYTHONPATH}:$SITE ./high_throughput "${1:-$DATABASE}"
