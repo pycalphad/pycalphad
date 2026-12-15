@@ -258,11 +258,6 @@ cdef bint has_potential_conditions(EquilibriumProblem problem) noexcept:
     return problem.fixed_chempot_indices.shape[0] > 0 or problem.chempot_rhs.shape[0] > 0
 
 
-cdef bint at_one_chemical_potential(EquilibriumProblem problem) noexcept:
-    "Whether the conditions fix the chemical potential of one element, and no other chemical potential."
-    return problem.chempot_rhs.shape[0] == 0 and problem.fixed_chempot_indices.shape[0] == 1
-
-
 cdef bint at_fixed_chemical_potential(list composition_sets, EquilibriumProblem problem, Grid grid):
     """
     Find the mole fraction of the element whose chemical potential the problem fixes at which the equilibrium has the
@@ -403,7 +398,9 @@ cdef Equilibrium global_equilibrium_from(list composition_sets, EquilibriumProbl
         composition_sets.extend(candidates)
         if hull_amounts:
             amounts_from_lower_hull(composition_sets, problem, grid)
-        if round_idx >= ROUNDS_BEFORE_COMPOSITION_SEARCH and at_one_chemical_potential(problem) \
+        # The search applies when the conditions fix the chemical potential of one element and no other potential
+        if round_idx >= ROUNDS_BEFORE_COMPOSITION_SEARCH and problem.chempot_rhs.shape[0] == 0 \
+                and problem.fixed_chempot_indices.shape[0] == 1 \
                 and not at_fixed_chemical_potential(composition_sets, problem, grid):
             break
     return Equilibrium(composition_sets, problem, result.chemical_potentials, False)
