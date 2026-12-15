@@ -165,11 +165,12 @@ class PhaseRecordFactory(object):
                 by_composition.setdefault(frozenset((el, amt) for el, amt in c.constituents.items() if el != 'VA'), c)
         components = sorted(by_composition.values(), key=str)
         S = np.array([[c.constituents.get(el, 0.0) for el in elements] for c in components], dtype=float)
-        if 0 < len(components) != len(elements):
+        if 0 < len(components) < len(elements):
             raise ConditionError(
                 f"The components {[str(c) for c in components]} are no basis of the {len(elements)} non-vacant "
                 f"elements {elements}. Give one component for each non-vacant element.")
-        if len(components) == 0 or np.allclose(S, np.eye(len(elements))):
+        # More components than elements are a list of species (ESPEI, calculate), whose components are the elements
+        if len(components) != len(elements) or np.allclose(S, np.eye(len(elements))):
             components, S = [v.Component(el, {el: 1.0}) for el in elements], np.eye(len(elements))
         elif np.linalg.matrix_rank(S) < len(components):
             raise ConditionError(

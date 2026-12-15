@@ -84,11 +84,17 @@ def test_incomplete_basis_raises(load_database):
 
 
 @select_database("alzn_mey.tdb")
-def test_more_components_than_elements_raise(load_database):
-    """More components than elements are no basis of the composition, so conditions on them would contradict."""
+def test_more_components_than_elements_are_species_of_the_element_basis(load_database):
+    """
+    More components than elements are a list of species, as ESPEI gives from unpack_species, so the components are the
+    elements and a condition on another species raises.
+    """
     dbf = load_database()
-    with pytest.raises(ConditionError, match="no basis"):
-        Workspace(dbf, ['AL', 'ZN', 'ALZN', 'VA'], ['FCC_A1'])
+    wks = Workspace(dbf, ['AL', 'ZN', 'ALZN', 'VA'], ['FCC_A1'])
+    np.testing.assert_array_equal(wks.phase_record_factory.component_basis, np.eye(2))
+    with pytest.raises(ConditionError, match="not one of the components"):
+        wks.conditions = {v.N: 1, v.P: 101325, v.T: 600, v.X('ALZN'): 0.1}
+        wks.eq
 
 
 @select_database("alzn_mey.tdb")
