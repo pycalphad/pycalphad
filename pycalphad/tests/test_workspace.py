@@ -1,6 +1,6 @@
 from numpy.testing import assert_allclose
 import numpy as np
-from pycalphad import Database, Workspace, variables as v
+from pycalphad import Database, Model, Workspace, variables as v
 from pycalphad.core.conditions import ConditionError
 from pycalphad.core.composition_set import CompositionSet
 from pycalphad.core.solver import Solver
@@ -577,3 +577,34 @@ def test_solver_with_debugging_output_is_successful(load_database):
         solver=Solver(debugging_output=True)
         )
     result = wks.get("GM")
+
+
+
+@select_database("alzn_mey.tdb")
+def test_workspace_with_a_state_variable_other_than_temperature_and_pressure(load_database, monkeypatch):
+    """
+    A Model with an extra energy GE per mole of atoms, an independent potential as in kawin, gives phase records with
+    the state variables in the order of their names, and the equilibrium follows GE.
+    """
+    GE = v.IndependentPotential('GE')
+    # calculate finds the state variables by their names in pycalphad.variables, so kawin adds GE there
+    monkeypatch.setattr(v, 'GE', GE, raising=False)
+
+    class ExtraEnergy(Model):
+        @property
+        def GM(self):
+            return super().GM + GE
+
+        @property
+        def G(self):
+            return self.GM * self._site_ratio_normalization
+
+    dbf = load_database()
+    conditions = {v.N: 1, v.P: 101325, v.T: 500, v.X('ZN'): 0.6}
+    plain = Workspace(dbf, ['AL', 'ZN', 'VA'], ['FCC_A1', 'HCP_A3'], conditions)
+    extra = Workspace(dbf, ['AL', 'ZN', 'VA'], ['FCC_A1', 'HCP_A3'], {**conditions, GE: [0, 2000]},
+                      models={'HCP_A3': ExtraEnergy})
+    assert extra.phase_record_factory.state_variables == [GE, v.N, v.P, v.T]
+    assert_allclose(extra.get('GM')[0], plain.get('GM'), rtol=1e-12)
+    # 2000 J/mol more for HCP_A3 leaves the FCC_A1 miscibility gap
+    assert_allclose(extra.get('NP(HCP_A3)'), [0.571725, np.nan], atol=1e-6)
