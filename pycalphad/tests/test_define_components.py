@@ -543,11 +543,12 @@ def test_derivatives_with_respect_to_amounts_and_potentials_of_components(load_d
 
 
 
-@select_database("FeMnC_mc_fe.tdb")
+@select_database("iron04.tdb")
 def test_paraequilibrium_keeps_the_substitutional_ratio_in_each_phase(load_database):
     """
     Para-equilibrium of austenite and ferrite in Fe-1.5Mn-0.5C (mole percent): with the components M = Fe(1-u)Mn(u), C and
-    MN, X(MN) = 0 in the system and in each phase keeps Mn/(Fe+Mn) = u in each phase, and only carbon partitions.
+    MN, X(MN) = 0 in the system and in each phase keeps Mn/(Fe+Mn) = u in each phase, and only carbon partitions. MU(M)
+    by name is of the component M.
     """
     dbf = load_database()
     u = 0.015 / 0.995
@@ -557,5 +558,5 @@ def test_paraequilibrium_keeps_the_substitutional_ratio_in_each_phase(load_datab
     # X of the elements C, FE, MN of each phase; X(MN) by name is of the component MN, which is zero
     x = np.squeeze(para.eq.X)[:, :2]
     np.testing.assert_allclose(x[..., 2] / (x[..., 1] + x[..., 2]), u, rtol=1e-8)
-    np.testing.assert_allclose(para.get('NP(BCC_A2)'), [0.87165, 0.78408, 0.57160], atol=1e-5)
+    np.testing.assert_allclose(para.get('NP(BCC_A2)'), [0.87171, 0.78415, 0.57168], atol=1e-5)
     np.testing.assert_allclose(para.get('MU(M)'), (1 - u) * para.get('MU(FE)') + u * para.get('MU(MN)'), rtol=1e-12)
