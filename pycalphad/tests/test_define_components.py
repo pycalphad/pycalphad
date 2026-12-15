@@ -79,20 +79,16 @@ def test_incomplete_basis_raises(load_database):
     """Too few components to span the element space raises immediately, before solving."""
     dbf = load_database()
     # ALCR spans {AL, CR} but is a single component -> 1 < 2
-    with pytest.raises(ConditionError, match="incomplete"):
+    with pytest.raises(ConditionError, match="no basis"):
         Workspace(dbf, ['ALCR', 'VA'], ['FCC_A1'])
 
 
 @select_database("alzn_mey.tdb")
-def test_overdetermined_components_fall_back_to_element_basis(load_database):
-    """
-    More components than elements are not a basis. The components are then the elements, as for the lists of ionic
-    or expanded species of `calculate`.
-    """
+def test_more_components_than_elements_raise(load_database):
+    """More components than elements are no basis of the composition, so conditions on them would contradict."""
     dbf = load_database()
-    wks = Workspace(dbf, ['AL', 'ZN', 'ALZN', 'VA'], ['FCC_A1'])
-    prf = wks.phase_record_factory
-    np.testing.assert_array_equal(prf.component_basis, np.eye(2))
+    with pytest.raises(ConditionError, match="no basis"):
+        Workspace(dbf, ['AL', 'ZN', 'ALZN', 'VA'], ['FCC_A1'])
 
 
 @select_database("alzn_mey.tdb")
@@ -369,7 +365,7 @@ def test_one_hot_component_fraction_condition(load_database):
 
 @select_database("alzn_mey.tdb")
 def test_component_fraction_jansson_derivatives(load_database):
-    """Jansson derivatives with respect to an X(component) condition are the finite differences, and X.X is 1."""
+    """Jansson derivatives with respect to an X(component) condition equal the finite differences, and X.X is 1."""
     dbf = load_database()
     phases = ['LIQUID']
     base = {v.T: 950.0, v.P: 1e5, v.N: 1.0}

@@ -1,3 +1,4 @@
+import operator
 import pycalphad.variables as v
 from pycalphad.codegen.sympydiff_utils import build_functions, build_constraint_functions, build_parameter_derivatives
 from pycalphad.core.utils import get_pure_elements, unpack_species, \
@@ -25,10 +26,7 @@ def _cached(method):
 
 
 def _elements(species: v.Species, species_by_name: dict[str, v.Species]) -> set[str]:
-    """
-    The names of the elements of a species. A species can be made of other species (the ions of an MQMQA quadruplet).
-    Then the elements of those species are found in species_by_name.
-    """
+    "The element names of a species, also of a species made of other species (MQMQA quadruplets of ions)."
     elements = set()
     for name in species.constituents:
         part = species_by_name.get(name)
@@ -39,7 +37,7 @@ def _elements(species: v.Species, species_by_name: dict[str, v.Species]) -> set[
     return elements
 
 
-# The functions of a phase that the core uses, by key of PhaseRecord, as (name, derivative order) of a source
+# The functions of a phase that the core uses, by PhaseRecord key, as (source name, derivative order)
 CORE_FUNCTIONS = {'G': ('G', 0), 'G_gradient': ('G', 1), 'G_hessian': ('G', 2), 'GM': ('GM', 0), 'moles': ('moles', 0),
                   'moles_jacobian': ('moles', 1), 'moles_hessian': ('moles', 2), 'X': ('X', 0),
                   'constraints': ('constraints', 0), 'constraints_jacobian': ('constraints', 1)}
@@ -47,13 +45,11 @@ CORE_FUNCTIONS = {'G': ('G', 0), 'G_gradient': ('G', 1), 'G_hessian': ('G', 2), 
 
 class SourcePhaseRecord(PhaseRecord):
     """
-    The phase record of the Python layer: a PhaseRecord made through the protocol of a phase record source, with a
-    reference to the source. The source makes the record again after pickling and compiles the functions of other
-    properties (prop) on their first use. A phase record source has five members: nonvacant_elements, state_variables,
-    parameters, site_fractions(phase_name) and functions(phase_name, name, order). functions gives a compiled function
-    with the C ABI f(out, in, user_data), an object with as_ctypes(), and the number of values that it writes, or None
-    if the function is zero (the Hessian of moles that are linear in the site fractions). The core uses the functions
-    of CORE_FUNCTIONS, which every source must give.
+    A PhaseRecord made by a phase record source, which also compiles other properties (prop) on first use.
+
+    A source has nonvacant_elements, state_variables, parameters, site_fractions(phase_name) and
+    functions(phase_name, name, order). functions returns (an object with as_ctypes(), number of values) or None for
+    a function that is zero. Every source gives the CORE_FUNCTIONS.
     """
     def __init__(self, source, phase_name: str):
         site_fractions = list(source.site_fractions(phase_name))
@@ -81,7 +77,9 @@ class SourcePhaseRecord(PhaseRecord):
         self._properties = {}
 
     def __reduce__(self):
-        return _phase_record_of, (self.source, self.phase_name)
+        if hasattr(self.source, '__getitem__'):
+            return operator.getitem, (self.source, self.phase_name)
+        return SourcePhaseRecord, (self.source, self.phase_name)
 
     @property
     def phase_record_factory(self):
@@ -100,7 +98,7 @@ class SourcePhaseRecord(PhaseRecord):
         return self.source.molar_masses
 
     def _function(self, property_name, order: int) -> FastFunction:
-        "The compiled function of a property and derivative order, compiled through the source on its first use."
+        "The function of a property and derivative order, compiled by the source on first use."
         if isinstance(property_name, bytes):
             property_name = property_name.decode('utf-8')
         key = (property_name, order)
@@ -122,18 +120,18 @@ class SourcePhaseRecord(PhaseRecord):
                       np.atleast_2d(np.asarray(dof, dtype=np.float64)), self._num_dof, self.parameters)
 
     def prop_2d(self, out, dof, property_name):
-        "The property at each row of dof, whose columns can be more than the degrees of freedom."
+        "The property (N,) at each row of dof (N, at least D)."
         evaluate_rows(self._function(property_name, 0), np.asarray(out).reshape(-1, 1), dof, self._num_dof,
                       self.parameters)
 
     def prop_grid(self, out, statevars, points, parameters, property_name):
-        "out[i, j, k] is the property at statevars[i], points[j] and parameters[k] (phase_rec.evaluate_grid)."
+        "out[i, j, k] is the property at statevars[i], points[j] and parameters[k] (evaluate_grid)."
         evaluate_grid(self._function(property_name, 0), out, statevars, points, parameters, self._num_dof)
 
     def parameter_derivatives(self, dof, property_name='G'):
         """
-        The gradient of a property per formula unit with respect to the parameters, and the derivatives of its gradient
-        in the site fractions with respect to the parameters (site fractions x parameters), at dof.
+        Derivatives of a property per formula unit at dof by the parameters, shape (num_parameters,), and by the site
+        fractions and the parameters, shape (Y, num_parameters).
         """
         num_parameters = len(self.parameters)
         gradient = np.zeros(num_parameters)
@@ -144,10 +142,6 @@ class SourcePhaseRecord(PhaseRecord):
         evaluate_rows(self._function(property_name + '.parameters', 2), mixed.reshape(1, -1), dof, self._num_dof,
                       self.parameters)
         return gradient, mixed[self.num_statevars:]
-
-
-def _phase_record_of(source, phase_name):
-    return source[phase_name] if hasattr(source, '__getitem__') else SourcePhaseRecord(source, phase_name)
 
 
 class PhaseRecordFactory(object):
@@ -184,14 +178,11 @@ class PhaseRecordFactory(object):
                 by_composition.setdefault(frozenset((el, amt) for el, amt in c.constituents.items() if el != 'VA'), c)
         components = sorted(by_composition.values(), key=str)
         S = np.array([[c.constituents.get(el, 0.0) for el in elements] for c in components], dtype=float)
-        if 0 < len(components) < len(elements):
+        if 0 < len(components) != len(elements):
             raise ConditionError(
-                f"Component basis is incomplete: {len(components)} component(s) "
-                f"{[str(c) for c in components]} cannot span {len(elements)} non-vacant "
-                f"element(s) {elements}. Provide exactly one component per non-vacant "
-                f"element to redefine the basis.")
-        # More components than elements come from an ordinary list of species, for example with charged species
-        if len(components) != len(elements) or np.allclose(S, np.eye(len(elements))):
+                f"The components {[str(c) for c in components]} are no basis of the {len(elements)} non-vacant "
+                f"elements {elements}. Give one component for each non-vacant element.")
+        if len(components) == 0 or np.allclose(S, np.eye(len(elements))):
             components, S = [v.Component(el, {el: 1.0}) for el in elements], np.eye(len(elements))
         elif np.linalg.matrix_rank(S) < len(components):
             raise ConditionError(
@@ -221,11 +212,11 @@ class PhaseRecordFactory(object):
 
     def functions(self, phase_name, name, order):
         """
-        The compiled function of a phase by name and derivative order (SourcePhaseRecord), and the number of values that
-        it writes. The names are the properties of the Model, 'moles' (per formula unit of each nonvacant element), 'X'
-        (the mole fractions), 'constraints' (the internal constraints) and a property followed by '.parameters', whose
-        orders 1 and 2 are its gradient with respect to the parameters and the derivatives of its gradient in the
-        degrees of freedom with respect to the parameters (degrees of freedom x parameters).
+        The compiled function of a phase by name and derivative order, and the number of values that it writes.
+
+        Names: a Model property, 'moles' (per formula unit), 'X', 'constraints', or '<property>.parameters', whose
+        orders 1 and 2 are derivatives by the parameters, shape (num_parameters,), and by the degrees of freedom and
+        the parameters, shape (D, num_parameters).
         """
         num_dof = len(self.state_variables) + len(self.models[phase_name].site_fractions)
         num_elements = len(self.nonvacant_elements)
