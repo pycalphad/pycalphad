@@ -268,7 +268,7 @@ def test_a_source_without_a_model_gives_the_equilibrium_of_the_factory(load_data
     factory = PhaseRecordFactory(dbf, ["CU", "MG"], {v.P, v.T}, instantiate_models(dbf, ["CU", "MG"], ["LIQUID"]))
     # X(MG) = 0.4 and N = 1 at 1000 K
     problem = EquilibriumProblem(2, np.array([[0.0, 1.0]]), np.array([0.4]), np.ones((1, 2)), np.array([1.0]),
-                                 np.zeros((0, 2)), np.zeros(0), ("X_MG", "N"), np.zeros(0, dtype=np.int32), np.zeros(0),
+                                 np.zeros((0, 2)), np.zeros(0), ("X_MG", "N", "P", "T"), np.zeros(0, dtype=np.int32), np.zeros(0),
                                  np.zeros(0, dtype=np.int32), np.array([0, 1], dtype=np.int32),
                                  np.array([101325.0, 1000.0]), 1.0)
     results = []

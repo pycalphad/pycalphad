@@ -415,8 +415,8 @@ def global_equilibrium(list composition_sets, EquilibriumProblem problem, Grid g
     from the lower convex hull of the grid if no composition sets are given (starting_composition_sets). Rounds of a
     local equilibrium, the candidates below its hyperplane (find_candidates) and the amounts of the lower convex hull
     end where no candidate is below the hyperplane. The grid is at the state variables of the problem. With a free
-    state variable, the equilibrium is global over the configurations of the grid. The global minimization never
-    changes the conditions of the problem.
+    state variable, the equilibrium is global over the configurations of the grid. With the chemical potential of one
+    element fixed, the search goes through problems at fixed mole fractions of that element (at_fixed_chemical_potential).
     """
     return global_equilibrium_from(list(composition_sets), problem, grid, {})
 

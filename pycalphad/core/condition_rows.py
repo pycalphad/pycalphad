@@ -109,7 +109,7 @@ def equilibrium_problem(conds: Mapping, phase_records: "PhaseRecordFactory | Pha
             row = basis[components[str(key.species)]]
             if np.count_nonzero(row) == 1:
                 el = int(np.flatnonzero(row)[0])
-                fixed_chempots.append((el, value / row[el]))
+                fixed_chempots.append((el, value / row[el], str(key)))
             else:
                 chempots.append((row, value, str(key)))
         elif not hasattr(key, 'coefficients'):
@@ -127,9 +127,10 @@ def equilibrium_problem(conds: Mapping, phase_records: "PhaseRecordFactory | Pha
                 np.array([rhs for _, rhs, _ in triples], dtype=np.float64))
     return EquilibriumProblem(
         len(phase_records.state_variables), *rows(fractions), *rows(amounts), *rows(chempots),
-        tuple(name for _, _, name in fractions + amounts + chempots),
-        np.array([el for el, _ in fixed_chempots], dtype=np.int32),
-        np.array([value for _, value in fixed_chempots], dtype=np.float64),
+        tuple(name for _, _, name in fractions + amounts + chempots + fixed_chempots) +
+        tuple(str(phase_records.state_variables[idx]) for idx in fixed_statevars),
+        np.array([el for el, _, _ in fixed_chempots], dtype=np.int32),
+        np.array([value for _, value, _ in fixed_chempots], dtype=np.float64),
         np.array(absent_elements, dtype=np.int32), np.array(fixed_statevars, dtype=np.int32),
         np.array([values[str(phase_records.state_variables[idx])] for idx in fixed_statevars], dtype=np.float64),
         system_amount, phase_conditions(conds, phase_records, absent_elements))

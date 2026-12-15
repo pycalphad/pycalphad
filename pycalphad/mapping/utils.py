@@ -11,12 +11,18 @@ from pycalphad.core.errors import ConditionError
 from pycalphad.mapping.primitives import Point, Node, MIN_COMPOSITION
 
 def is_composition(conditions: dict, phase_records) -> bool:
-    "Whether a composition of the elements meets the conditions on the fractions and amounts."
+    """
+    Whether a composition of the elements meets the conditions on the fractions and amounts. Conditions that fix every
+    fraction of the elements must fix no negative one, for example X(A) + X(B) > 1 in A-B-C. A negative fraction of a
+    component of several elements can leave positive fractions of the elements, for example X(O2) = -0.1 in the basis
+    AO2, B2O3, O2.
+    """
     try:
-        rows = equilibrium_problem(conditions, phase_records)
+        coefficients, rhs = equilibrium_problem(conditions, phase_records).of_mole_fractions()
     except ConditionError:
         return False
-    return not rows.fixes_negative_composition()
+    return coefficients.shape[0] != coefficients.shape[1] or \
+        not np.any(np.linalg.solve(coefficients, rhs) < -COMPOSITION_RESOLUTION)
 
 def degrees_of_freedom(point: Union[Point, Node], num_components: int, num_fixed_potentials: int):
     """

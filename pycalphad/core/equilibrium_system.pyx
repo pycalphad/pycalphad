@@ -676,7 +676,7 @@ cdef class EquilibriumSensitivities:
         return self._deltas(solutions, moved)
 
     def of_condition(self, str name):
-        "The sensitivities (of_row) to the condition of that name, a fixed fraction, amount or combination of potentials."
+        "The sensitivities (of_row) to the condition of that name (EquilibriumProblem.condition_names)."
         if name not in self.problem.condition_names:
             if self.problem.absent_element_indices.shape[0] > 0:
                 # The condition is of an absent component, and no derivative along a composition exists on that edge of
@@ -685,18 +685,3 @@ cdef class EquilibriumSensitivities:
                     + ([np.full(response[0].shape[1], np.nan) for response in self.responses],)
             raise ValueError(f'{name} is not a condition of the present calculation')
         return self.of_row(self.num_stable + self.problem.condition_names.index(name))
-
-    def of_chemical_potential(self, int element):
-        "The sensitivities (of_row) to the fixed chemical potential of an element."
-        fixed = list(np.asarray(self.problem.fixed_chempot_indices))
-        if element not in fixed:
-            raise ValueError('The chemical potential is not a condition of the present calculation')
-        return self.of_row(self.num_stable + len(self.problem.condition_names) + fixed.index(element))
-
-    def of_state_variable(self, int statevar):
-        "The sensitivities (of_row) to a fixed state variable, by its index."
-        fixed = list(np.asarray(self.problem.fixed_statevar_indices))
-        if statevar not in fixed:
-            raise ValueError('The state variable is not a condition of the present calculation')
-        return self.of_row(self.num_stable + len(self.problem.condition_names) +
-                           self.problem.fixed_chempot_indices.shape[0] + fixed.index(statevar))

@@ -290,26 +290,21 @@ def sensitivities_to(sensitivities, compsets, condition):
     atoms) and of the site fractions of each composition set for a unit change of `condition`, one of the conditions of
     the problem of the EquilibriumSensitivities.
     """
+    deltas = sensitivities.of_condition(str(condition))
     if isinstance(condition, v.ChemicalPotential):
         factory = compsets[0].phase_record.phase_record_factory
         row = factory.component_basis[factory.basis_component_index[str(condition.species)]]
-        if np.count_nonzero(row) > 1:
-            return sensitivities.of_condition(str(condition))
         # The chemical potential of a component of one element, for example O2, fixes the chemical potential of the
-        # element
-        el = int(np.flatnonzero(row)[0])
-        return _scaled(sensitivities.of_chemical_potential(el), 1 / row[el])
+        # element, mu(O) = MU(O2) / 2
+        return deltas if np.count_nonzero(row) > 1 else _scaled(deltas, 1 / row[np.flatnonzero(row)[0]])
     if isinstance(condition, v.MolesRatio):
-        deltas = sensitivities.of_condition(str(condition))
         _, denominator = condition.coefficients(compsets[0].phase_record)
         if denominator is not None:
             # The row of the fraction is (numerator - value * denominator) . x. A unit change of the value changes the
             # row by denominator . x. The row of an amount is numerator . n = value.
             moles = sum(compset.NP * np.asarray(compset.X) for compset in compsets)
             deltas = _scaled(deltas, denominator @ moles / moles.sum())
-        return deltas
-    state_variables = compsets[0].phase_record.state_variables
-    return sensitivities.of_state_variable(sorted(state_variables, key=str).index(condition))
+    return deltas
 
 
 def jansson_deltas(deltas):

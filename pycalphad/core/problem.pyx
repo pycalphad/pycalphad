@@ -4,7 +4,6 @@ The equilibrium problem at one point: the conditions written over the elements, 
 import numpy as np
 cimport numpy as np
 cimport cython
-from pycalphad.core.constants import COMPOSITION_RESOLUTION
 
 
 cdef bint holds_absent_element(PhaseRecord phase_record, int i, const int[::1] absent_elements) noexcept:
@@ -122,7 +121,8 @@ cdef class EquilibriumProblem:
     fraction_coefficients, fraction_rhs, amount_coefficients, amount_rhs, chempot_coefficients, chempot_rhs : ndarray
         The rows of the conditions on fractions, amounts and chemical potentials of several elements
     condition_names : tuple of str
-        The conditions of the rows, first of the fractions, then of the amounts, then of the chemical potentials
+        The condition of each row: the fractions, the amounts, the combinations of chemical potentials, the fixed
+        chemical potentials and the fixed state variables
     fixed_chempot_indices, fixed_chempot_values : ndarray
         The elements with a fixed chemical potential, and their chemical potentials
     absent_element_indices : ndarray
@@ -146,11 +146,13 @@ cdef class EquilibriumProblem:
         self.amount_rhs = amount_rhs
         self.chempot_coefficients = chempot_coefficients
         self.chempot_rhs = chempot_rhs
-        self.condition_names = condition_names
         cdef int i, k
         cdef int num_elements = self.num_elements
         # The index arrays are small, so loops make them faster than numpy's set operations
         order = sorted(range(fixed_chempot_indices.shape[0]), key=lambda i: fixed_chempot_indices[i])
+        first = fraction_rhs.shape[0] + amount_rhs.shape[0] + chempot_rhs.shape[0]
+        self.condition_names = condition_names[:first] + tuple(condition_names[first + i] for i in order) + \
+            condition_names[first + len(order):]
         self.fixed_chempot_indices = np.array([fixed_chempot_indices[i] for i in order], dtype=np.int32)
         self.fixed_chempot_values = np.array([fixed_chempot_values[i] for i in order], dtype=np.float64)
         self.absent_element_indices = absent_element_indices
@@ -182,11 +184,14 @@ cdef class EquilibriumProblem:
         "The problem with the mole fraction of the element in place of its fixed chemical potential."
         num_fractions = self.fraction_rhs.shape[0]
         fixed = [k for k in range(self.fixed_chempot_indices.shape[0]) if self.fixed_chempot_indices[k] != element]
+        first = num_fractions + self.amount_rhs.shape[0] + self.chempot_rhs.shape[0]
+        names = self.condition_names
         return EquilibriumProblem(
             self.num_statevars, np.concatenate([self.fraction_coefficients, np.eye(self.num_elements)[element:element + 1]]),
             np.append(self.fraction_rhs, mole_fraction), np.array(self.amount_coefficients), np.array(self.amount_rhs),
             np.array(self.chempot_coefficients), np.array(self.chempot_rhs),
-            self.condition_names[:num_fractions] + (f'X_{element}',) + self.condition_names[num_fractions:],
+            names[:num_fractions] + (f'X_{element}',) + names[num_fractions:first] +
+            tuple(names[first + k] for k in fixed) + names[first + self.fixed_chempot_indices.shape[0]:],
             np.asarray(self.fixed_chempot_indices)[fixed].astype(np.int32),
             np.asarray(self.fixed_chempot_values)[fixed].astype(np.float64), np.array(self.absent_element_indices),
             np.array(self.fixed_statevar_indices), np.array(self.fixed_statevar_values), self.system_amount, self.phases)
@@ -212,16 +217,6 @@ cdef class EquilibriumProblem:
         result = np.array(chemical_potentials, dtype=np.float64).reshape(-1)
         result[np.asarray(self.absent_element_indices)] = 0
         return result
-
-    def fixes_negative_composition(self):
-        """
-        Whether the rows on the mole fractions of the elements (of_mole_fractions) fix a negative mole fraction of an
-        element, for example X(A) + X(B) > 1 in A-B-C. A negative fraction of a component of several elements can leave
-        positive fractions of the elements, for example X(O2) = -0.1 in the basis AO2, B2O3, O2.
-        """
-        coefficients, rhs = self.of_mole_fractions()
-        return coefficients.shape[0] == coefficients.shape[1] and \
-            bool(np.any(np.linalg.solve(coefficients, rhs) < -COMPOSITION_RESOLUTION))
 
     def of_mole_fractions(self):
         """
