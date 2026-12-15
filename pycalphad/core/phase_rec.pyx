@@ -90,11 +90,7 @@ def evaluate_rows(FastFunction func, double[:, ::1] out, const double[:, ::1] do
 
 cdef class PhaseRecord:
     """
-    The functions of one phase that the core uses, and the tables of its constituents. Every function is compiled when
-    the phase record is made. The functions take the state variables, then the site fractions, then the parameters:
-    the energy G and its gradient and Hessian, the molar energy GM, the moles of each nonvacant element per formula
-    unit with their Jacobian (and Hessian, if the moles are not linear in the site fractions), the mole fractions, and
-    the internal constraints and their Jacobian. The phase record holds no reference to the source that made it.
+    Data (name, elements, constituents, state variables) and functions (energy, moles, phase-local constraints and their derivatives) describing a phase.
 
     Parameters
     ----------

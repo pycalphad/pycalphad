@@ -6,10 +6,10 @@ cimport cython
 
 cdef public class CompositionSet(object)[type CompositionSetType, object CompositionSetObject]:
     """
-    A configuration of a phase (its state variables and site fractions) with an amount (NP, in moles of atoms). The core
-    changes a composition set in place, so callers copy it where they need the earlier state. Several composition sets
-    can have one phase record, for example on the two sides of a miscibility gap. A fixed composition set has the
-    amount that a condition gives it, usually zero.
+    A configuration of a phase's site fractions with an amount (NP, in moles of atoms) and its energy at the current state variables.
+
+    The core changes composition set objects in place.
+    A fixed composition set is enforced to be stable with the given amount, usually zero.
     """
     def __cinit__(self, PhaseRecord prx):
         self.phase_record = prx

@@ -9,17 +9,17 @@ from pycalphad.core.constants import FICTITIOUS_ENERGY
 
 cdef class Grid:
     """
-    Configurations of each phase, the first after one fictitious point for each element, with their mole fractions and,
-    after `at`, their Gibbs energies per mole of atoms at given state variables. The fictitious points are the pure
-    elements at FICTITIOUS_ENERGY, above every phase, and they make the first simplex of a lower convex hull. The
-    configurations do not change.
+    Configurations of each phase.
+
+    Mole fractions are assumed to be dependent only on site fractions.
+    Energies are dependent on site fractions and state variables and are evaluated by `Grid.at`.
+    One fictitious high energy point is added for each element so that a full rank convex hull always exists.
 
     Parameters
     ----------
     phase_records : Mapping[str, PhaseRecord]
     configurations : Mapping[str, ndarray]
-        Site fractions of the configurations of each phase, one row for each configuration. A phase without
-        configurations is no part of the grid.
+        Site fractions of the configurations of each phase, one row for each configuration.
     """
     def __init__(self, phase_records, configurations):
         self.phase_records = {name: phase_records[name] for name in sorted(configurations)}

@@ -34,8 +34,7 @@ def _phase_points(phase_records, phase_name, phase_local_conditions, sampler, fi
         local = {key: values[idx] for idx, (key, values) in zip(index, phase_local_conditions.items())
                  if key.phase_name == phase_name}
         phase = phase_conditions(local, phase_records).get(phase_name)
-        collected_points_arrays.append(sample_phase_record(phase_records[phase_name], phase, sampler, fixed_grid,
-                                                           pdens))
+        collected_points_arrays.append(sample_phase_record(phase_records[phase_name], phase, sampler, fixed_grid, pdens))
     if len(plc_shape) == 0:
         return collected_points_arrays[0]
     # Assumes all points arrays for this phase will be the same shape (no zero-solutions)
