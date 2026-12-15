@@ -11,28 +11,17 @@ from pycalphad import Model
 from pycalphad.core.errors import DofError
 
 
-def _get_species(i, j, k, l) -> v.Species:
-    """Return a Species for quadruplet given by constituents
-
-    Canonicalizes the Species by sorting among the cation and anion sublattices.
-
-    Parameters
-    ----------
-    constituents : List[Union[str, v.Species]]
-
+def _get_species(i: v.Species, j: v.Species, k: v.Species, l: v.Species) -> v.Species:
     """
-    constituents = [i, j, k, l]
-    if all(isinstance(c, v.Species) for c in constituents):
-        # if everything is a species, get the string names as constituents
-        constituents = [c.name for c in constituents]
-    if len(constituents) == 4:
-        constituents = sorted(constituents[0:2]) + sorted(constituents[2:4])
-    name = "".join(constituents)
-    constituent_dict = {}
-    # using get() will increment c instead of overriding if c is already defined
-    for c in constituents:
-        constituent_dict[c] = constituent_dict.get(c, 0.0) + 1.0
-    return v.Species(name, constituents=constituent_dict)
+    The Species of the quadruplet of the cations i, j and the anions k, l. Its name is the names of the ions, sorted on
+    each sublattice, and its constituents are the elements of the ions.
+    """
+    ions = sorted([i, j], key=str) + sorted([k, l], key=str)
+    constituents = {}
+    for ion in ions:
+        for element, amount in ion.constituents.items():
+            constituents[element] = constituents.get(element, 0.0) + amount
+    return v.Species("".join(ion.name for ion in ions), constituents=constituents)
 
 
 class ModelMQMQA(Model):

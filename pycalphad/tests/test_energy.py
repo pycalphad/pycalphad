@@ -1089,6 +1089,16 @@ def test_MQMQA_site_fraction_energy(load_database):
     assert np.isclose(float(mod.moles("FE").subs(subs_dict)), 0.15384615384,1e-5)
 
 
+@select_database("Viitala.dat")
+def test_MQMQA_quadruplet_species_have_the_elements_of_their_ions(load_database):
+    "The Species of an MQMQA quadruplet has the elements of its four ions as constituents, not the names of the ions."
+    dbf = load_database()
+    mod = ModelMQMQA(dbf, ["CU", "ZN", "FE", "CL"], "LIQUIDSOLN")
+    constituents = {str(species): dict(species.constituents) for species in mod.constituents[0]}
+    assert constituents["CU+1FE+3CL-1CL-1"] == {"CU": 1.0, "FE": 1.0, "CL": 2.0}
+    assert all(set(elements) <= {"CU", "ZN", "FE", "CL"} for elements in constituents.values())
+
+
 @select_database("Shishin_Fe-Sb-O-S_slag.dat")
 def test_MQMQA_SUBQ_Q_mixing_1000K(load_database):
     dbf = load_database()
