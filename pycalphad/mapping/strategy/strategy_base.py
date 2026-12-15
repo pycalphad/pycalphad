@@ -71,7 +71,6 @@ class MapStrategy:
     - TielineStrategy: For phase diagrams with tie-lines in the plane of the axis variables
       (binary phase diagrams and ternary isothermal sections).
     - IsoplethStrategy: For isopleths (tested only for 1 composition, 1 potential axis so far).
-    - LiquidusStrategy: For liquidus projections and liquidus isotherms.
 
     Constants
     ---------
