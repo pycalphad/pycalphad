@@ -220,13 +220,13 @@ def test_eq_four_sublattice(load_database):
 
 
 @select_database("alnifcc4sl.tdb")
-def test_eq_missing_component(load_database):
+def test_eq_component_not_in_the_database_raises(load_database):
     """
     Specifying a non-existent component raises an error.
     """
     dbf = load_database()
     # No Co or Cr in this database ; Co component specification should cause failure
-    with pytest.raises(EquilibriumError):
+    with pytest.raises(ValueError, match="degrees of freedom"):
         equilibrium(dbf, ['AL', 'CO', 'CR', 'VA'], ['LIQUID'],
                     {v.T: 1523, v.X('AL'): 0.88811111111111107,
                      v.X('CO'): 0.11188888888888888, v.P: 101325})
