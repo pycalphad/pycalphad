@@ -2,7 +2,6 @@
 The equilibrium module defines routines for interacting with
 calculated phase equilibria.
 """
-import warnings
 from collections import OrderedDict
 from collections.abc import Iterable
 from datetime import datetime
@@ -14,7 +13,7 @@ from pycalphad.property_framework import as_property
 
 def equilibrium(dbf, comps, phases, conditions, output=None, model=None,
                 verbose=False, calc_opts=None, to_xarray=True,
-                parameters=None, phase_records=None, **kwargs):
+                parameters=None, phase_records=None):
     """
     Calculate the equilibrium state of a system containing the specified
     components and phases, under the specified conditions.
@@ -82,6 +81,4 @@ def equilibrium(dbf, comps, phases, conditions, output=None, model=None,
     if to_xarray:
         properties = wks.eq.get_dataset()
     properties.attrs['created'] = datetime.now().isoformat()
-    if len(kwargs) > 0:
-        warnings.warn('The following equilibrium keyword arguments were passed, but unused:\n{}'.format(kwargs))
     return properties

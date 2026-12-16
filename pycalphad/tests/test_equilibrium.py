@@ -424,11 +424,11 @@ def test_eq_model_phase_name(load_database):
 
 
 @select_database("alfe.tdb")
-def test_unused_equilibrium_kwarg_warns(load_database):
-    "Check that an unused keyword argument raises a warning"
+def test_equilibrium_raises_for_a_solver(load_database):
+    "equilibrium has no solver argument, and an unknown keyword argument raises, so no other solver runs in its place"
     dbf = load_database()
-    with pytest.warns(UserWarning, match='The following equilibrium keyword arguments were passed, but unused'):
-        equilibrium(dbf, ['AL', 'FE', 'VA'], 'FCC_A1', {v.T: 1300, v.P: 101325, v.N: 1, v.X('AL'): 0}, unused_kwarg='should raise a warning')
+    with pytest.raises(TypeError, match="unexpected keyword argument 'solver'"):
+        equilibrium(dbf, ['AL', 'FE', 'VA'], 'FCC_A1', {v.T: 1300, v.P: 101325, v.N: 1, v.X('AL'): 0}, solver=object())
 
 
 @select_database("alfe.tdb")

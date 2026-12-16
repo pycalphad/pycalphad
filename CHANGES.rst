@@ -11,6 +11,7 @@ Breaking changes
 * ``PhaseRecord`` objects are made by a phase record source, such as ``PhaseRecordFactory``, and have no ``mass_obj``, ``get_cons_len``, ``internal_cons_hess``, ``phase_local_cons_func`` and ``phase_local_cons_jac`` methods. ``calculate`` has no ``fake_points`` argument (:issue:`805`)
 * The ``eqsolver``, ``lower_convex_hull`` and ``starting_point`` modules are replaced by the entry points ``refine``, ``local_equilibrium``, ``find_candidates``, ``global_equilibrium`` and ``global_equilibria`` (:issue:`805`)
 * ``Solver``, ``map_binary``, and a list of species as components (more components than elements) are deprecated (:issue:`805`)
+* ``SolverBase`` and the ``solver`` argument of ``equilibrium`` and ``Workspace`` are removed. ``equilibrium`` and ``Solver`` raise ``TypeError`` for an unknown argument (:issue:`805`)
 
 Features
 ^^^^^^^^
