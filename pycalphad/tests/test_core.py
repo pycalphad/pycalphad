@@ -450,6 +450,27 @@ def test_parameters_written_into_a_shared_phase_record_factory_reach_the_next_eq
 
 
 
+@select_database("alzn_mey.tdb")
+def test_problems_with_potentials_of_other_compounds_share_a_grid(load_database):
+    """
+    Problems that fix the chemical potentials of other compounds give their own global equilibria from one grid, also
+    together in either order.
+    """
+    dbf = load_database()
+    alzn, alzn3 = v.Component('A', {'AL': 1, 'ZN': 1}), v.Component('Z', {'AL': 1, 'ZN': 3})
+    wks = Workspace(dbf, [alzn, alzn3, 'VA'], list(dbf.phases), {v.N: 1, v.P: 101325, v.T: 600, v.X(alzn): 0.5})
+    factory = wks.phase_record_factory
+    grid = Grid(factory, {name: sample_phase_record(factory[name]) for name in factory.keys()}).at([101325.0, 600.0])
+    problems = [equilibrium_problem({v.N: 1, v.P: 101325, v.T: 600, v.MU(alzn): -60000}, factory),
+                equilibrium_problem({v.N: 1, v.P: 101325, v.T: 600, v.MU(alzn3): -130000}, factory)]
+    separate = [global_equilibrium([], problem, grid) for problem in problems]
+    assert all(result.converged for result in separate)
+    for together in (global_equilibria(problems, grid), global_equilibria(problems[::-1], grid)[::-1]):
+        for result, expected in zip(together, separate):
+            assert result.converged
+            assert_allclose(result.chemical_potentials, expected.chemical_potentials, rtol=1e-12)
+
+
 @select_database("alcrni.tdb")
 def test_global_equilibrium_of_conditions_that_fix_a_negative_mole_fraction(load_database):
     "X(AL) + X(CR) > 1 in Al-Cr-Ni fixes a negative X(NI), so the global equilibrium has no composition sets and NaN."

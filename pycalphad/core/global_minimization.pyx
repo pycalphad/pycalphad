@@ -227,8 +227,8 @@ cdef tuple hull_of(EquilibriumProblem problem, compositions, energies, dict basi
     hyperplane, the points of its simplex and their fractions. hyperplane() fixes chemical potentials along composition
     axes. In the basis of potential_basis, each fixed combination of chemical potentials is the chemical potential of an
     axis. In that basis the compositions are x inv(basis), a condition c.x = rhs is (c basis.T).y = rhs, and the
-    chemical potentials are basis mu. basis_compositions keeps the compositions in that basis, which is the same for all
-    problems that share the points and the rows of their chemical potentials.
+    chemical potentials are basis mu. basis_compositions keeps the compositions of the points in each basis, by the
+    basis, for the problems that share the points.
     """
     coefficients, rhs = problem.of_mole_fractions()
     fractions = np.zeros(problem.num_elements + 1)
@@ -240,9 +240,10 @@ cdef tuple hull_of(EquilibriumProblem problem, compositions, energies, dict basi
                    fractions, simplex)
         return chemical_potentials, simplex, fractions
     basis, potentials, fixed = potential_basis(problem, problem.chemical_potentials())
-    if 'compositions' not in basis_compositions:
-        basis_compositions['compositions'] = np.ascontiguousarray(compositions @ np.linalg.inv(basis))
-    hyperplane(basis_compositions['compositions'], energies, potentials, fixed,
+    key = basis.tobytes()
+    if key not in basis_compositions:
+        basis_compositions[key] = np.ascontiguousarray(compositions @ np.linalg.inv(basis))
+    hyperplane(basis_compositions[key], energies, potentials, fixed,
                np.ascontiguousarray(coefficients @ basis.T), rhs, fractions, simplex)
     return np.linalg.solve(basis, potentials), simplex, fractions
 
