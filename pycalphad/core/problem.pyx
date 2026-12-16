@@ -1,6 +1,7 @@
 """
 The equilibrium problem at one point: the conditions written over the elements, with what they imply for each phase.
 """
+from itertools import combinations
 import numpy as np
 cimport numpy as np
 cimport cython
@@ -225,14 +226,65 @@ cdef class EquilibriumProblem:
 
     def fixes_negative_composition(self):
         """
-        Whether the rows on the mole fractions of the elements (of_mole_fractions) fix a negative mole fraction of an
-        element, for example X(A) + X(B) > 1 in A-B-C, so that no equilibrium meets the conditions. A negative fraction
-        of a component of several elements can leave positive fractions of the elements, for example X(O2) = -0.1 in the
-        basis AO2, B2O3, O2.
+        Whether the rows on the mole fractions of the elements (of_mole_fractions) fix each mole fraction and one of
+        them is negative, for example X(A) + X(B) > 1 in A-B-C, so that no equilibrium meets the conditions. This is the
+        case of vertices with one composition, which costs one solve, for the test at each point.
         """
         coefficients, rhs = self.of_mole_fractions()
         return coefficients.shape[0] == coefficients.shape[1] and \
             bool(np.any(np.linalg.solve(coefficients, rhs) < -COMPOSITION_RESOLUTION))
+
+    def vertices(self, bounds=()):
+        """
+        The compositions of the elements (mole fractions) at the vertices of the set of compositions x that meet the
+        rows on the mole fractions (of_mole_fractions), with the absent elements at zero, and the `bounds`, pairs of
+        coefficients and value with coefficients . x >= value. None if no composition meets them, for example
+        X(A) + X(B) > 1 in A-B-C. A bound is a row with a slack, which cannot be negative, like a mole fraction. A
+        vertex has as many mole fractions and slacks other than zero as the rows have independent rows, at most.
+        """
+        coefficients, rhs = self.of_mole_fractions()
+        absent = np.asarray(self.absent_element_indices)
+        bound_rows = np.array([row for row, _ in bounds], dtype=np.float64).reshape(-1, self.num_elements)
+        num_bounds = bound_rows.shape[0]
+        coefficients = np.block([[coefficients, np.zeros((coefficients.shape[0], num_bounds))],
+                                 [np.eye(self.num_elements)[absent], np.zeros((absent.shape[0], num_bounds))],
+                                 [bound_rows, -np.eye(num_bounds)]])
+        rhs = np.concatenate([rhs, np.zeros(absent.shape[0]), [value for _, value in bounds]])
+        # The independent rows of the rows themselves, not of a decomposition, keep exact values exact (1 - 0.3 = 0.7)
+        independent = []
+        for row in range(coefficients.shape[0]):
+            if np.linalg.matrix_rank(coefficients[independent + [row]]) > len(independent):
+                independent.append(row)
+        rank = len(independent)
+        independent, independent_rhs = coefficients[independent], rhs[independent]
+        vertices = []
+        for columns in combinations(range(coefficients.shape[1]), rank):
+            try:
+                values = np.linalg.solve(independent[:, columns], independent_rhs)
+            except np.linalg.LinAlgError:
+                continue
+            x = np.zeros(coefficients.shape[1])
+            x[list(columns)] = values
+            if np.all(x > -COMPOSITION_RESOLUTION) and np.allclose(coefficients @ x, rhs, rtol=0,
+                                                                     atol=COMPOSITION_RESOLUTION):
+                vertices.append(np.maximum(x[:self.num_elements], 0))
+        return np.array(vertices).reshape(-1, self.num_elements)
+
+    def attainable_range(self, numerator, denominator=None, bounds=()):
+        """
+        The smallest and the largest value of numerator . x / denominator . x (a mole fraction of all atoms without the
+        denominator) over the compositions x that meet the rows on the mole fractions and the bounds (vertices): NaN if
+        none does, and -inf and inf if the denominator changes sign, because the ratio then has no bound. A ratio of two
+        linear functions whose denominator keeps one sign has its extremes at vertices.
+        """
+        vertices = self.vertices(bounds)
+        if vertices.shape[0] == 0:
+            return np.nan, np.nan
+        denominators = vertices @ (np.ones(self.num_elements) if denominator is None else np.asarray(denominator))
+        if not (np.all(denominators > 0) or np.all(denominators < 0)):
+            return -np.inf, np.inf
+        values = (vertices @ np.asarray(numerator)) / denominators
+        return values.min(), values.max()
 
     def of_mole_fractions(self):
         """

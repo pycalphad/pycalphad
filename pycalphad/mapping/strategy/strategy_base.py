@@ -98,35 +98,18 @@ class MapStrategy:
         self.conditions = copy.deepcopy(conditions)
 
         self.axis_vars = [key for key, val in self.conditions.items() if len(np.atleast_1d(val)) > 1]
-
-        composition_sum = sum([conditions[var] for var in conditions if (isinstance(var, v.MoleFraction) and var not in self.axis_vars)])
-        axis_minimums = {av : np.amin([self.conditions[av][0], self.conditions[av][1]]) if isinstance(av, v.MoleFraction) else 0 for av in self.axis_vars}
-
-        # For composition variable, adjust max limit to limit the sum of composition to 1
-        #   For mapping in two composition variable, assume that the other variable is at the minimum limit
-        # This is a little intrusive, since we're silently changing a user input, but this should be okay since
-        # it'll give the same result without attempting to compute equilibrium at invalid compositions
-        self.axis_lims = {}
-        self.axis_delta = {}
-        for var in self.axis_vars:
-            self.axis_delta[var] = self.conditions[var][-1]
-            if isinstance(var, v.MoleFraction):
-                # If there are other composition variables, offset the upper limit further by the minimum of the other variables
-                min_limit_sum = sum([axis_minimums[av] for av in axis_minimums if av != var])
-                upper_limit = np.amin([self.conditions[var][1], 1 - composition_sum - min_limit_sum])
-                self.axis_lims[var] = (self.conditions[var][0], upper_limit)
-            else:
-                self.axis_lims[var] = (self.conditions[var][0], self.conditions[var][1])
+        self.axis_delta = {var: self.conditions[var][-1] for var in self.axis_vars}
 
         self.models = kwargs.get('models') or instantiate_models(self.dbf, self.components, self.phases)
 
         state_vars = get_state_variables(self.models, self.conditions)
-        self.num_potential_condition = len([av for av in self.axis_lims if av in state_vars])
+        self.num_potential_condition = len([av for av in self.axis_vars if av in state_vars])
         self.num_fixed_potentials = len([key for key in self.conditions if isinstance(key, (v.IndependentPotential, v.ChemicalPotential)) and key not in self.axis_vars])
         self.phase_records = kwargs.get('phase_record_factory') or PhaseRecordFactory(self.dbf, self.components, state_vars, self.models)
 
         fixed_conditions = {key: value for key, value in self.conditions.items() if key not in self.axis_vars}
         fixed_rows = equilibrium_problem(fixed_conditions, self.phase_records)
+        self.axis_lims = {var: self._axis_limits(var, fixed_rows) for var in self.axis_vars}
         self.num_components = len(self.phase_records.nonvacant_elements) - len(fixed_rows.absent_element_indices)
         # Prescribed fractions take the tie-lines out of the plane of the axes
         self.fixed_fractions = fixed_rows.condition_names[:len(fixed_rows.fraction_rhs)]
@@ -204,11 +187,35 @@ class MapStrategy:
         """
         return self.axis_delta[av]
 
+    def _axis_limits(self, var, fixed_rows):
+        """
+        The limits of an axis variable: those of the conditions, within the values of a bulk fraction that the other
+        conditions and the limits of the other fraction axes allow (EquilibriumProblem.attainable_range). A map thus
+        calculates no equilibrium where no composition of the elements meets the conditions.
+        """
+        lower, upper = self.conditions[var][0], self.conditions[var][1]
+        if not self._is_bulk_fraction(var):
+            return lower, upper
+        bounds = []
+        for other in self.axis_vars:
+            if other != var and self._is_bulk_fraction(other):
+                numerator, denominator = other.coefficients(self.phase_records)
+                smallest, largest = sorted(self.conditions[other][:2])
+                bounds += [(numerator - smallest * denominator, 0.0), (largest * denominator - numerator, 0.0)]
+        smallest, largest = fixed_rows.attainable_range(*var.coefficients(self.phase_records), bounds)
+        return max(lower, smallest), min(upper, largest)
+
+    def _is_bulk_fraction(self, var):
+        return isinstance(var, v.MolesRatio) and var.phase_name is None and \
+            var.coefficients(self.phase_records)[1] is not None
+
     def _components_without_condition(self):
         """
-        Components without a condition on their fraction or their chemical potential
+        Components without a condition on their bulk fraction or their chemical potential
         """
-        listed = {str(key.species) for key in self.conditions if isinstance(key, (v.MoleFraction, v.MassFraction, v.ChemicalPotential))}
+        listed = {str(key.species) for key in self.conditions
+                  if isinstance(key, (v.MoleFraction, v.MassFraction, v.ChemicalPotential))
+                  and getattr(key, 'phase_name', None) is None}
         return [c for c in self.components if str(c) not in {'VA'} | listed]
 
     def _other_avs(self, av):

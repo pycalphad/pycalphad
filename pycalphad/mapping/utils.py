@@ -12,13 +12,12 @@ from pycalphad.mapping.primitives import Point, Node, MIN_COMPOSITION
 
 def is_composition(conditions: dict, phase_records) -> bool:
     """
-    Whether a composition of the elements meets the conditions on the fractions and amounts. Conditions that fix every
-    fraction of the elements must fix no negative one, for example X(A) + X(B) > 1 in A-B-C. A negative fraction of a
-    component of several elements can leave positive fractions of the elements, for example X(O2) = -0.1 in the basis
-    AO2, B2O3, O2.
+    Whether a composition of the elements meets the conditions on the fractions and amounts
+    (EquilibriumProblem.vertices). X(A) + X(B) > 1 in A-B-C has none. A negative fraction of a component of several
+    elements can leave positive fractions of the elements, for example X(O2) = -0.1 in the basis AO2, B2O3, O2.
     """
     try:
-        return not equilibrium_problem(conditions, phase_records).fixes_negative_composition()
+        return equilibrium_problem(conditions, phase_records).vertices().shape[0] > 0
     except ConditionError:
         return False
 
