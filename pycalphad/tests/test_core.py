@@ -389,7 +389,8 @@ def test_an_equilibrium_problem_after_pickling_gives_the_same_equilibrium(load_d
 def test_parameters_written_into_a_shared_phase_record_factory_reach_the_next_equilibrium(load_database):
     """
     Parameter values written into a phase record factory that Workspaces share, as ESPEI does, give the equilibrium of a
-    new factory with those values, also after an equilibrium at other values with the same grid.
+    new factory with those values, also after an equilibrium at other values with the same grid. Each Workspace
+    evaluates its properties with its own parameters.
     """
     dbf = load_database()
     conditions = {v.N: 1, v.P: 101325, v.T: 1000, v.X('MG'): 0.4}
@@ -397,11 +398,14 @@ def test_parameters_written_into_a_shared_phase_record_factory_reach_the_next_eq
     first = Workspace(dbf, ['CU', 'MG', 'VA'], phases, conditions, parameters={'VV0006': -39591.3})
     shared = first.phase_record_factory
     first.get('GM')
+    energies = [compset.energy for compset in first.get_composition_sets()]
     second = Workspace(dbf, ['CU', 'MG', 'VA'], phases, conditions, parameters={'VV0006': -30000.0},
                        models=first.models, phase_record_factory=shared)
     fresh = Workspace(dbf, ['CU', 'MG', 'VA'], phases, conditions, parameters={'VV0006': -30000.0})
     assert second.get('GM') == fresh.get('GM')
     assert second.get('GM') != first.get('GM')
+    assert_allclose(first.get('GM'), first.eq.GM, rtol=1e-12)
+    assert [compset.energy for compset in first.get_composition_sets()] == energies
 
 
 

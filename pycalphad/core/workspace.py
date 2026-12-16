@@ -519,6 +519,8 @@ class Workspace:
     def enumerate_composition_sets(self):
         if self.eq is None:
             return
+        # The composition sets evaluate with the parameters of the factory, which other Workspaces can share
+        self.phase_record_factory.update_parameters(self.parameters.unwrap())
         prop_GM_values = self.eq.GM
         prop_Y_values = self.eq.Y
         prop_NP_values = self.eq.NP
