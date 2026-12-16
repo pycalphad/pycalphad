@@ -617,6 +617,16 @@ cdef bint step_site_fractions(CompositionSet compset, CompositionSetWork csst, d
 
 
 @cython.boundscheck(False)
+cdef double largest_constraint_residual(CompositionSetWork csst) noexcept nogil:
+    "The largest magnitude of the residuals of the constraints (evaluate_constraints)."
+    cdef double largest = 0
+    cdef int i
+    for i in range(csst.constraints.shape[0]):
+        largest = fmax(largest, fabs(csst.constraints[i]))
+    return largest
+
+
+@cython.boundscheck(False)
 cdef bint restore_constraints(CompositionSet compset, CompositionSetWork csst, double[::1] x,
                               double[::1] y) noexcept nogil:
     """
@@ -633,9 +643,7 @@ cdef bint restore_constraints(CompositionSet compset, CompositionSetWork csst, d
     cdef double CONSTRAINT_TOLERANCE = 1e-13
     for iteration in range(MAX_STEPS):
         csst.evaluate_constraints(compset, x)
-        largest_residual = 0
-        for i in range(num_cons):
-            largest_residual = fmax(largest_residual, fabs(csst.constraints[i]))
+        largest_residual = largest_constraint_residual(csst)
         if largest_residual < CONSTRAINT_TOLERANCE:
             return True
         for i in range(num_cons):
@@ -812,10 +820,13 @@ cdef double refine_site_fractions(CompositionSetWork csst, CompositionSet compse
     """
     Minimize G - mu.N of a composition set over its site fractions at fixed chemical potentials and state variables,
     under the conditions of the phase (csst.phase). x has the state variables, then the site fractions. The constituents
-    that the conditions fix stay at the lower limit. Returns the driving force per mole of atoms at the minimum, or -inf
-    if the minimum holds more of an absent element than COMPOSITION_RESOLUTION, because the potential of an absent
-    element is not determined. Where GM has no lower bound in the vacant lattice (unbounded_vacant_lattice), a step into
-    the vacant lattice ends the minimization, because the phase has no minimum that holds atoms in the vacant lattice.
+    that the conditions fix stay at the lower limit. A start off the constraints, for example a configuration under
+    other phase-local conditions, goes onto them first (restore_constraints), so that the descent compares
+    configurations that meet them. Returns the driving force per mole of atoms at the minimum, or -inf if no
+    configuration near the start meets the constraints, or if the minimum holds more of an absent element than
+    COMPOSITION_RESOLUTION, because the potential of an absent element is not determined. Where GM has no lower bound in
+    the vacant lattice (unbounded_vacant_lattice), a step into the vacant lattice ends the minimization, because the
+    phase has no minimum that holds atoms in the vacant lattice.
     """
     cdef int num_statevars = compset.phase_record.num_statevars
     cdef int iteration, k
@@ -824,6 +835,10 @@ cdef double refine_site_fractions(CompositionSetWork csst, CompositionSet compse
     cdef double[::1] y = x[num_statevars:]
     cdef int MAX_ITERATIONS = 50
     csst.evaluate(compset, x, chemical_potentials, True)
+    if largest_constraint_residual(csst) > COMPOSITION_RESOLUTION:
+        if not restore_constraints(compset, csst, x, y):
+            return -INFINITY
+        csst.evaluate(compset, x, chemical_potentials, True)
     energy = free_energy(csst, chemical_potentials, &resolution)
     for iteration in range(MAX_ITERATIONS):
         csst.newton_step(chemical_potentials, csst.no_statevar_change)

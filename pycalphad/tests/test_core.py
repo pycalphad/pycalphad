@@ -10,7 +10,7 @@ import symengine
 from numpy.testing import assert_allclose
 
 import pycalphad.core
-from pycalphad import Database, Workspace, variables as v
+from pycalphad import Database, Workspace, calculate, variables as v
 from pycalphad.codegen.phase_record_factory import PhaseRecordFactory, SourcePhaseRecord
 from pycalphad.core.calculate import starting_grids
 from pycalphad.core.composition_set import CompositionSet
@@ -95,6 +95,27 @@ def test_a_composition_set_of_a_phase_that_cannot_form_takes_no_amount(load_data
     assert warm.converged and cold.converged
     assert [cs.phase_record.phase_name for cs in warm.composition_sets] == ['FCC_A1']
     assert_allclose(warm.chemical_potentials, cold.chemical_potentials, rtol=1e-12)
+
+
+@select_database("alzn_mey.tdb")
+def test_refinement_and_candidates_meet_the_phase_local_conditions(load_database):
+    """
+    X(LIQUID, ZN) = 0.9 allows one liquid, above the hyperplane of the X(ZN) = 0.1 liquid raised by 1000 J/mol. The
+    refinement of the X(ZN) = 0.1 liquid goes to it, and no candidate comes from a grid without phase-local conditions.
+    """
+    dbf = load_database()
+    conditions = {v.N: 1, v.P: 101325, v.T: 1000, v.X('ZN'): 0.1}
+    wks = Workspace(dbf, ['AL', 'ZN', 'VA'], ['LIQUID'], conditions)
+    problem = equilibrium_problem({**conditions, v.X('LIQUID', 'ZN'): 0.9}, wks.phase_record_factory)
+    chemical_potentials = np.squeeze(wks.eq.MU) + 1000
+    compset = wks.get_composition_sets()[0]
+    driving_force = refine(compset, problem, chemical_potentials)
+    gm = calculate(dbf, ['AL', 'ZN', 'VA'], 'LIQUID', P=101325, T=1000, points=np.array([[0.1, 0.9]])).GM.squeeze()
+    assert_allclose(compset.X, [0.1, 0.9], atol=1e-12)
+    assert_allclose(driving_force, chemical_potentials @ [0.1, 0.9] - gm, rtol=1e-10)
+    factory = wks.phase_record_factory
+    grid = Grid(factory, {'LIQUID': sample_phase_record(factory['LIQUID'])}).at([101325.0, 1000.0])
+    assert find_candidates([], problem, chemical_potentials, grid) == []
 
 
 @select_database("Al-Fe_sundman2009.tdb")

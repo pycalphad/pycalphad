@@ -8,6 +8,7 @@ join the composition sets, and the local equilibrium runs again, until no minimu
 import numpy as np
 cimport numpy as np
 cimport cython
+from libc.math cimport INFINITY
 from pycalphad.core.composition_set cimport CompositionSet
 from pycalphad.core.grid cimport Grid
 from pycalphad.core.problem cimport EquilibriumProblem, PhaseConditions
@@ -126,7 +127,7 @@ cdef void add_minima(str phase_name, list composition_sets, EquilibriumProblem p
                      const double[:, ::1] compositions):
     """
     Minimize the grid points of the phase with the largest driving forces at the chemical potentials (refine), until
-    NUM_MINIMA of them lead to states that composition_sets does not have (same_state). A grid point is near the
+    NUM_MINIMA of them lead to valid states that composition_sets does not have (same_state). A grid point is near the
     minimum of its phase only where the grid is dense. Add the minima with a driving force larger than
     MIN_DRIVING_FORCE to composition_sets, because then composition_sets is not the equilibrium.
     """
@@ -147,7 +148,8 @@ cdef void add_minima(str phase_name, list composition_sets, EquilibriumProblem p
             break
         compset = grid_composition_set(grid, idx, 0.0)
         driving_force = refine_at(compset, problem, chemical_potentials)
-        if same_state(compset, driving_force, composition_sets + minima, chemical_potentials) is not None:
+        if driving_force == -INFINITY or \
+                same_state(compset, driving_force, composition_sets + minima, chemical_potentials) is not None:
             continue
         minima.append(compset)
         if driving_force > MIN_DRIVING_FORCE:
@@ -333,7 +335,8 @@ cdef tuple potential_basis(EquilibriumProblem problem, chemical_potentials):
 cdef list starting_composition_sets(EquilibriumProblem problem, Grid grid, dict basis_compositions):
     """
     The composition sets of the lower convex hull of the grid (hull_of). Each point of the hull goes to its minimum at
-    the chemical potentials of the hull, and points of a phase that reach the same state are one composition set.
+    the chemical potentials of the hull, and points of a phase that reach the same state are one composition set. A
+    point with no valid minimum (refine) is left out.
     Without potential conditions, the composition sets get the amounts of their own lower convex hull.
     """
     cdef double amount, driving_force
@@ -349,6 +352,8 @@ cdef list starting_composition_sets(EquilibriumProblem problem, Grid grid, dict 
         amount = (0 if amount < MIN_PHASE_AMOUNT else amount) * problem.system_amount
         compset = grid_composition_set(grid, point, amount)
         driving_force = refine(compset, problem, chemical_potentials)
+        if driving_force == -INFINITY:
+            continue
         other = same_state(compset, driving_force, composition_sets, chemical_potentials)
         if other is None:
             composition_sets.append(compset)
@@ -373,9 +378,9 @@ cdef Equilibrium global_equilibrium_from(list composition_sets, EquilibriumProbl
     The global equilibrium (global_equilibrium) from the composition sets, which the list keeps, or from the lower
     convex hull of the grid if the list has no composition set of a phase that can form (starting_composition_sets).
     Without potential conditions and with every state variable fixed, each round gives the composition sets the amounts
-    of their lower convex hull (amounts_from_lower_hull). At a fixed chemical potential, an exchange of composition sets does not always lower the
-    Gibbs energy, so the local equilibrium can stop where candidates stay below the hyperplane. Then the search
-    continues by composition (at_fixed_chemical_potential).
+    of their lower convex hull (amounts_from_lower_hull). At a fixed chemical potential, an exchange of composition sets
+    does not always lower the Gibbs energy, so the local equilibrium can stop where candidates stay below the
+    hyperplane. Then the search continues by composition (at_fixed_chemical_potential).
     """
     cdef int MAX_ROUNDS = 20
     cdef int ROUNDS_BEFORE_COMPOSITION_SEARCH = 2

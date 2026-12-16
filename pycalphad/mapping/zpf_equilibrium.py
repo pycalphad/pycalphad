@@ -127,12 +127,16 @@ def update_equilibrium_with_new_conditions(point: Point, new_conditions: dict[v.
     return new_point, orig_cs
 
 def _grid(system_info: dict, pdens: int):
-    "The grid of the global minimum check, sampled once for each density as the starting grid of an equilibrium calculation."
+    """
+    The grid of the global minimum check, sampled once for each density as the starting grid of an equilibrium
+    calculation under the phase-local conditions of the map.
+    """
     grids = system_info.setdefault("grids", {})
     if pdens not in grids:
         phase_records = system_info["phase_records"]
-        grids[pdens] = Grid(phase_records, {name: sample_phase_record(phase_records[name], None, point_sample,
-                                                                      STARTING_GRID_LINE_POINTS, pdens)
+        phases = getattr(system_info.get("problem"), "phases", {})
+        grids[pdens] = Grid(phase_records, {name: sample_phase_record(phase_records[name], phases.get(name),
+                                                                      point_sample, STARTING_GRID_LINE_POINTS, pdens)
                                             for name in phase_records.keys()})
     return grids[pdens]
 
