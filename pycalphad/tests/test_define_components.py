@@ -521,6 +521,28 @@ def test_negative_fraction_of_a_component(load_database):
         Workspace(dbf, ['A', 'B', 'O', 'VA'], phases, {**base, v.X('A'): -0.01, v.X('B'): 0.5}).get('GM')
 
 
+@select_database("alcrni.tdb")
+def test_negative_fraction_of_an_element_that_is_a_component(load_database):
+    "X(CR) = -0.1 of the components M = Al0.5Cr0.5, CR, NI with X(NI) = 0.3 is the liquid of X(AL) = 0.4, X(NI) = 0.3."
+    dbf = load_database()
+    M = v.Component('M', {'AL': 0.5, 'CR': 0.5})
+    base = {v.N: 1, v.P: 1e5, v.T: 2100, v.X('NI'): 0.3}
+    wks = Workspace(dbf, [M, 'CR', 'NI', 'VA'], ['LIQUID'], {**base, v.X('CR'): -0.1})
+    elements = Workspace(dbf, ['AL', 'CR', 'NI', 'VA'], ['LIQUID'], {**base, v.X('AL'): 0.4})
+    np.testing.assert_allclose(wks.get('GM'), elements.get('GM'), rtol=1e-12)
+
+
+@select_database("alzn_mey.tdb")
+def test_components_of_one_element_with_other_names(load_database):
+    "Components AA = Al and ZZ = Zn keep their names, and X(AA) = 0.4 is the liquid of X(AL) = 0.4."
+    dbf = load_database()
+    AA, ZZ = v.Component('AA', {'AL': 1}), v.Component('ZZ', {'ZN': 1})
+    base = {v.N: 1, v.P: 1e5, v.T: 1000}
+    wks = Workspace(dbf, [AA, ZZ, 'VA'], ['LIQUID'], {**base, v.X(AA): 0.4})
+    elements = Workspace(dbf, ['AL', 'ZN', 'VA'], ['LIQUID'], {**base, v.X('AL'): 0.4})
+    np.testing.assert_allclose(wks.get('GM'), elements.get('GM'), rtol=1e-12)
+
+
 @select_database("alzn_mey.tdb")
 def test_derivatives_with_respect_to_amounts_and_potentials_of_components(load_database):
     "Derivatives with respect to N(c), B and MU of a component of one or two elements, which are conditions."

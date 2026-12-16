@@ -157,7 +157,8 @@ class PhaseRecordFactory(object):
         """
         Set the basis of the components over the nonvacant elements and the coefficients of each component. A redefined
         basis has one linearly independent component for each nonvacant element, for example AL2O3, ND2O3, ZRO2 and O2
-        over AL, ND, O and ZR. Otherwise the components are the nonvacant elements.
+        over AL, ND, O and ZR, or AA and ZZ for AL and ZN. Otherwise, and for components that are the elements by their
+        names (O, O-2), the components are the nonvacant elements.
         """
         elements = self.nonvacant_elements
         # Charged species with the same elements, for example F and F-1.0, are one component. Vacancies are not.
@@ -181,7 +182,8 @@ class PhaseRecordFactory(object):
                 f"{elements}, so they are a list of species and the components are the elements. Species as components "
                 f"are deprecated and will raise in pycalphad 1.0. Give the elements, or one component for each "
                 f"non-vacant element.", DeprecationWarning, stacklevel=3)
-        if len(components) != len(elements) or np.allclose(S, np.eye(len(elements))):
+        if len(components) != len(elements) or np.allclose(S, np.eye(len(elements))) and \
+                all(v.Species(str(c)).constituents == c.constituents for c in components):
             components, S = [v.Component(el, {el: 1.0}) for el in elements], np.eye(len(elements))
         elif np.linalg.matrix_rank(S) < len(components):
             raise ConditionError(

@@ -44,15 +44,17 @@ def without_absent_components(conds: Mapping,
 def _fraction_row(key, value: float, numerator: np.ndarray, denominator: np.ndarray) -> tuple[np.ndarray, float, str]:
     """
     The row of the condition `key` = value on a fraction, (numerator - value * denominator) . x = 0, with its
-    right-hand side and name. The mole fraction of one element among all atoms is numerator . x = value, so that
-    the problem can use the balance of the dependent component. A row with coefficients of one sign has no
-    composition of the elements and raises a ConditionError.
+    right-hand side and name. The row of a mole fraction of one element among all atoms is numerator . x = value
+    (element_fraction), so that its residual is relative to the fraction of the element, also for a trace element. No
+    composition of the elements meets a fraction whose row (numerator - value * denominator) has coefficients of one
+    sign, for example a negative mole fraction of an element, and the function raises a ConditionError for it. A
+    fraction of a component can be negative.
     """
-    plain = np.all(denominator == 1) and sorted(numerator)[-2:] == [0, 1]
-    row = numerator if plain else numerator - value * denominator
-    if isinstance(key, v.MolesRatio) and ((not 0 <= value <= 1) if plain else (min(row) > 0 or max(row) < 0)):
+    row = numerator - value * denominator
+    if isinstance(key, v.MolesRatio) and (min(row) > 0 or max(row) < 0):
         raise ConditionError(f'No composition of the elements has {key} = {value}')
-    return row, value if plain else 0.0, str(key)
+    element_fraction = np.all(denominator == 1) and np.count_nonzero(numerator) == 1 and max(numerator) == 1
+    return (numerator, value, str(key)) if element_fraction else (row, 0.0, str(key))
 
 
 def _absent_elements(phase_records: "PhaseRecordFactory", absent: list[ComponentName]) -> tuple[list[int], list[tuple]]:
