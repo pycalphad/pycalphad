@@ -38,7 +38,14 @@ class SourcePhaseRecord(PhaseRecord):
 
     A source has nonvacant_elements, state_variables, parameters, site_fractions(phase_name) and
     functions(phase_name, name, order). functions returns (an object with as_ctypes(), number of values) or None for
-    a function that is zero. Every source gives the CORE_FUNCTIONS.
+    a function that is zero. Every source gives the CORE_FUNCTIONS. The core supports a phase whose functions meet these
+    conditions:
+
+    - The mole fractions (X) and the internal constraints do not depend on the state variables or the parameters, so
+      that the grid and the configuration space of a phase are made once.
+    - The internal constraints are linear in the site fractions, so their Jacobian at any configuration gives them.
+    - Moles that are not linear in the site fractions have their second derivatives (moles_hessian).
+    - A phase-local condition on the moles is for a phase whose moles are linear in its site fractions.
     """
     def __init__(self, source, phase_name: str):
         site_fractions = list(source.site_fractions(phase_name))
