@@ -41,11 +41,18 @@ def _phase_points(phase_records, phase_name, phase_local_conditions, sampler, fi
     return np.array(collected_points_arrays).reshape(plc_shape + collected_points_arrays[0].shape)
 
 
+def _read_only_copy(points):
+    points = np.array(points, dtype=np.float64)
+    points.flags.writeable = False
+    return points
+
+
 def _phase_samples(phase_records, phase_names, conditions, options, pdens, grid_points):
     """
     The phase-local conditions of the conditions, a dict of each condition to its values, and the site fractions of the
-    configurations of each phase: the 'points' of the options, else a sample (_phase_points) with the options 'pdens',
-    'sampler' and 'grid_points' of calculate, whose defaults are pdens and grid_points.
+    configurations of each phase: a read-only copy of the 'points' of the options, so that a later change of the array
+    of the caller does not reach a grid, else a sample (_phase_points) with the options 'pdens', 'sampler' and
+    'grid_points' of calculate, whose defaults are pdens and grid_points.
     """
     pdens_dict = unpack_kwarg(options.get('pdens', pdens), default_arg=pdens)
     points_dict = unpack_kwarg(options.get('points', None), default_arg=None)
@@ -54,7 +61,7 @@ def _phase_samples(phase_records, phase_names, conditions, options, pdens, grid_
     phase_local_conditions = {key: unpack_condition(value)
                               for key, value in sorted(conditions.items(), key=lambda item: str(item[0]))
                               if getattr(key, 'phase_name', None) is not None}
-    return phase_local_conditions, {name: points_dict[name] if points_dict[name] is not None else
+    return phase_local_conditions, {name: _read_only_copy(points_dict[name]) if points_dict[name] is not None else
                                     _phase_points(phase_records, name, phase_local_conditions,
                                                   sampler_dict[name] or point_sample, fixedgrid_dict[name],
                                                   pdens_dict[name])

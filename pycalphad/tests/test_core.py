@@ -12,6 +12,7 @@ from numpy.testing import assert_allclose
 import pycalphad.core
 from pycalphad import Database, Workspace, variables as v
 from pycalphad.codegen.phase_record_factory import PhaseRecordFactory, SourcePhaseRecord
+from pycalphad.core.calculate import starting_grids
 from pycalphad.core.composition_set import CompositionSet
 from pycalphad.core.compset_refinement import refine
 from pycalphad.core.condition_rows import equilibrium_problem
@@ -351,6 +352,21 @@ def test_grid_arrays_follow_the_configurations_of_each_phase(load_database):
         record.mole_fractions_2d(compositions, np.hstack([np.tile([101325.0, 600.0], (points.shape[0], 1)), points]))
         assert_allclose(grid.compositions[rows], compositions)
         assert_allclose(grid.energies[rows], record.molar_energies(np.array([101325.0, 600.0]), np.ascontiguousarray(points)))
+
+
+@select_database("alzn_mey.tdb")
+def test_starting_grid_follows_explicit_points_changed_in_place(load_database):
+    "Explicit points that the caller changes in place give the next starting grid their compositions and energies."
+    dbf = load_database()
+    points = np.array([[0.4, 0.6], [0.8, 0.2]])
+    wks = Workspace(dbf, ['AL', 'ZN', 'VA'], ['LIQUID'], {v.N: 1, v.P: 101325, v.T: 1000, v.X('ZN'): 0.4},
+                    calc_opts={'points': points})
+    grid = lambda: starting_grids(wks.phase_record_factory, wks.phases, wks.conditions, wks.calc_opts.unwrap())[0, 0]
+    grid()
+    points[0] = [0.65, 0.35]
+    expected = Grid(wks.phase_record_factory, {'LIQUID': points}).at([101325.0, 1000.0])
+    np.testing.assert_array_equal(grid().compositions, expected.compositions)
+    np.testing.assert_array_equal(grid().energies, expected.energies)
 
 
 @select_database("alcrni.tdb")
