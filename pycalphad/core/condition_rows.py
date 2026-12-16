@@ -41,10 +41,10 @@ def without_absent_components(conds: Mapping,
     return conds, absent
 
 
-def _fraction_row(key, value: float, numerator: np.ndarray, denominator: np.ndarray) -> tuple[np.ndarray, float, str]:
+def _fraction_row(key, value: float, numerator: np.ndarray, denominator: np.ndarray) -> tuple:
     """
     The row of the condition `key` = value on a fraction, (numerator - value * denominator) . x = 0, with its
-    right-hand side and name. The row of a mole fraction of one element among all atoms is numerator . x = value
+    right-hand side, name and denominator. The row of a mole fraction of one element among all atoms is numerator . x = value
     (element_fraction), so that its residual is relative to the fraction of the element, also for a trace element. No
     composition of the elements meets a fraction whose row (numerator - value * denominator) has coefficients of one
     sign, for example a negative mole fraction of an element, and the function raises a ConditionError for it. A
@@ -54,7 +54,7 @@ def _fraction_row(key, value: float, numerator: np.ndarray, denominator: np.ndar
     if isinstance(key, v.MolesRatio) and (min(row) > 0 or max(row) < 0):
         raise ConditionError(f'No composition of the elements has {key} = {value}')
     element_fraction = np.all(denominator == 1) and np.count_nonzero(numerator) == 1 and max(numerator) == 1
-    return (numerator, value, str(key)) if element_fraction else (row, 0.0, str(key))
+    return (numerator, value, str(key), denominator) if element_fraction else (row, 0.0, str(key), denominator)
 
 
 def _absent_elements(phase_records: "PhaseRecordFactory", absent: list[ComponentName]) -> tuple[list[int], list[tuple]]:
@@ -69,7 +69,8 @@ def _absent_elements(phase_records: "PhaseRecordFactory", absent: list[Component
     for name in absent:
         own = [int(el) for el in np.flatnonzero(basis[components[name]]) if not np.any(basis[present, el])]
         if len(own) == 0:
-            fractions.append((phase_records.component_rows[name][0], 0.0, str(v.X(name))))
+            numerator, denominator, _ = phase_records.component_rows[name]
+            fractions.append((numerator, 0.0, str(v.X(name)), denominator))
         elements.extend(own)
     return elements, fractions
 
@@ -116,7 +117,7 @@ def equilibrium_problem(conds: Mapping, phase_records: "PhaseRecordFactory | Pha
             row = basis[components[str(key.species)]]
             if np.count_nonzero(row) == 1:
                 el = int(np.flatnonzero(row)[0])
-                fixed_chempots.append((el, value / row[el], str(key)))
+                fixed_chempots.append((el, value / row[el], str(key), 1 / row[el]))
             else:
                 chempots.append((row, value, str(key)))
         elif not hasattr(key, 'coefficients'):
@@ -129,18 +130,20 @@ def equilibrium_problem(conds: Mapping, phase_records: "PhaseRecordFactory | Pha
                 fractions.append(_fraction_row(key, value, numerator, denominator))
     fixed_statevars = [idx for idx, statevar in enumerate(phase_records.state_variables) if str(statevar) in values]
 
-    def rows(triples):
-        return (np.array([coefficients for coefficients, _, _ in triples], dtype=np.float64).reshape(-1, len(elements)),
-                np.array([rhs for _, rhs, _ in triples], dtype=np.float64))
+    def rows(rows):
+        return (np.array([row[0] for row in rows], dtype=np.float64).reshape(-1, len(elements)),
+                np.array([row[1] for row in rows], dtype=np.float64))
     return EquilibriumProblem(
         len(phase_records.state_variables), *rows(fractions), *rows(amounts), *rows(chempots),
-        tuple(name for _, _, name in fractions + amounts + chempots + fixed_chempots) +
+        tuple(row[2] for row in fractions + amounts + chempots + fixed_chempots) +
         tuple(str(phase_records.state_variables[idx]) for idx in fixed_statevars),
-        np.array([el for el, _, _ in fixed_chempots], dtype=np.int32),
-        np.array([value for _, value, _ in fixed_chempots], dtype=np.float64),
+        np.array([el for el, _, _, _ in fixed_chempots], dtype=np.int32),
+        np.array([value for _, value, _, _ in fixed_chempots], dtype=np.float64),
         np.array(absent_elements, dtype=np.int32), np.array(fixed_statevars, dtype=np.int32),
         np.array([values[str(phase_records.state_variables[idx])] for idx in fixed_statevars], dtype=np.float64),
-        system_amount, phase_conditions(conds, phase_records, absent_elements))
+        system_amount, phase_conditions(conds, phase_records, absent_elements),
+        np.array([row[3] for row in fractions], dtype=np.float64).reshape(-1, len(elements)),
+        np.array([scale for _, _, _, scale in fixed_chempots], dtype=np.float64))
 
 
 def _local_rows(conditions: list, phase_record, phase_records) -> tuple[np.ndarray, np.ndarray, np.ndarray]:

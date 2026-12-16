@@ -2,7 +2,6 @@ from pycalphad import Database
 from pycalphad.core.workspace import Workspace
 from pycalphad.core.condition_rows import equilibrium_problem
 from pycalphad.core.equilibrium_system import Equilibrium
-from pycalphad.property_framework.computed_property import sensitivities_to
 from pycalphad.property_framework.types import JanssonDerivativeDeltas
 from pycalphad.core.composition_set import CompositionSet
 from pycalphad.property_framework import as_property, JanssonDerivative, \
@@ -225,7 +224,7 @@ def test_jansson_derivative_zero_and_undefined(load_database):
         problem = equilibrium_problem(conds, comp_sets[0].phase_record)
         sensitivities = Equilibrium(list(comp_sets), problem, chem_pots, True).sensitivities()
         delta_chemical_potentials, delta_statevars, delta_phase_amounts, delta_sitefracs = \
-            sensitivities_to(sensitivities, comp_sets, var)
+            sensitivities.of_condition(str(var))
         deltas = JanssonDerivativeDeltas(delta_chemical_potentials=delta_chemical_potentials, delta_statevars=delta_statevars,
                                          delta_phase_amounts=delta_phase_amounts, delta_sitefracs=delta_sitefracs,
                                          delta_parameters=None)
@@ -256,8 +255,9 @@ def test_jansson_derivative_zero_and_undefined(load_database):
     #   Since PT8AL21 is stoichiometric, everything should be undefined here since
     #   it would be impossible move the global composition while still having the NP(PT8AL21) = 1
     x_deltas = compute_deltas(comp_sets, conds, chem_pots, v.X('AL'), v.T)
-    # delta_statevars is ordered [P, T] (T is index 1)
-    assert np.isnan(x_deltas.delta_statevars[1])
+    # No change meets the conditions, so every change is NaN, also that of the fixed P
+    assert np.all(np.isnan(x_deltas.delta_statevars))
+    assert np.all(np.isnan(x_deltas.delta_chemical_potentials))
     dtdx = v.T.jansson_derivative(comp_sets, conds, chem_pots, x_deltas)
     assert np.isnan(dtdx)
 

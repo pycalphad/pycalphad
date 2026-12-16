@@ -343,15 +343,11 @@ class MapStrategy:
 
     def _continue_zpf_line(self):
         """
-        1. If more than two free axis, check if axis needs to be swapped
-              Ideally, we want the axis that will result in minimal change in the other axes
-        2. Take step along current axis and direction
-        3. Check if the new point generated from step can be added to the zpf line
-              _attempt_to_add_point will account for invalid points and detecting new nodes
+        1. Take step along current axis and direction
+        2. Check if the new point generated from step can be added to the zpf line
+              _attempt_to_add_point will account for invalid points and detecting new nodes, and swaps the axis
+              variable where needed (_test_swap_axis, _swap_axis_by_tangent)
         """
-        # Test if axis needs to be swapped
-        self._test_swap_axis(self.zpf_lines[-1])
-
         # Take step
         step_results = self._step_zpf_line(self.zpf_lines[-1])
 
@@ -387,6 +383,26 @@ class MapStrategy:
                     zpf_line.axis_var = self.axis_vars[index]
                     zpf_line.axis_direction = direction
                     zpf_line.current_delta = self.axis_delta[zpf_line.axis_var] * delta_scale
+
+    def _swap_axis_by_tangent(self, zpf_line: ZPFLine):
+        """
+        After a step that found no equilibrium, step in the other axis variable if it changes more than the current one
+        along the line at its last point. Near a turning point of the current axis variable, for example at the lowest
+        temperature of a two-phase region, the tangent of the line shows this before the change between its last points
+        (_test_swap_axis) does.
+        """
+        if len(self.axis_vars) != 2:
+            return
+        other = next(av for av in self.axis_vars if av != zpf_line.axis_var)
+        slope = zeq.compute_derivative(zpf_line.points[-1], other, zpf_line.axis_var) * \
+            self.normalize_factor(zpf_line.axis_var) / self.normalize_factor(other)
+        if abs(slope) > 1:
+            _log.info('Swapping axis to %s at the tangent %s of the line', other, slope)
+            delta_scale = zpf_line.current_delta / self.axis_delta[zpf_line.axis_var]
+            zpf_line.axis_direction = zpf_line.axis_direction if slope > 0 else \
+                Direction(-zpf_line.axis_direction.value)
+            zpf_line.axis_var = other
+            zpf_line.current_delta = self.axis_delta[other] * delta_scale
 
     def _step_conditions(self, point: Point, axis_var: v.StateVariable, axis_delta: float, axis_lims: tuple[float], direction: Direction):
         """
@@ -466,6 +482,8 @@ class MapStrategy:
             # If equilibrium failed, then reset zpf line so it can step from previous point
             elif zpf_line.status == ZPFState.ATTEMPT_NEW_STEP:
                 zpf_line.status = ZPFState.NOT_FINISHED
+                if step_results is None:
+                    self._swap_axis_by_tangent(zpf_line)
                 return
             # If anything occurs that interrupts zpf line, break out of the loop
             # Whether we add or don't add point will be decided later
@@ -484,6 +502,8 @@ class MapStrategy:
             # If we successfully added a new point, attempt to increase the axis delta if is smaller than the default
             if zpf_line.current_delta < self.axis_delta[zpf_line.axis_var]:
                 zpf_line.current_delta = np.amin([self.axis_delta[zpf_line.axis_var], zpf_line.current_delta / self.DELTA_SCALE])
+            if zpf_line.status == ZPFState.NOT_FINISHED:
+                self._test_swap_axis(zpf_line)
 
     def _process_new_node(self, zpf_line: ZPFLine, new_node: Node):
         """

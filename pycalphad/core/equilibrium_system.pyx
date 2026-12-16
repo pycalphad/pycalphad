@@ -13,9 +13,6 @@ from libc.math cimport sqrt, fabs, INFINITY
 # The singular values of the equilibrium system below SENSITIVITY_RCOND times the largest are the null space of an
 # equilibrium
 SENSITIVITY_RCOND = 1e-16
-# A sum of squared residuals of the solution of a unit change above INFEASIBLE_RESIDUAL shows that no change of the
-# equilibrium meets the change of the condition
-INFEASIBLE_RESIDUAL = 1e-6
 from libc.float cimport DBL_EPSILON
 from pycalphad.core.linalg cimport lstsq
 from pycalphad.core.compset_refinement cimport CompositionSetWork, at_lower_limit, take_work, release_work, \
@@ -561,6 +558,7 @@ cdef class EquilibriumSensitivities:
         self.stable = np.concatenate([state.free_stable_compset_indices,
                                       state.fixed_stable_compset_indices]).astype(int)
         self.phase_amounts = np.array(state.phase_amt)
+        self.mole_fractions = np.array(state.mole_fractions)
         self.responses = [(np.array(csst.c_chempots), np.array(csst.c_statevars), csst.moles_normalization,
                            np.array(csst.moles_normalization_grad)) for csst in state.cs_states]
         self.inverse_phase_matrices = [np.array(csst.full_e_matrix)[:csst.delta_y.shape[0], :csst.delta_y.shape[0]]
@@ -631,13 +629,15 @@ cdef class EquilibriumSensitivities:
     def _solve(self, rhs):
         """
         The least-norm solution of the equilibrium system for the right-hand side, where a row that determines one
-        unknown alone gives it exactly, or NaN if the change of the conditions has no solution.
+        unknown alone gives it exactly, or NaN if the change of the conditions has no solution: if the scaled right-hand
+        side has a part outside the range of the scaled system, larger than its rounding error, the same relative
+        resolution as that of the rank.
         """
-        projected = self.U[:, :self.rank].T @ (rhs * self.row_scale)
-        solution = self.Vt[:self.rank].T @ (projected / self.singular_values[:self.rank])
-        if np.sum(np.square(self.matrix @ solution - rhs)) > INFEASIBLE_RESIDUAL:
-            solution[:] = np.nan
+        scaled = rhs * self.row_scale
+        solution = self.Vt[:self.rank].T @ ((self.U[:, :self.rank].T @ scaled) / self.singular_values[:self.rank])
         solution[self.single_columns] = rhs[self.single_rows] / self.matrix[self.single_rows, self.single_columns]
+        if np.linalg.norm(self.U[:, self.rank:].T @ scaled) > sqrt(DBL_EPSILON) * np.linalg.norm(scaled):
+            solution[:] = np.nan
         return solution
 
     def _deltas(self, solutions, moved):
@@ -687,7 +687,10 @@ cdef class EquilibriumSensitivities:
         return self._deltas(solutions, moved)
 
     def of_condition(self, str name):
-        "The sensitivities (of_row) to the condition of that name (EquilibriumProblem.condition_names)."
+        """
+        The sensitivities (as of_row) to a unit change of the value of the condition of that name
+        (EquilibriumProblem.condition_names), from those to its row (EquilibriumProblem.change_of_rhs).
+        """
         if name not in self.problem.condition_names:
             if self.problem.absent_element_indices.shape[0] > 0:
                 # The condition is of an absent component, and no derivative along a composition exists on that edge of
@@ -695,4 +698,9 @@ cdef class EquilibriumSensitivities:
                 return tuple(np.full(n, np.nan) for n in (self.num_elements, self.num_statevars, len(self.responses))) \
                     + ([np.full(response[0].shape[1], np.nan) for response in self.responses],)
             raise ValueError(f'{name} is not a condition of the present calculation')
-        return self.of_row(self.num_stable + self.problem.condition_names.index(name))
+        row = self.problem.condition_names.index(name)
+        scale = self.problem.change_of_rhs(row, self.mole_fractions)
+        delta_chemical_potentials, delta_statevars, delta_phase_amounts, delta_site_fractions = \
+            self.of_row(self.num_stable + row)
+        return (scale * delta_chemical_potentials, scale * delta_statevars, scale * delta_phase_amounts,
+                [scale * delta for delta in delta_site_fractions])

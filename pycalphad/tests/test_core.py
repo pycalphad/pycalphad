@@ -24,8 +24,7 @@ from pycalphad.core.problem import EquilibriumProblem
 from pycalphad.core.sampling import sample_phase_record
 from pycalphad.core.utils import instantiate_models
 from pycalphad.property_framework import as_property
-from pycalphad.property_framework.computed_property import JanssonDerivative, parameter_sensitivities, \
-    sensitivities_to
+from pycalphad.property_framework.computed_property import JanssonDerivative, parameter_sensitivities
 from pycalphad.tests.fixtures import load_database, select_database
 
 # The modules of the core, which read phases only through phase records and are neutral to their language
@@ -182,7 +181,7 @@ def test_sensitivities_to_conditions_equal_central_differences(load_database):
     wks, result = _solve(dbf, conditions)
     sensitivities = result.sensitivities()
     for condition, step in ((v.T, 1e-3), (v.X("ZN"), 1e-6)):
-        delta_mu, delta_statevars, delta_amounts, _ = sensitivities_to(sensitivities, result.composition_sets, condition)
+        delta_mu, delta_statevars, delta_amounts, _ = sensitivities.of_condition(str(condition))
         shifted = [_solve(dbf, {**conditions, condition: conditions[condition] + sign * step})[1] for sign in (1, -1)]
         # In the two-phase field of a binary, the chemical potentials do not depend on X(ZN)
         assert_allclose(delta_mu, (shifted[0].chemical_potentials - shifted[1].chemical_potentials) / (2 * step),
@@ -243,8 +242,8 @@ def test_sensitivities_of_equivalent_conditions_follow_the_chain_rule(load_datab
     dbf = load_database()
     by_fraction = _solve(dbf, {v.N: 1, v.P: 101325, v.T: 600, v.X("ZN"): 0.5})[1]
     by_amounts = _solve(dbf, {v.Moles("AL"): 0.5, v.Moles("ZN"): 0.5, v.P: 101325, v.T: 600})[1]
-    of_fraction = sensitivities_to(by_fraction.sensitivities(), by_fraction.composition_sets, v.X("ZN"))[0]
-    of_amount = sensitivities_to(by_amounts.sensitivities(), by_amounts.composition_sets, v.Moles("ZN"))[0]
+    of_fraction = by_fraction.sensitivities().of_condition(str(v.X("ZN")))[0]
+    of_amount = by_amounts.sensitivities().of_condition(str(v.Moles("ZN")))[0]
     assert_allclose(of_amount, of_fraction * (1 - 0.5) / 1, rtol=1e-8)
 
 
@@ -367,8 +366,8 @@ def test_an_equilibrium_made_again_from_its_record_has_the_same_properties_and_s
         prop = as_property(name)
         assert np.array_equal(prop.compute_property(compsets, stored_conditions, stored_mu),
                               prop.compute_property(result.composition_sets, stored_conditions, result.chemical_potentials))
-    current = sensitivities_to(result.sensitivities(), result.composition_sets, v.T)
-    again = sensitivities_to(bound.sensitivities(), bound.composition_sets, v.T)
+    current = result.sensitivities().of_condition(str(v.T))
+    again = bound.sensitivities().of_condition(str(v.T))
     for a, b in zip(current[:3], again[:3]):
         assert np.array_equal(a, b)
 
@@ -448,6 +447,21 @@ def test_parameters_written_into_a_shared_phase_record_factory_reach_the_next_eq
     assert_allclose(first.get('GM'), first.eq.GM, rtol=1e-12)
     assert [compset.energy for compset in first.get_composition_sets()] == energies
 
+
+
+@select_database("alzn_mey.tdb")
+def test_sensitivities_to_a_named_condition(load_database):
+    """
+    of_condition gives the changes for a unit change of the value of the named condition: MU(ZN2) = 2 MU(ZN), so a unit
+    change of MU(ZN2) changes MU(ZN) by 1/2.
+    """
+    dbf = load_database()
+    zn2 = v.Component('ZN2', {'ZN': 2})
+    conditions = {v.N: 1, v.P: 101325, v.T: 900, v.MU(zn2): -107240.0}
+    wks = Workspace(dbf, ['AL', zn2, 'VA'], ['FCC_A1', 'HCP_A3', 'LIQUID'], conditions)
+    problem = equilibrium_problem(conditions, wks.phase_record_factory)
+    sensitivities = Equilibrium(wks.get_composition_sets(), problem, np.squeeze(wks.eq.MU), True).sensitivities()
+    assert sensitivities.of_condition(str(v.MU(zn2)))[0][1] == 0.5
 
 
 @select_database("alzn_mey.tdb")

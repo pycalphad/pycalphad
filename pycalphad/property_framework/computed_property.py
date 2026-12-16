@@ -280,35 +280,6 @@ def as_property(inp: Union[str, Basic, ComputableProperty]) -> ComputablePropert
         prop_instance = prop
     return prop_instance
 
-def _scaled(deltas, scale):
-    delta_chemical_potentials, delta_statevars, delta_phase_amounts, delta_site_fractions = deltas
-    return (scale * delta_chemical_potentials, scale * delta_statevars, scale * delta_phase_amounts,
-            [scale * delta for delta in delta_site_fractions])
-
-
-def sensitivities_to(sensitivities, compsets, condition):
-    """
-    The changes of the chemical potentials, of the state variables, of the amounts of the composition sets (moles of
-    atoms) and of the site fractions of each composition set for a unit change of `condition`, one of the conditions of
-    the problem of the EquilibriumSensitivities.
-    """
-    deltas = sensitivities.of_condition(str(condition))
-    if isinstance(condition, v.ChemicalPotential):
-        factory = compsets[0].phase_record.phase_record_factory
-        row = factory.component_basis[factory.basis_component_index[str(condition.species)]]
-        # The chemical potential of a component of one element, for example O2, fixes the chemical potential of the
-        # element, mu(O) = MU(O2) / 2
-        return deltas if np.count_nonzero(row) > 1 else _scaled(deltas, 1 / row[np.flatnonzero(row)[0]])
-    if isinstance(condition, v.MolesRatio):
-        _, denominator = condition.coefficients(compsets[0].phase_record)
-        if denominator is not None:
-            # The row of the fraction is (numerator - value * denominator) . x. A unit change of the value changes the
-            # row by denominator . x. The row of an amount is numerator . n = value.
-            moles = sum(compset.NP * np.asarray(compset.X) for compset in compsets)
-            deltas = _scaled(deltas, denominator @ moles / moles.sum())
-    return deltas
-
-
 def jansson_deltas(deltas):
     """
     The JanssonDerivativeDeltas of each column of the changes of the chemical potentials, state variables, amounts and
@@ -396,7 +367,7 @@ class JanssonDerivative:
         problem = equilibrium_problem(cur_conds, compsets[0].phase_record)
         sensitivities = Equilibrium(list(compsets), problem, chemical_potentials, True).sensitivities()
         delta_chemical_potentials, delta_statevars, delta_phase_amounts, delta_sitefracs = \
-            sensitivities_to(sensitivities, compsets, self.denominator)
+            sensitivities.of_condition(str(self.denominator))
         deltas = JanssonDerivativeDeltas(delta_chemical_potentials=delta_chemical_potentials,
                                          delta_statevars=delta_statevars, delta_phase_amounts=delta_phase_amounts,
                                          delta_sitefracs=delta_sitefracs, delta_parameters=None)

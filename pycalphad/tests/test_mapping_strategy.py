@@ -469,6 +469,21 @@ def test_phase_local_fraction_does_not_limit_the_bulk_composition_axis(load_data
 
 
 @select_database("CrFeNb_Jacob2016.tdb")
+def test_line_of_the_gamma_loop_passes_its_lowest_temperature(load_database):
+    """
+    The BCC_A2 + FCC_A1 line of the Cr-Fe gamma loop goes from pure Fe at 1667.5 K to its lowest temperature near
+    1127 K and back to pure Fe at 1184.8 K. Where the steps in T find no equilibrium, the line steps in X(FE).
+    """
+    dbf = load_database()
+    conds = {v.N: 1, v.P: 101325, v.T: (1000, 1800, 20), v.X('FE'): (0, 1, 0.05)}
+    strategy = TielineStrategy(dbf, ['CR', 'FE', 'VA'], ['BCC_A2', 'FCC_A1'], conds)
+    strategy.do_map()
+    assert [line.status for line in strategy.zpf_lines] == [ZPFState.REACHED_LIMIT]
+    temperatures = strategy.zpf_lines[0].get_var_list(v.T)
+    assert min(temperatures) < 1130 and max(temperatures) > 1667
+
+
+@select_database("CrFeNb_Jacob2016.tdb")
 def test_ternary_strategy_process_metastable_node(load_database):
     """
     Tests how TielineStrategy deals with nodes that are metastable
