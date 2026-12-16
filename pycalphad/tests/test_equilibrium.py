@@ -2124,3 +2124,15 @@ def test_eq_oxygen_bisection_from_bcc_titanium(load_database):
     assert phases_other_than_bcc(hi) == {"HCP_A3"}
     # boundary from the driving force of HCP_A3 against BCC_A2 alone
     assert_allclose(hi, 0.019505, atol=2e-5)
+
+
+@select_database("Kaye_Pd-Ru-Tc-Mo.dat")
+def test_eq_third_composition_set_of_a_stable_phase(load_database):
+    """
+    BCCN alone at 794.52 K, X(MO) = 0.13422928, X(RU) = 0.27090605 has three composition sets, at GM = -29122.2962
+    J/mol. The minimum of the third is near the two others, so the candidate search needs more starts in that phase.
+    """
+    wks = Workspace(load_database(), ["MO", "PD", "RU"], ["BCCN"],
+                    {v.N: 1, v.P: 1e5, v.T: 794.52, v.X("MO"): 0.13422928, v.X("RU"): 0.27090605})
+    assert_allclose(wks.get("GM"), -29122.2962, atol=1e-3)
+    assert list(np.ravel(wks.eq.Phase)).count("BCCN") == 3
