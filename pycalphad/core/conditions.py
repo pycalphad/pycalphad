@@ -1,5 +1,5 @@
 import numpy as np
-from pycalphad.core.constants import COMPOSITION_RESOLUTION, MIN_SITE_FRACTION
+from pycalphad.core.constants import COMPOSITION_RESOLUTION, MIN_FRACTION_CONDITION, MIN_SITE_FRACTION
 from pycalphad.core.errors import ConditionError
 from pycalphad.property_framework import as_property, as_quantity
 from pycalphad.property_framework.computed_property import LinearCombination
@@ -54,7 +54,7 @@ class Conditions:
     _wks: "Workspace"
     _conds: List[ConditionsEntry]
 
-    minimum_composition: float = 1e-10
+    minimum_composition: float = MIN_FRACTION_CONDITION
 
     def __init__(self, wks: Optional["Workspace"]):
         self._wks = wks

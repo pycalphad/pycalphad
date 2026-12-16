@@ -15,7 +15,7 @@ from pycalphad.core.utils import unpack_species, unpack_condition, unpack_phases
 from pycalphad.core.calculate import starting_grids
 from pycalphad.codegen.phase_record_factory import PhaseRecordFactory
 from pycalphad.core.condition_rows import equilibrium_problem
-from pycalphad.core.constants import MIN_PHASE_AMOUNT
+from pycalphad.core.constants import MIN_FRACTION_CONDITION, MIN_PHASE_AMOUNT
 from pycalphad.core.global_minimization import global_equilibria
 from pycalphad.core.composition_set import CompositionSet
 from pycalphad.core.light_dataset import LightDataset
@@ -31,7 +31,7 @@ from pycalphad.property_framework.units import as_quantity, Q_, to_display_units
 def _adjust_conditions(conds) -> OrderedDict[StateVariable, List[float]]:
     "Adjust conditions values to be in the implementation units of the quantity, and within the numerical limit of the solver."
     new_conds = OrderedDict()
-    minimum_composition = 1e-10
+    minimum_composition = MIN_FRACTION_CONDITION
     for key, value in sorted(conds.items(), key=str):
         key = as_property(key)
         # If conditions have units, convert to impl units and strip them

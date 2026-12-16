@@ -18,6 +18,7 @@ from pycalphad.core.tolerances cimport COMP_DIFFERENCE_TOL, COMPOSITION_RESOLUTI
 from pycalphad.core.hyperplane cimport hyperplane
 from pycalphad.core.minimizer cimport local_equilibrium, largest_row_residual
 from pycalphad.core.equilibrium_system cimport Equilibrium
+from pycalphad.core.constants import MIN_FRACTION_CONDITION
 
 
 @cython.boundscheck(False)
@@ -261,27 +262,39 @@ cdef bint has_potential_conditions(EquilibriumProblem problem) noexcept:
     return problem.fixed_chempot_indices.shape[0] > 0 or problem.chempot_rhs.shape[0] > 0
 
 
+cdef bint depends_on_amount(EquilibriumProblem problem, int element):
+    """
+    Whether a fraction condition depends on the amount of the element: its row on the moles of the elements
+    ((numerator - value * denominator) . n = 0) has a coefficient for the element.
+    """
+    rows = np.asarray(problem.fraction_coefficients) - np.asarray(problem.fraction_rhs)[:, np.newaxis]
+    return bool(np.any(rows[:, element] != 0))
+
+
 cdef bint at_fixed_chemical_potential(list composition_sets, EquilibriumProblem problem, Grid grid):
     """
     Find the mole fraction of the element whose chemical potential the problem fixes at which the equilibrium has the
-    fixed chemical potential within POTENTIAL_TOLERANCE. Each step is a Newton step with the slope of the chemical
-    potential in the mole fraction (EquilibriumSensitivities), or a bisection of the bracket where the Newton step
-    leaves it. The chemical potential of an element increases with its amount, also where composition sets enter and
-    leave. The search is necessary because a row on fractions depends on the amount of the element, so the conditions
-    are no Legendre transform of G and G - mu.N has no minimum under them. Returns whether an equilibrium was found.
+    fixed chemical potential within POTENTIAL_TOLERANCE, among the mole fractions that the other conditions allow
+    (EquilibriumProblem.attainable_range). The search is necessary because a fraction condition depends on the amount
+    of the element (depends_on_amount), so the conditions are no Legendre transform of G and G - mu.N has no minimum
+    under them. Each step is a Newton step with the slope of the chemical potential in the mole fraction
+    (EquilibriumSensitivities), or a bisection of the bracket where the Newton step leaves it. With three or more
+    elements, the chemical potential need not increase with the mole fraction under the other conditions, so the
+    bracket can hold several mole fractions with the fixed chemical potential, and the search gives the one that its
+    steps reach from the composition of the composition sets. Returns whether an equilibrium was found.
     """
     MAX_STEPS = 50
     POTENTIAL_TOLERANCE = 1e-2  # J/mol
-    MINIMUM_COMPOSITION = 1e-10
     cdef Equilibrium result
     element = problem.fixed_chempot_indices[0]
     target = problem.fixed_chempot_values[0]
-    plain = [row for row in range(problem.fraction_rhs.shape[0])
-             if sorted(problem.fraction_coefficients[row])[-2:] == [0, 1]]
-    cdef double lower = MINIMUM_COMPOSITION
-    upper = 1 - MINIMUM_COMPOSITION - sum(problem.fraction_rhs[row] for row in plain)
+    smallest, largest = problem.attainable_range(np.eye(problem.num_elements)[element])
+    cdef double lower = smallest + MIN_FRACTION_CONDITION
+    cdef double upper = largest - MIN_FRACTION_CONDITION
+    if not lower < upper:
+        return False
     moles = sum(compset.NP * np.asarray(compset.X) for compset in composition_sets)
-    mole_fraction = max(float(moles[element] / moles.sum()), lower)
+    mole_fraction = min(max(float(moles[element] / moles.sum()), lower), upper)
     for _ in range(MAX_STEPS):
         result = global_equilibrium_from(composition_sets, problem.with_mole_fraction(element, mole_fraction), grid, {})
         residual = target - result.chemical_potentials[element]
@@ -409,9 +422,11 @@ cdef Equilibrium global_equilibrium_from(list composition_sets, EquilibriumProbl
         composition_sets.extend(candidates)
         if hull_amounts:
             amounts_from_lower_hull(composition_sets, problem, grid)
-        # The search applies when the conditions fix the chemical potential of one element and no other potential
+        # The search applies when the conditions fix the chemical potential of one element, no other potential, and a
+        # fraction that depends on the amount of that element
         if round_idx >= ROUNDS_BEFORE_COMPOSITION_SEARCH and problem.chempot_rhs.shape[0] == 0 \
                 and problem.fixed_chempot_indices.shape[0] == 1 \
+                and depends_on_amount(problem, problem.fixed_chempot_indices[0]) \
                 and not at_fixed_chemical_potential(composition_sets, problem, grid):
             break
     return Equilibrium(composition_sets, problem, result.chemical_potentials, False)
