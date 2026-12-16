@@ -130,7 +130,9 @@ cdef void add_minima(str phase_name, list composition_sets, EquilibriumProblem p
     Minimize the grid points of the phase with the largest driving forces at the chemical potentials (refine), until
     NUM_MINIMA of them lead to valid states that composition_sets does not have (same_state). A grid point is near the
     minimum of its phase only where the grid is dense. Add the minima with a driving force larger than
-    MIN_DRIVING_FORCE to composition_sets, because then composition_sets is not the equilibrium.
+    MIN_DRIVING_FORCE to composition_sets, because then composition_sets is not the equilibrium. A phase of
+    composition_sets gets more starts, because most of its grid points with the largest driving forces lead to its
+    composition sets.
     """
     cdef CompositionSet compset
     cdef int idx
@@ -139,6 +141,8 @@ cdef void add_minima(str phase_name, list composition_sets, EquilibriumProblem p
     cdef list minima = []
     cdef int NUM_MINIMA = 2
     cdef int MAX_STARTS = 4
+    if any(other.phase_record.phase_name == phase_name for other in composition_sets):
+        MAX_STARTS = 8
     phase_indices = grid.phase_slices.get(phase_name, slice(0, 0))
     for _ in range(MAX_STARTS):
         if len(minima) == NUM_MINIMA:
