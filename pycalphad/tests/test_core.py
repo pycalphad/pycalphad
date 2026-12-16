@@ -77,6 +77,26 @@ def test_local_equilibrium_adds_no_composition_set_and_can_be_metastable(load_da
                for cs in find_candidates(result.composition_sets, result.problem, result.chemical_potentials, grid))
 
 
+@select_database("cumg.tdb")
+def test_a_composition_set_of_a_phase_that_cannot_form_takes_no_amount(load_database):
+    """
+    CUMG2 holds Mg in every configuration. Under X(MG) = 0, a CUMG2 composition set gives no local equilibrium, and the
+    global equilibrium from it is that of a start from the grid.
+    """
+    dbf = load_database()
+    conditions = {v.N: 1, v.P: 101325, v.T: 600}
+    wks, _ = _solve(dbf, {**conditions, v.X('MG'): 2 / 3}, ('CU', 'MG', 'VA'), ('CUMG2', 'FCC_A1', 'LIQUID'))
+    assert [cs.phase_record.phase_name for cs in wks.get_composition_sets()] == ['CUMG2']
+    problem = equilibrium_problem({**conditions, v.X('MG'): 0}, wks.phase_record_factory)
+    assert not local_equilibrium(wks.get_composition_sets(), problem).converged
+    grid = Grid(wks.phase_record_factory, {name: sample_phase_record(wks.phase_record_factory[name])
+                                          for name in wks.phase_record_factory.keys()}).at([101325.0, 600.0])
+    warm, cold = global_equilibrium(wks.get_composition_sets(), problem, grid), global_equilibrium([], problem, grid)
+    assert warm.converged and cold.converged
+    assert [cs.phase_record.phase_name for cs in warm.composition_sets] == ['FCC_A1']
+    assert_allclose(warm.chemical_potentials, cold.chemical_potentials, rtol=1e-12)
+
+
 @select_database("Al-Fe_sundman2009.tdb")
 def test_local_equilibrium_is_a_minimum_and_never_a_saddle_point(load_database):
     """

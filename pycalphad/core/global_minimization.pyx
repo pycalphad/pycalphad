@@ -371,9 +371,9 @@ cdef Equilibrium global_equilibrium_from(list composition_sets, EquilibriumProbl
                                          dict basis_compositions):
     """
     The global equilibrium (global_equilibrium) from the composition sets, which the list keeps, or from the lower
-    convex hull of the grid if the list is empty (starting_composition_sets). Without potential conditions and with
-    every state variable fixed, each round gives the composition sets the amounts of their lower convex hull
-    (amounts_from_lower_hull). At a fixed chemical potential, an exchange of composition sets does not always lower the
+    convex hull of the grid if the list has no composition set of a phase that can form (starting_composition_sets).
+    Without potential conditions and with every state variable fixed, each round gives the composition sets the amounts
+    of their lower convex hull (amounts_from_lower_hull). At a fixed chemical potential, an exchange of composition sets does not always lower the
     Gibbs energy, so the local equilibrium can stop where candidates stay below the hyperplane. Then the search
     continues by composition (at_fixed_chemical_potential).
     """
@@ -382,6 +382,8 @@ cdef Equilibrium global_equilibrium_from(list composition_sets, EquilibriumProbl
     cdef Equilibrium result
     if problem.fixes_negative_composition():
         return Equilibrium(composition_sets, problem, np.full(problem.num_elements, np.nan), False)
+    composition_sets[:] = [compset for compset in composition_sets if compset.fixed or
+                           problem.of_phase(compset.phase_record.phase_name).can_form]
     if len(composition_sets) == 0:
         composition_sets[:] = starting_composition_sets(problem, grid, basis_compositions)
         if len(composition_sets) == 0:

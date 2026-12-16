@@ -375,8 +375,10 @@ cdef class LocalEquilibriumState:
         self.statevar_below = np.zeros(problem.num_statevars)
         self.statevar_above = np.zeros(problem.num_statevars)
         self.phase_compositions = np.zeros((len(compsets), problem.num_elements))
+        # A composition set of a phase that cannot form holds an absent element, so it has no amount
         self.set_free_stable_compsets(problem, [idx for idx, compset in enumerate(compsets) if not compset.fixed and
-                                                compset.NP > 0])
+                                                compset.NP > 0 and
+                                                problem.of_phase(compset.phase_record.phase_name).can_form])
         self.system_amount = 0
         self.mole_fractions = np.zeros(problem.num_elements)
         for idx in range(len(compsets)):
