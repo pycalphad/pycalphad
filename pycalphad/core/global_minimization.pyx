@@ -31,16 +31,18 @@ cdef bint is_endmember(const double[:, ::1] site_fractions, int idx, int num_dof
 
 
 @cython.boundscheck(False)
-cdef bint is_distinct(const double[:, ::1] site_fractions, int idx, int num_dof, list taken):
+cdef bint is_distinct(const double[:, ::1] site_fractions, int idx, int num_dof, list taken, int first):
     """
     Whether the grid point differs by at least MIN_SITE_FRACTION_DISTANCE in a site fraction from each grid point in
-    `taken`, which usually leads to another minimum. An endmember differs from each other grid point.
+    `taken` from index `first` on, which usually leads to another minimum. An endmember differs from each other grid
+    point.
     """
     cdef double MIN_SITE_FRACTION_DISTANCE = 0.4
     cdef bint endmember = is_endmember(site_fractions, idx, num_dof)
     cdef double distance
-    cdef int k, other
-    for other in taken:
+    cdef int j, k, other
+    for j in range(first, len(taken)):
+        other = taken[j]
         distance = 0
         for k in range(num_dof):
             distance = max(distance, abs(site_fractions[idx, k] - site_fractions[other, k]))
@@ -67,26 +69,35 @@ cdef inline bint one_state(const double[::1] x, double driving_force, const doub
 
 @cython.boundscheck(False)
 cdef int best_distinct_point(double[::1] driving_forces, const double[:, ::1] site_fractions,
-                             const double[:, ::1] compositions, int start, int stop, int num_dof, list taken):
+                             const double[:, ::1] compositions, int start, int num_dof, list taken,
+                             int[::1] distinct_from):
     """
-    Index of the grid point in [start, stop) with the largest driving force that is distinct from the grid points in
+    Index of the grid point from start on with the largest driving force that is distinct from the grid points in
     `taken` (is_distinct), or -1. The function adds the index to `taken`, with the grid points at the same composition
-    and driving force, which are the images of the configuration on other, equivalent sublattices.
+    and driving force, which are the images of the configuration on other, equivalent sublattices. `taken` only grows,
+    so distinct_from keeps for each grid point the number of grid points of `taken` that it is distinct from, or -1 if
+    it is not distinct, and each grid point is compared with each grid point of `taken` at most once.
     """
     cdef int idx
     cdef int best = -1
     cdef list ties = []
-    for idx in range(start, stop):
+    for idx in range(start, start + distinct_from.shape[0]):
         if best >= 0 and not (driving_forces[idx] > driving_forces[best]):
             if driving_forces[best] - driving_forces[idx] < MIN_DRIVING_FORCE:
                 ties.append(idx)
             continue
-        if is_distinct(site_fractions, idx, num_dof, taken) and driving_forces[idx] == driving_forces[idx]:
-            if best >= 0 and driving_forces[idx] - driving_forces[best] < MIN_DRIVING_FORCE:
-                ties.append(best)
-            elif len(ties) > 0:
-                ties = []
-            best = idx
+        if distinct_from[idx - start] < 0:
+            continue
+        if not (driving_forces[idx] == driving_forces[idx]
+                and is_distinct(site_fractions, idx, num_dof, taken, distinct_from[idx - start])):
+            distinct_from[idx - start] = -1
+            continue
+        distinct_from[idx - start] = len(taken)
+        if best >= 0 and driving_forces[idx] - driving_forces[best] < MIN_DRIVING_FORCE:
+            ties.append(best)
+        elif len(ties) > 0:
+            ties = []
+        best = idx
     if best < 0:
         return best
     taken.append(best)
@@ -139,16 +150,18 @@ cdef void add_minima(str phase_name, list composition_sets, EquilibriumProblem p
     cdef double driving_force
     cdef list taken = []
     cdef list minima = []
+    cdef int[::1] distinct_from
     cdef int NUM_MINIMA = 2
     cdef int MAX_STARTS = 4
     if any(other.phase_record.phase_name == phase_name for other in composition_sets):
         MAX_STARTS = 8
     phase_indices = grid.phase_slices.get(phase_name, slice(0, 0))
+    distinct_from = np.zeros(phase_indices.stop - phase_indices.start, dtype=np.int32)
     for _ in range(MAX_STARTS):
         if len(minima) == NUM_MINIMA:
             break
         idx = best_distinct_point(driving_forces, site_fractions, compositions, phase_indices.start,
-                                  phase_indices.stop, grid.phase_records[phase_name].phase_dof, taken)
+                                  grid.phase_records[phase_name].phase_dof, taken, distinct_from)
         if idx < 0:
             break
         compset = grid_composition_set(grid, idx, 0.0)
