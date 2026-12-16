@@ -845,9 +845,10 @@ cdef double refine_site_fractions(CompositionSetWork csst, CompositionSet compse
         csst.previous_y[:] = y
         if largest_relative_step(csst, y) > NEWTON_RTOL:
             descended = newton_line_search(csst, compset, x, y, chemical_potentials, &energy)
+        elif leave_saddle_points and csst.has_negative_curvature:
+            descended = negative_curvature_search(csst, compset, x, y, chemical_potentials, &energy)
         else:
-            descended = leave_saddle_points and csst.has_negative_curvature and \
-                negative_curvature_search(csst, compset, x, y, chemical_potentials, &energy)
+            break
         if not descended:
             y[:] = csst.previous_y
             csst.evaluate(compset, x, chemical_potentials, True)
