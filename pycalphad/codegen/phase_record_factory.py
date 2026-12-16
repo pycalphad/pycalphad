@@ -144,13 +144,14 @@ class PhaseRecordFactory(object):
         self.state_variables = sorted(get_state_variables(models=models, conds=state_variables), key=str)
         self.param_symbols, self.param_values = extract_parameters(parameters)
         self._cache = {}
+        self._grids = {}
 
         if len(self.param_values.shape) > 1:
             self.param_values = self.param_values[0]
 
     def __getstate__(self):
-        # Cached phase records refer back to the factory and are rebuilt on demand
-        return {**self.__dict__, '_cache': {}}
+        # Cached phase records and grids refer back to the factory and are rebuilt on demand
+        return {**self.__dict__, '_cache': {}, '_grids': {}}
 
     def _build_component_basis(self, components: Sequence[v.Component]) -> None:
         """

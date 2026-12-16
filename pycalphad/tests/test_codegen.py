@@ -9,7 +9,7 @@ from importlib.resources import files
 import numpy as np
 from symengine.lib.symengine_wrapper import LambdaDouble, LLVMDouble
 import pycalphad.tests.databases
-from pycalphad import Database, Model, variables as v
+from pycalphad import Database, Model, Workspace, variables as v
 from pycalphad.codegen.phase_record_factory import PhaseRecordFactory
 from pycalphad.codegen.sympydiff_utils import build_functions, build_constraint_functions
 from pycalphad.tests.fixtures import select_database, load_database
@@ -61,12 +61,18 @@ def test_build_functions_options(load_database):
 
 @select_database("alnipt.tdb")
 def test_phase_record_factory_is_freed_with_its_phase_records(load_database):
-    "A PhaseRecordFactory caches its phase records itself, so they are freed with it."
+    "A PhaseRecordFactory caches its phase records and the grids of its calculations itself, so they are freed with it."
     dbf = load_database()
     prxs = PhaseRecordFactory(dbf, [v.Species('AL')], [v.T], {'LIQUID': Model(dbf, ['AL'], 'LIQUID')})
     assert prxs['LIQUID'] is prxs['LIQUID']
     factory = weakref.ref(prxs)
     del prxs
+    gc.collect()
+    assert factory() is None
+    wks = Workspace(dbf, ['AL'], ['LIQUID'], {v.N: 1, v.P: 101325, v.T: 1000})
+    wks.eq
+    factory = weakref.ref(wks.phase_record_factory)
+    del wks
     gc.collect()
     assert factory() is None
 

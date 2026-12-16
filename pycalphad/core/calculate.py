@@ -5,7 +5,6 @@ property surface of a system.
 
 import itertools
 import warnings
-import weakref
 from collections import OrderedDict
 from collections.abc import Mapping
 import numpy as np
@@ -74,7 +73,10 @@ def starting_grids(phase_records, phase_names, conditions, calc_opts):
     condition to its values. The grids are by the index of the values of the phase-local conditions, then of the state
     variables, each in the order of their names. calc_opts are the options 'pdens', 'points', 'sampler' and
     'grid_points' of calculate, with the defaults of an equilibrium calculation. The phase record factory, not only the
-    records of the phases, is the key of the grids that the next call can use again (_GRIDS).
+    records of the phases, keeps the grids of the last call (PhaseRecordFactory._grids), by the identities of their
+    configuration arrays, with their energies by the state variables and the parameters. The samples of
+    sampling.sample_phase_record are kept arrays, so a calculation under other conditions arranges and evaluates the grid
+    again only where its configurations, state variables or parameters differ.
     """
     state_variables = [statevar for statevar in phase_records.state_variables if statevar in conditions]
     if len(state_variables) < len(phase_records.state_variables):
@@ -87,7 +89,7 @@ def starting_grids(phase_records, phase_names, conditions, calc_opts):
                                                           STARTING_GRID_LINE_POINTS)
     plc_shape = tuple(len(values) for values in phase_local_conditions.values())
     grids = {}
-    kept = _GRIDS.get(phase_records, {})
+    kept = phase_records._grids
     arranged = {}
     parameters = np.asarray(phase_records.param_values).tobytes()
     statevar_values = [np.atleast_1d(conditions[statevar]) for statevar in state_variables]
@@ -104,15 +106,8 @@ def starting_grids(phase_records, phase_names, conditions, calc_opts):
             grid = base.at(values) if grid is None else grid
             evaluated[(values, parameters)] = grids[plc_index + statevar_index] = grid
         arranged[key] = (base, evaluated)
-    _GRIDS[phase_records] = arranged
+    phase_records._grids = arranged
     return grids
-
-
-# The grids of the last starting_grids call of each phase record factory, by the identities of their configuration
-# arrays, which the grids keep, with their energies by the state variables and the parameters. The samples of
-# sampling.sample_phase_record are kept arrays, so a calculation under other conditions arranges and evaluates the grid
-# again only where its configurations, state variables or parameters differ.
-_GRIDS = weakref.WeakKeyDictionary()
 
 
 def _repeated(array, shape):
