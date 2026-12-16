@@ -889,7 +889,7 @@ class Model(object):
         pure_param_query = (
             (where('phase_name') == self.phase_name) & \
             (where('parameter_order') == 0) & \
-            (where('parameter_type') == "G") & \
+            (where('parameter_type').one_of(('G', 'L'))) & \
             (where('constituent_array').test(self._purity_test))
         )
         phase = dbe.phases[self.phase_name]
@@ -939,8 +939,7 @@ class Model(object):
         param_search = dbe.search
         param_query = (
             (where('phase_name') == self.phase_name) & \
-                ((where('parameter_type') == 'G') |
-                 (where('parameter_type') == 'L')) & \
+                (where('parameter_type').one_of(('G', 'L'))) & \
                 (where('constituent_array').test(self._interaction_test))
             )
         excess_term = self.redlich_kister_sum(phase, param_search, param_query, extensive=True)
