@@ -1964,3 +1964,28 @@ def test_liquidus_of_defined_components(load_database):
     invariants = strategy.get_invariant_data(v.X(LICL), v.T)
     assert [invariant.phases for invariant in invariants] == [["HALITE", "HALITE#2", "IONIC_LIQUID"]]
     np.testing.assert_allclose([invariants[0]["IONIC_LIQUID"].x, invariants[0]["IONIC_LIQUID"].y], [0.5912, 629.61], atol=1e-2)
+
+
+@select_database("KLiNdCl.tdb")
+def test_liquidus_projection_line_steps_in_the_axis_variable_that_changes_the_most(load_database):
+    """
+    In the KCl-LiCl-NdCl3 liquidus projection started from the KCl-LiCl eutectic, the HALITE + K2NDCL5 line from the
+    ternary eutectic near 628 K changes most in X(NDCL3), one of three axis variables. It steps in X(NDCL3) down to the
+    lowest temperature of the map.
+    """
+    dbf = load_database()
+    KCL, LICL, NDCL3, CL2 = (v.Component(name, constituents) for name, constituents in (
+        ("KCL", {"K": 1, "CL": 1}), ("LICL", {"LI": 1, "CL": 1}), ("NDCL3", {"ND": 1, "CL": 3}), ("CL2", {"CL": 2})))
+    comps, phases = [KCL, LICL, NDCL3, CL2, "VA"], ["IONIC_LIQUID", "HALITE", "K2NDCL5"]
+    conds = {v.P: 101325, v.N: 1, v.T: (500, 1050, 10), v.X(LICL): (0, 1, 0.01), v.X(NDCL3): (0, 1, 0.01), v.MU(CL2): -400000}
+    edge = LiquidusStrategy(dbf, comps, phases, {**conds, v.T: (600, 1050, 25), v.X(LICL): (0, 1, 0.05), v.X(NDCL3): 0},
+                            liquid_phase_name="IONIC_LIQUID")
+    projection = LiquidusStrategy(dbf, comps, phases, conds, liquid_phase_name="IONIC_LIQUID", models=edge.models,
+                                  phase_record_factory=edge.phase_records)
+    projection.add_starting_points_from_map(edge)
+    projection.do_map()
+    downward = [zpf_line for zpf_line in projection.zpf_lines if sorted(zpf_line.fixed_phases) == ["HALITE", "K2NDCL5"]
+                and zpf_line.get_var_list(v.T)[-1] < zpf_line.get_var_list(v.T)[0]]
+    assert [zpf_line.status for zpf_line in downward] == [ZPFState.REACHED_LIMIT]
+    assert downward[0].get_var_list(v.T)[-1] < 510
+    assert downward[0].get_var_list(v.X(NDCL3))[-1] > 0.5
