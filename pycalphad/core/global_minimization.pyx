@@ -73,10 +73,12 @@ cdef int best_distinct_point(double[::1] driving_forces, const double[:, ::1] si
                              int[::1] distinct_from):
     """
     Index of the grid point from start on with the largest driving force that is distinct from the grid points in
-    `taken` (is_distinct), or -1. The function adds the index to `taken`, with the grid points at the same composition
-    and driving force, which are the images of the configuration on other, equivalent sublattices. `taken` only grows,
-    so distinct_from keeps for each grid point the number of grid points of `taken` that it is distinct from, or -1 if
-    it is not distinct, and each grid point is compared with each grid point of `taken` at most once.
+    `taken` (is_distinct), or -1. A grid point with a driving force of -inf, which holds an absent element
+    (candidate_energies), or of NaN is not a start. The function adds the index to `taken`, with the grid points at the
+    same composition and driving force, which are the images of the configuration on other, equivalent sublattices.
+    `taken` only grows, so distinct_from keeps for each grid point the number of grid points of `taken` that it is
+    distinct from, or -1 if it is not distinct, and each grid point is compared with each grid point of `taken` at most
+    once.
     """
     cdef int idx
     cdef int best = -1
@@ -88,7 +90,7 @@ cdef int best_distinct_point(double[::1] driving_forces, const double[:, ::1] si
             continue
         if distinct_from[idx - start] < 0:
             continue
-        if not (driving_forces[idx] == driving_forces[idx]
+        if not (driving_forces[idx] > -INFINITY
                 and is_distinct(site_fractions, idx, num_dof, taken, distinct_from[idx - start])):
             distinct_from[idx - start] = -1
             continue
