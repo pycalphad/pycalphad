@@ -140,6 +140,7 @@ def test_check_similar_phase_composition(load_database):
     step_result = zeq.update_equilibrium_with_new_conditions(point, new_conditions)
 
     axis_data, extra_args = _create_default_arguments([v.T, v.X("AL")], [10, 0.1], [(300,1000), (0,1)])
+    extra_args.update(tielines_in_plane=True)
 
     # check_similar_phase_composition for different phases -> no change
     new_node = zchk.check_similar_phase_composition(zpf_line, step_result, axis_data, **extra_args)
@@ -227,7 +228,7 @@ def test_check_global_min(load_database):
         "phases": phases,
     }
     system_info["models"] = instantiate_models(system_info["dbf"], comps, phases)
-    system_info["phase_records"] = PhaseRecordFactory(system_info["dbf"], comps, {v.N, v.P, v.T}, system_info["models"])
+    system_info["phase_records"] = PhaseRecordFactory(system_info["dbf"], comps, {v.P, v.T}, system_info["models"])
     extra_args["system_info"] = system_info
 
     # check_change_in_phases for same set of phases -> no change
@@ -252,9 +253,14 @@ def test_check_global_min(load_database):
         assert len(new_node.stable_composition_sets) == 2
         assert np.isclose(new_node.get_property(v.T), 622.456, rtol=1e-3)
 
-    # check_change_in_phases for new phase becoming stable and new node could not be found -> zpf line failed
+    # check_global_min for new phase becoming stable and new node could not be found -> smaller step, and at the
+    # smallest step the zpf line failed
     step_result = zeq.update_equilibrium_with_new_conditions(zpf_line.points[-1], new_conditions)
     # do_not_create_node will skip node creation, effectively simulating a failed equilibrium
     extra_args["do_not_create_node"] = True
+    new_node = zchk.check_global_min(zpf_line, step_result, axis_data, **extra_args)
+    assert zpf_line.status == ZPFState.ATTEMPT_NEW_STEP and zpf_line.current_delta == delta_T / 2
+    zpf_line.current_delta = delta_T * extra_args["min_delta_ratio"]
+    step_result = zeq.update_equilibrium_with_new_conditions(zpf_line.points[-1], new_conditions)
     new_node = zchk.check_global_min(zpf_line, step_result, axis_data, **extra_args)
     assert zpf_line.status == ZPFState.FAILED

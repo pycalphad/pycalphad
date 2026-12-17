@@ -27,9 +27,10 @@ functions or PhaseRecords. The following issues track this behavior:
 * SymEngine.py: https://github.com/symengine/symengine.py/issues/294
 
 """
-from pycalphad.core.cache import cacheit, lru_cache
+from pycalphad.core.cache import lru_cache
 from pycalphad.core.utils import wrap_symbol
-from symengine import Add, Basic, ComplexDouble, Integer, Piecewise, Pow, RealDouble, sympify, lambdify, I, zoo, oo, have_llvm
+from symengine import Add, Basic, ComplexDouble, Integer, Piecewise, Pow, RealDouble, sympify, lambdify, I, zoo, oo, \
+    have_llvm
 from collections import namedtuple
 
 BuildFunctionsResult = namedtuple('BuildFunctionsResult', ['func', 'grad', 'hess'])
@@ -159,7 +160,8 @@ def build_functions(symengine_graph, variables, parameters=None, wrt=None,
     # complex values and pay the minor time penalty.
     inp = sympify(variables + parameters)
     graph = _canonical_real_graph(symengine_graph)
-    func = lambdify(inp, [graph], **_get_lambidfy_options(func_options))
+    if include_obj:
+        func = lambdify(inp, [graph], **_get_lambidfy_options(func_options))
     if include_grad or include_hess:
         grad_graphs = list(graph.diff(w).xreplace({zoo: oo}) for w in wrt)
         if include_grad:
@@ -169,8 +171,9 @@ def build_functions(symengine_graph, variables, parameters=None, wrt=None,
     return BuildFunctionsResult(func=func, grad=grad, hess=hess)
 
 
-@cacheit
-def build_constraint_functions(variables, constraints, parameters=None, func_options=None, jac_options=None, hess_options=None):
+@lru_cache(maxsize=512)
+def build_constraint_functions(variables, constraints, parameters=None, func_options=None, jac_options=None,
+                               hess_options=None, include_jac=True, include_hess=True):
     """Build callables functions for the constraints, constraint Jacobian, and constraint Hessian.
 
     Parameters
@@ -189,6 +192,10 @@ def build_constraint_functions(variables, constraints, parameters=None, func_opt
         Options to pass to ``lambdify`` when compiling the Jacobian.
     hess_options : Optional[Dict[str, str]]
         Options to pass to ``lambdify`` when compiling Hessian.
+    include_jac : Optional[bool]
+        Whether to build the Jacobian callable.
+    include_hess : Optional[bool]
+        Whether to build the Hessian callable.
 
     Returns
     -------
@@ -216,9 +223,26 @@ def build_constraint_functions(variables, constraints, parameters=None, func_opt
     graph = sympify([_canonical_real_graph(f) for f in constraints])
     constraint_func = lambdify(inp, [graph], **_get_lambidfy_options(func_options))
 
-    grad_graphs = list(list(c.diff(w).xreplace({zoo: oo}) for w in wrt) for c in graph)
-    jacobian_func = lambdify(inp, grad_graphs, **_get_lambidfy_options(jac_options))
-
-    hess_graphs = [_hessian(c, wrt) for c in grad_graphs]
-    hessian_func = lambdify(inp, hess_graphs, **_get_lambidfy_options(hess_options))
+    if include_jac or include_hess:
+        grad_graphs = list(list(c.diff(w).xreplace({zoo: oo}) for w in wrt) for c in graph)
+        if include_jac:
+            jacobian_func = lambdify(inp, grad_graphs, **_get_lambidfy_options(jac_options))
+        if include_hess:
+            hessian_func = lambdify(inp, [_hessian(c, wrt) for c in grad_graphs], **_get_lambidfy_options(hess_options))
     return ConstraintFunctions(cons_func=constraint_func, cons_jac=jacobian_func, cons_hess=hessian_func)
+
+
+@lru_cache(maxsize=512)
+def build_parameter_derivatives(symengine_graph, variables, parameters):
+    """
+    Callables of the gradient of symengine_graph with respect to the parameters, and of the derivatives of its gradient
+    in the variables with respect to the parameters (variables x parameters). The callables take the variables, then
+    the parameters.
+    """
+    parameters = tuple(wrap_symbol(p) for p in parameters)
+    inp = sympify(tuple(variables) + parameters)
+    graph = _canonical_real_graph(symengine_graph)
+    parameter_gradient = [graph.diff(p).xreplace({zoo: oo}) for p in parameters]
+    mixed = [[graph.diff(w).diff(p).xreplace({zoo: oo}) for p in parameters] for w in variables]
+    return (lambdify(inp, parameter_gradient, **_get_lambidfy_options(None)),
+            lambdify(inp, mixed, **_get_lambidfy_options(None)))

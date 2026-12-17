@@ -6,11 +6,16 @@ import numpy as np
 
 from pycalphad import variables as v
 from pycalphad.core.composition_set import CompositionSet
+from pycalphad.core.constants import COMP_DIFFERENCE_TOL
 from pycalphad.property_framework import as_property
 from pycalphad.property_framework.units import to_display_units
 
-CS_EQ_TOL = 1e-8
 MIN_COMPOSITION = 1e-6
+# Two composition sets of one phase closer than NEAR_STATE_TOL in mole fractions or site fractions are near the same
+# state (COMP_DIFFERENCE_TOL), for example near a critical point. A zpf line ends there, and a candidate there is no
+# new composition set, before the two reach one state. At COMP_DIFFERENCE_TOL, 150 of the 3002 maps of the SGTE binary
+# collection change, with 76 more failed zpf lines.
+NEAR_STATE_TOL = 10 * COMP_DIFFERENCE_TOL
 
 class Direction(Enum):
     NEGATIVE = -1
@@ -32,14 +37,14 @@ def _eq_compset(compset: CompositionSet, other: CompositionSet):
     """
     2 tests
         If compset and other point are the same object (same memory)
-        If compset and other has the same phase name and DOF (within tolerance)
+        If compset and other has the same phase name and DOF (within COMP_DIFFERENCE_TOL)
     """
     # Composition set equality
     if compset is other:
         return True
     if compset.phase_record.phase_name != other.phase_record.phase_name:
         return False
-    if np.allclose(compset.dof, other.dof, atol=CS_EQ_TOL):
+    if np.allclose(compset.dof, other.dof, atol=COMP_DIFFERENCE_TOL):
         return True
     return False
 

@@ -2,7 +2,6 @@
 The equilibrium module defines routines for interacting with
 calculated phase equilibria.
 """
-import warnings
 from collections import OrderedDict
 from collections.abc import Iterable
 from datetime import datetime
@@ -14,7 +13,7 @@ from pycalphad.property_framework import as_property
 
 def equilibrium(dbf, comps, phases, conditions, output=None, model=None,
                 verbose=False, calc_opts=None, to_xarray=True,
-                parameters=None, solver=None, phase_records=None, **kwargs):
+                parameters=None, phase_records=None):
     """
     Calculate the equilibrium state of a system containing the specified
     components and phases, under the specified conditions.
@@ -42,10 +41,7 @@ def equilibrium(dbf, comps, phases, conditions, output=None, model=None,
         Whether to return an xarray Dataset (True, default) or an EquilibriumResult.
     parameters : dict, optional
         Maps SymEngine Symbol to numbers, for overriding the values of parameters in the Database.
-    solver : pycalphad.core.solver.SolverBase
-        Instance of a solver that is used to calculate local equilibria.
-        Defaults to a pycalphad.core.solver.Solver.
-    phase_records : Optional[Mapping[str, PhaseRecord]]
+    phase_records : Optional[Mapping[PhaseName, PhaseRecord]]
         Mapping of phase names to PhaseRecord objects with `'GM'` output. Must include
         all active phases. The `model` argument must be a mapping of phase names to
         instances of Model objects.
@@ -63,7 +59,7 @@ def equilibrium(dbf, comps, phases, conditions, output=None, model=None,
     elif (not isinstance(output, Iterable)) or isinstance(output, str):
         output = [output]
     wks = Workspace(database=dbf, components=comps, phases=phases, conditions=conditions, models=model, parameters=parameters,
-                    verbose=verbose, calc_opts=calc_opts, solver=solver, phase_record_factory=phase_records)
+                    verbose=verbose, calc_opts=calc_opts, phase_record_factory=phase_records)
 
     # Compute equilibrium values of any additional user-specified properties
     # We already computed these properties so don't recompute them
@@ -85,6 +81,4 @@ def equilibrium(dbf, comps, phases, conditions, output=None, model=None,
     if to_xarray:
         properties = wks.eq.get_dataset()
     properties.attrs['created'] = datetime.now().isoformat()
-    if len(kwargs) > 0:
-        warnings.warn('The following equilibrium keyword arguments were passed, but unused:\n{}'.format(kwargs))
     return properties
