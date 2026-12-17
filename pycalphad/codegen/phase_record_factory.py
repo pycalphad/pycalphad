@@ -254,13 +254,16 @@ class PhaseRecordFactory(object):
             size = num_dof ** order
         return None if function is None else (function, size)
 
+    def parameter_rows(self, parameters):
+        "Rows of the values of the parameters in the order of param_symbols, which the parameters must have."
+        param_symbols, param_values = extract_parameters(parameters)
+        if param_symbols != self.param_symbols:
+            raise ValueError(f'The phase records take the parameters {list(self.param_symbols)}, got '
+                             f'{list(param_symbols)}')
+        return np.atleast_2d(param_values)
+
     def update_parameters(self, parameters):
-        new_param_symbols, new_param_values = extract_parameters(parameters)
-        if len(new_param_values.shape) > 1:
-            new_param_values = new_param_values[0]
-        if new_param_symbols != self.param_symbols:
-            raise ValueError('Parameter symbol mismatch')
-        self.param_values[:] = new_param_values
+        self.param_values[:] = self.parameter_rows(parameters)[0]
 
     @_cached
     def get_phase_constraints(self, phase_name):
