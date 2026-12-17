@@ -1,8 +1,10 @@
 from typing import Dict, List, Optional, Tuple, Union, TYPE_CHECKING
 import numpy.typing as npt
-from pycalphad.core.minimizer import advance_state
+from pycalphad.core.compset_refinement import refine
+from pycalphad.core.condition_rows import equilibrium_problem
 from pycalphad.core.composition_set import CompositionSet
-from pycalphad.core.solver import Solver
+from pycalphad.core.minimizer import local_equilibrium
+from pycalphad.core.utils import potential_sum
 if TYPE_CHECKING:
     from pycalphad.core.workspace import Workspace
 from pycalphad.property_framework.computed_property import as_property, ComputableProperty
@@ -83,7 +85,7 @@ class DrivingForce:
         driving_force = float('nan')
         seen_phases = 0
         for _, compset in self.filtered(compsets):
-            driving_force = np.dot(chemical_potentials, compset.X) - compset.energy
+            driving_force = potential_sum(chemical_potentials, compset.X) - compset.energy
             seen_phases += 1
         if seen_phases > 1:
             raise ValueError('DrivingForce was passed multiple stable valid CompositionSets')
@@ -100,6 +102,9 @@ class DrivingForce:
             deltas_singlephase = copy(deltas)
             deltas_singlephase.delta_sitefracs = [deltas.delta_sitefracs[cs_idx]]
             for el_idx, el in enumerate(compsets[0].phase_record.pure_elements):
+                if not np.isfinite(chemical_potentials[el_idx]):
+                    # The term of an absent element is zero (potential_sum)
+                    continue
                 jansson_derivative += chemical_potentials[el_idx] * \
                     as_property('X({0},{1})'.format(self.phase_name, el)).jansson_derivative(compsets, cur_conds, chemical_potentials, deltas)
             jansson_derivative -= as_property('GM({0})'.format(self.phase_name)).jansson_derivative(compsets, cur_conds, chemical_potentials, deltas)
@@ -114,7 +119,6 @@ class DormantPhase:
     Dormant phases are not allowed to become stable.
     """
     _compset: CompositionSet
-    max_iterations: int = 50
 
     def __init__(self, phase: Union[CompositionSet, str],
                  wks: Optional["Workspace"]):
@@ -129,7 +133,6 @@ class DormantPhase:
         else:
             compset = find_first_compset(phase, wks)  # can be None if there's a convergence failure
         self._compset = compset
-        self.solver = Solver()
 
     def __str__(self):
         return f'{self.__class__.__name__}({self._compset.phase_record.phase_name})'
@@ -146,29 +149,14 @@ class DormantPhase:
                             chemical_potentials: npt.ArrayLike) -> float:
                 if self._compset is None:
                     return prop.compute_property([], cur_conds, chemical_potentials)
-                state_variables = equilibrium_compsets[0].phase_record.state_variables
-                components = equilibrium_compsets[0].phase_record.nonvacant_elements
-                # Fix all state variables and chemical potentials
-                conditions = {}
-                for sv_idx, statevar in enumerate(state_variables):
-                    conditions[str(statevar)] = equilibrium_compsets[0].dof[sv_idx]
-                for comp_idx, comp in enumerate(components):
-                    conditions['MU_'+comp] = chemical_potentials[comp_idx]
-                self.solver._fix_state_variables_in_compsets([self._compset], conditions)
-                spec = self.solver.get_system_spec([self._compset], conditions)
-                state = spec.get_new_state([self._compset])
-                state.chemical_potentials[:] = chemical_potentials
-                state.recompute(spec)
-                converged = False
-                for iteration in range(self.max_iterations):
-                    state.iteration = iteration
-                    state.iterations_since_last_phase_change = iteration
-                    converged = spec.check_convergence(state)
-                    if converged:
-                        break
-                    advance_state(spec, state, np.atleast_1d(0.0), 1.0)
-                    state.recompute(spec)
-                self._compset = state.compsets[0]
+                # At the state variables and chemical potentials of the equilibrium
+                num_statevars = len(equilibrium_compsets[0].phase_record.state_variables)
+                self._compset.update(self._compset.dof[num_statevars:], self._compset.NP,
+                                     equilibrium_compsets[0].dof[:num_statevars])
+                chemical_potentials = np.array(chemical_potentials, dtype=np.float64)
+                rows = equilibrium_problem(cur_conds, self._compset.phase_record)
+                chemical_potentials[np.asarray(rows.fixed_chempot_indices)] = rows.fixed_chempot_values
+                refine(self._compset, rows, chemical_potentials)
                 return prop.compute_property([self._compset], cur_conds, chemical_potentials)
             __str__ = lambda _: f'{prop.__str__()} [Dormant({self._compset.phase_record.phase_name if self._compset is not None else None})]'
         return _autoproperty()
@@ -198,7 +186,6 @@ class IsolatedPhase:
         else:
             compset = find_first_compset(phase, wks)  # can be None if there's a convergence failure
         self._compset = compset
-        self.solver = Solver()
 
     def __str__(self):
         return f'{self.__class__.__name__}({self._compset.phase_record.phase_name})'
@@ -215,7 +202,7 @@ class IsolatedPhase:
                             chemical_potentials: npt.ArrayLike) -> float:
                 if self._compset is None:
                     return prop.compute_property([], cur_conds, chemical_potentials)
-                res = self.solver.solve([self._compset], cur_conds)
+                res = local_equilibrium([self._compset], equilibrium_problem(cur_conds, self._compset.phase_record))
                 if not res.converged:
                     return prop.compute_property([], cur_conds, np.full_like(res.chemical_potentials, np.nan))
                 return prop.compute_property([self._compset], cur_conds, res.chemical_potentials)

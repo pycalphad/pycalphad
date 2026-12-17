@@ -2,35 +2,36 @@ import warnings
 import weakref
 from collections import OrderedDict, Counter, defaultdict
 from copy import copy
-from pycalphad.property_framework.computed_property import JanssonDerivative
+from typing import Optional, TypeVar, Union
+
+import numpy as np
+from symengine import Basic
+from runtype import isa
+from runtype.pytypes import Dict, List, Sequence, SumType, Mapping, NoneType
+
+from pycalphad.property_framework.computed_property import JanssonDerivative, LinearCombination
 import pycalphad.variables as v
 from pycalphad.core.utils import unpack_species, unpack_condition, unpack_phases, filter_phases, instantiate_models
-from pycalphad import calculate
-from pycalphad.core.starting_point import starting_point
+from pycalphad.core.calculate import starting_grids
 from pycalphad.codegen.phase_record_factory import PhaseRecordFactory
-from pycalphad.core.eqsolver import _solve_eq_at_conditions
+from pycalphad.core.condition_rows import equilibrium_problem
+from pycalphad.core.constants import MIN_FRACTION_CONDITION, MIN_PHASE_AMOUNT
+from pycalphad.core.global_minimization import global_equilibria
 from pycalphad.core.composition_set import CompositionSet
-from pycalphad.core.solver import Solver, SolverBase
 from pycalphad.core.light_dataset import LightDataset
 from pycalphad.model import Model
-import numpy as np
-import numpy.typing as npt
-from typing import Optional, Tuple, Type
 from pycalphad.io.database import Database
 from pycalphad.variables import Species, StateVariable
 from pycalphad.core.conditions import Conditions, ConditionError
 from pycalphad.property_framework import ComputableProperty, as_property
 from pycalphad.property_framework.units import as_quantity, Q_, to_display_units
-from runtype import isa
-from runtype.pytypes import Dict, List, Sequence, SumType, Mapping, NoneType
-from typing import TypeVar
 
 
 
 def _adjust_conditions(conds) -> OrderedDict[StateVariable, List[float]]:
     "Adjust conditions values to be in the implementation units of the quantity, and within the numerical limit of the solver."
     new_conds = OrderedDict()
-    minimum_composition = 1e-10
+    minimum_composition = MIN_FRACTION_CONDITION
     for key, value in sorted(conds.items(), key=str):
         key = as_property(key)
         # If conditions have units, convert to impl units and strip them
@@ -48,6 +49,72 @@ def _adjust_conditions(conds) -> OrderedDict[StateVariable, List[float]]:
         if getattr(key, 'display_units', '') != '':
             new_conds[key] = Q_(new_conds[key], units=key.display_units).to(key.implementation_units)
     return new_conds
+
+def _equilibrium_dataset(conditions, phase_record_factory) -> LightDataset:
+    """
+    The dataset of the equilibria at each point of the conditions, a dict of each condition to its values, with room for
+    the composition sets of the Gibbs phase rule at each point. Every condition on the system together fixes the amount
+    of each element, and one of them is on an amount, because fractions and chemical potentials do not set the size of
+    the system.
+    """
+    from pycalphad import __version__ as pycalphad_version
+    phase_names = sorted(phase_record_factory.keys())
+    nonvacant_elements = list(phase_record_factory.nonvacant_elements)
+    of_system = [cond for cond in conditions if getattr(cond, 'phase_name', None) is None
+                 and isinstance(cond, (v.MolesRatio, v.ChemicalPotential, LinearCombination))]
+    if not any(isinstance(cond, v.Moles) for cond in of_system):
+        raise ConditionError(
+            'At least one extensive condition fixing the system size must be specified '
+            '(e.g. v.N or v.Moles(component)); only intensive conditions were given.')
+    if len(of_system) != len(nonvacant_elements):
+        raise ValueError('Number of degrees of freedom is not zero')
+    if any(cond not in phase_record_factory.state_variables and
+           not isinstance(cond, (v.MolesRatio, v.SiteFraction, LinearCombination, v.ChemicalPotential))
+           for cond in conditions):
+        raise NotImplementedError('Conditions not yet supported')
+    coords = OrderedDict((str(key), value) for key, value in conditions.items())
+    shape = tuple(len(value) for value in coords.values())
+    dims = list(coords.keys())
+    # One more vertex than elements for the composition sets of an invariant reaction
+    num_vertices = len(nonvacant_elements) + 1
+    max_dof = max(phase_record_factory[name].phase_dof for name in phase_names)
+    coords['vertex'] = np.arange(num_vertices)
+    coords['component'] = nonvacant_elements
+    data_vars = {'NP': (dims + ['vertex'], np.empty(shape + (num_vertices,))),
+                 'GM': (dims, np.empty(shape)),
+                 'MU': (dims + ['component'], np.empty(shape + (len(nonvacant_elements),))),
+                 'X': (dims + ['vertex', 'component'], np.empty(shape + (num_vertices, len(nonvacant_elements)))),
+                 'Y': (dims + ['vertex', 'internal_dof'], np.empty(shape + (num_vertices, max_dof))),
+                 'Phase': (dims + ['vertex'], np.full(shape + (num_vertices,), '',
+                                                      dtype='U%s' % max(max(len(name) for name in phase_names), 6)))}
+    return LightDataset(data_vars, coords=coords, attrs={'engine': 'pycalphad %s' % pycalphad_version})
+
+
+def _write_equilibrium(properties: LightDataset, index: tuple, equilibrium, verbose: bool) -> None:
+    """
+    Write the composition sets of an equilibrium that have an amount, and its chemical potentials, at `index`, or NaN
+    if the equilibrium did not converge.
+    """
+    properties.Phase[index] = ''
+    for values in (properties.MU, properties.NP, properties.X, properties.Y, properties.GM):
+        values[index] = np.nan
+    if not equilibrium.converged:
+        return
+    composition_sets = equilibrium.composition_sets
+    system_amount = sum(compset.NP for compset in composition_sets)
+    composition_sets = [compset for compset in composition_sets if compset.NP > MIN_PHASE_AMOUNT * system_amount]
+    if verbose:
+        print('Composition Sets', composition_sets)
+    properties.MU[index] = equilibrium.chemical_potentials
+    properties.GM[index] = 0
+    for phase_idx, compset in enumerate(composition_sets):
+        num_statevars = compset.phase_record.num_statevars
+        properties.Phase[index + np.index_exp[phase_idx]] = compset.phase_record.phase_name
+        properties.NP[index + np.index_exp[phase_idx]] = compset.NP
+        properties.Y[index + np.index_exp[phase_idx, :compset.phase_record.phase_dof]] = compset.dof[num_statevars:]
+        properties.X[index + np.index_exp[phase_idx, :]] = compset.X
+        properties.GM[index] += compset.NP * compset.energy / system_amount
+
 
 class ComponentList:
     @classmethod
@@ -279,12 +346,6 @@ class PRFField(TypedField):
             return
         self.__set__(obj, self.default_factory(obj))
 
-class SolverField(TypedField):
-    def on_dependency_update(self, obj, updated_attribute, old_val, new_val):
-        if obj._suspend_dependency_updates:
-            return
-        self.__set__(obj, self.default_factory(obj))
-
 class EquilibriumCalculationField(TypedField):
     def __get__(self, obj, objtype=None):
         if (not hasattr(obj, self.private_name)) or (getattr(obj, self.private_name) is None):
@@ -303,9 +364,6 @@ class EquilibriumCalculationField(TypedField):
 
 # Defined to allow type checking for Model or its subclasses
 ModelType = TypeVar('ModelType', bound=Model)
-
-# TODO: enable converting v.X conditions for v.Component objects into
-# LinearCombination conditions for components with more than one constituent
 
 class Workspace:
     """
@@ -328,9 +386,8 @@ class Workspace:
     parameters: SumType([NoneType, Dict]) = DictField(lambda _: OrderedDict())
     phase_record_factory: Optional[PhaseRecordFactory] = PRFField(depends_on=['phases', 'conditions', 'models', 'parameters'])
     calc_opts: SumType([NoneType, Dict]) = DictField(lambda _: OrderedDict())
-    solver: SolverBase = SolverField(lambda obj: Solver(verbose=obj.verbose), depends_on=['verbose'])
     # eq is set by a callback in the EquilibriumCalculationField (TypedField)
-    eq: Optional[LightDataset] = EquilibriumCalculationField(depends_on=['phase_record_factory', 'conditions', 'calc_opts', 'solver'])
+    eq: Optional[LightDataset] = EquilibriumCalculationField(depends_on=['phase_record_factory', 'conditions', 'calc_opts'])
 
     def __init__(self, *args, **kwargs):
         self._suspend_dependency_updates = True
@@ -341,7 +398,7 @@ class Workspace:
         attributes = list(Workspace.__annotations__.keys())
         # avoid unnecessary work by initializing in a graph-optimal order (least-dependent first)
         # don't include 'eq' in the init order to avoid an expensive code path in the partially initialized case
-        init_order = ['database', 'verbose', 'parameters', 'calc_opts', 'solver',
+        init_order = ['database', 'verbose', 'parameters', 'calc_opts',
                       'components', 'constituents', 'phases', 'models', 'conditions', 'phase_record_factory']
         for kwarg_name in init_order:
             if kwarg_name in kwargs.keys():
@@ -358,30 +415,30 @@ class Workspace:
         self._suspend_dependency_updates = False
 
     def recompute(self):
+        """
+        The equilibrium at each point of the conditions. The points that share a grid, by the values of their
+        phase-local conditions and state variables, are calculated together (global_equilibria).
+        """
         # Assumes implementation units from this point
         unitless_conds = OrderedDict((key, as_quantity(key, value).to(key.implementation_units).magnitude) for key, value in self.conditions.items())
-        str_conds = OrderedDict((str(key), value) for key, value in unitless_conds.items())
-        local_conds = {key: as_quantity(key, value).to(key.implementation_units).magnitude
-                       for key, value in self.conditions.items()
-                       if getattr(key, 'phase_name', None) is not None}
-        state_variables = self.phase_record_factory.state_variables
         self.phase_record_factory.update_parameters(self.parameters.unwrap())
-
-        # 'calculate' accepts conditions through its keyword arguments
-        grid_opts = self.calc_opts.copy()
-        statevar_strings = [str(x) for x in state_variables]
-        grid_opts.update({key: value for key, value in str_conds.items() if key in statevar_strings})
-
-        if 'pdens' not in grid_opts:
-            grid_opts['pdens'] = 60
-
-        grid = calculate(self.database, self.components, self.phases, model=self.models.unwrap(), fake_points=True,
-                        phase_records=self.phase_record_factory, output='GM', parameters=self.parameters.unwrap(),
-                        to_xarray=False, conditions=local_conds, **grid_opts)
-        properties = starting_point(unitless_conds, state_variables, self.phase_record_factory, grid)
-        return _solve_eq_at_conditions(properties, self.phase_record_factory, grid,
-                                       list(unitless_conds.keys()), state_variables,
-                                       self.verbose, solver=self.solver)
+        grids = starting_grids(self.phase_record_factory, self.phases, unitless_conds, self.calc_opts.unwrap())
+        properties = _equilibrium_dataset(unitless_conds, self.phase_record_factory)
+        conds_keys = list(unitless_conds.keys())
+        # The grids are by the values of the phase-local conditions, then of the state variables
+        grid_axes = [i for i, key in enumerate(conds_keys) if getattr(key, 'phase_name', None) is not None] + \
+            [i for i, key in enumerate(conds_keys) if key in self.phase_record_factory.state_variables]
+        groups = defaultdict(list)
+        for index in np.ndindex(properties.GM.shape):
+            cur_conds = OrderedDict((key, np.asarray(values[idx], dtype=np.float64))
+                                    for key, values, idx in zip(conds_keys, unitless_conds.values(), index))
+            groups[tuple(index[i] for i in grid_axes)].append((index, equilibrium_problem(cur_conds,
+                                                                                          self.phase_record_factory)))
+        for grid_index, points in groups.items():
+            equilibria = global_equilibria([problem for _, problem in points], grids[grid_index])
+            for (index, _), equilibrium in zip(points, equilibria):
+                _write_equilibrium(properties, index, equilibrium, self.verbose)
+        return properties
 
     def _detect_phase_multiplicity(self):
         multiplicity = {k: 0 for k in sorted(self.phase_record_factory.keys())}
@@ -390,7 +447,7 @@ class Workspace:
         for index in np.ndindex(prop_GM_values.shape):
             cur_multiplicity = Counter()
             for phase_name in prop_Phase_values[index]:
-                if phase_name == '' or phase_name == '_FAKE_':
+                if phase_name == '':
                     continue
                 cur_multiplicity[phase_name] += 1
             for key, value in cur_multiplicity.items():
@@ -462,6 +519,8 @@ class Workspace:
     def enumerate_composition_sets(self):
         if self.eq is None:
             return
+        # The composition sets evaluate with the parameters of the factory, which other Workspaces can share
+        self.phase_record_factory.update_parameters(self.parameters.unwrap())
         prop_GM_values = self.eq.GM
         prop_Y_values = self.eq.Y
         prop_NP_values = self.eq.NP
@@ -478,7 +537,7 @@ class Workspace:
             state_variable_values = np.array(state_variable_values)
             composition_sets = []
             for phase_idx, phase_name in enumerate(prop_Phase_values[index]):
-                if phase_name == '' or phase_name == '_FAKE_':
+                if phase_name == '':
                     continue
                 # phase_name can be a numpy.str_, which is different from the builtin str
                 phase_record = self.phase_record_factory[str(phase_name)]
@@ -505,7 +564,7 @@ class Workspace:
                 conds_keys[cond_idx] = k
         return [c for c in conds_keys if c is not None]
 
-    def get_dict(self, *args: Tuple[ComputableProperty]):
+    def get_dict(self, *args: Union[str, Basic, ComputableProperty]):
         args = list(map(as_property, args))
         self._expand_property_arguments(args)
 
@@ -540,7 +599,7 @@ class Workspace:
 
         return results
 
-    def get(self, *args: Tuple[ComputableProperty]):
+    def get(self, *args: Union[str, Basic, ComputableProperty]):
         result = list(self.get_dict(*args).values())
         if len(result) != 1:
             return result

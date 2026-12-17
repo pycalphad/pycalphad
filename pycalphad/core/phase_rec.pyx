@@ -1,18 +1,22 @@
 # distutils: language = c++
+"""
+Phase records: the data and compiled functions of a phase that the core uses.
 
+Shapes: E nonvacant elements, Y constituents (site fractions), S state variables, D = S + Y degrees of freedom.
+"""
 cimport cython
-from libcpp.map cimport map
-from libcpp.utility cimport pair
-from libcpp.string cimport string
-from cython.operator cimport dereference as deref
-from libc.stdlib cimport malloc, free
+from libc.stdlib cimport malloc, calloc, free
+from libc.string cimport memcpy
 import numpy as np
 cimport numpy as np
-import pycalphad.variables as v
 import ctypes
 
+
 cdef class FastFunction:
-    """``FastFunction`` provides a stable(-ish) interface that encapsulates SymEngine function pointers.
+    """
+    A compiled function with the C ABI f(out, in, user_data), from an object with as_ctypes().
+
+    The object stays referenced, so the compiled code stays in memory.
     """
     def __cinit__(self, object func):
         if func is None:
@@ -21,375 +25,229 @@ cdef class FastFunction:
             return
         if isinstance(func, FastFunction):
             func = func._objref
-        # Preserve reference to object to prevent garbage collection
         self._objref = func
         addr1, addr2 = func.as_ctypes()
         self.f_ptr = (<math_function_t*><size_t>ctypes.addressof(addr1))[0]
         self.func_data =  (<void**><size_t>ctypes.addressof(addr2))[0]
-    def __reduce__(self):
-        return FastFunction, (self._objref,)
-    cdef void call(self, double *out, double *inp) noexcept nogil:
+
+    cdef void call(self, double *out, const double *inp) noexcept nogil:
         if self.f_ptr != NULL:
             self.f_ptr(out, inp, self.func_data)
 
-cdef class FastFunctionFactory:
-    def __cinit__(self, phase_record_factory, phase_name):
-        cdef int INITIAL_CACHE_SIZE = 100
-        self.phase_record_factory = phase_record_factory
-        self.phase_name = phase_name
-        self._cache = np.empty(INITIAL_CACHE_SIZE, dtype='object')
-        self._cache_ptr = <void**> self._cache.data
-        self._cache_cur_idx = -1
-
-    cdef void* get_func(self, string property_name) except * nogil:
-        cdef pair[string, string] cache_key = pair[string, string](string(<char*>'func'), property_name)
-        cdef map[pair[string, string], int].iterator it
-        it = self._cache_property_map.find(cache_key)
-        if it == self._cache_property_map.end():
-            with gil:
-                self._cache_cur_idx += 1
-                if self._cache_cur_idx > self._cache.shape[0]:
-                    raise ValueError('Cache error')
-                self._cache[self._cache_cur_idx] = FastFunction(self.phase_record_factory.get_phase_property(self.phase_name, (<bytes>property_name).decode('utf-8'), include_grad=False, include_hess=False).func)
-                self._cache_property_map[cache_key] = self._cache_cur_idx
-            it = self._cache_property_map.find(cache_key)
-        return <void*>self._cache_ptr[deref(it).second]
-
-    cdef void* get_grad(self, string property_name) except * nogil:
-        cdef pair[string, string] cache_key = pair[string, string](string(<char*>'grad'), property_name)
-        cdef map[pair[string, string], int].iterator it
-        it = self._cache_property_map.find(cache_key)
-        if it == self._cache_property_map.end():
-            with gil:
-                self._cache_cur_idx += 1
-                if self._cache_cur_idx > self._cache.shape[0]:
-                    raise ValueError('Cache error')
-                self._cache[self._cache_cur_idx] = FastFunction(self.phase_record_factory.get_phase_property(self.phase_name, (<bytes>property_name).decode('utf-8'), include_grad=True, include_hess=False).grad)
-                self._cache_property_map[cache_key] = self._cache_cur_idx
-            it = self._cache_property_map.find(cache_key)
-        return <void*>self._cache_ptr[deref(it).second]
-
-    cdef void* get_hess(self, string property_name) except * nogil:
-        cdef pair[string, string] cache_key = pair[string, string](string(<char*>'hess'), property_name)
-        cdef map[pair[string, string], int].iterator it
-        it = self._cache_property_map.find(cache_key)
-        if it == self._cache_property_map.end():
-            with gil:
-                self._cache_cur_idx += 1
-                if self._cache_cur_idx > self._cache.shape[0]:
-                    raise ValueError('Cache error')
-                self._cache[self._cache_cur_idx] = FastFunction(self.phase_record_factory.get_phase_property(self.phase_name, (<bytes>property_name).decode('utf-8'), include_grad=False, include_hess=True).hess)
-                self._cache_property_map[cache_key] = self._cache_cur_idx
-            it = self._cache_property_map.find(cache_key)
-        return <void*>self._cache_ptr[deref(it).second]
-
-    cpdef FastFunction get_cons_func(self):
-        return FastFunction(self.phase_record_factory.get_phase_constraints(self.phase_name).internal_cons_func)
-
-    cpdef FastFunction get_cons_jac(self):
-        return FastFunction(self.phase_record_factory.get_phase_constraints(self.phase_name).internal_cons_jac)
-
-    cpdef FastFunction get_cons_hess(self):
-        return FastFunction(self.phase_record_factory.get_phase_constraints(self.phase_name).internal_cons_hess)
-
-    cpdef int get_cons_len(self):
-        return self.phase_record_factory.get_phase_constraints(self.phase_name).num_internal_cons
-
-    cpdef FastFunction get_mole_fraction_func(self, unicode element_name):
-        return FastFunction(self.phase_record_factory.get_phase_formula_moles_element(self.phase_name,
-                                element_name, per_formula_unit=False).func)
-
-    cpdef FastFunction get_mole_fraction_grad(self, unicode element_name):
-        return FastFunction(self.phase_record_factory.get_phase_formula_moles_element(self.phase_name,
-                                element_name, per_formula_unit=False).grad)
-
-    cpdef FastFunction get_mole_fraction_hess(self, unicode element_name):
-        return FastFunction(self.phase_record_factory.get_phase_formula_moles_element(self.phase_name,
-                                element_name, per_formula_unit=False).hess)
-
-    cpdef FastFunction get_mole_formula_func(self, unicode element_name):
-        return FastFunction(self.phase_record_factory.get_phase_formula_moles_element(self.phase_name,
-                                element_name, per_formula_unit=True).func)
-
-    cpdef FastFunction get_mole_formula_grad(self, unicode element_name):
-        return FastFunction(self.phase_record_factory.get_phase_formula_moles_element(self.phase_name,
-                                element_name, per_formula_unit=True).grad)
-
-    cpdef FastFunction get_mole_formula_hess(self, unicode element_name):
-        return FastFunction(self.phase_record_factory.get_phase_formula_moles_element(self.phase_name,
-                                element_name, per_formula_unit=True).hess)
 
 @cython.boundscheck(False)
 @cython.wraparound(False)
-cdef double* alloc_dof_with_parameters(double[::1] dof, double[::1] parameters) nogil:
-    """Remember to free() if parameters.shape[0] > 0"""
-    cdef double* dof_concat
+cdef void call_with_parameters(FastFunction func, double* out, const double* dof, int num_dof,
+                               const double[::1] parameters) noexcept nogil:
+    "Call the function with the num_dof degrees of freedom followed by the parameters."
+    cdef double* inputs
     cdef int j
-    cdef int num_dof = dof.shape[0] + parameters.shape[0]
     if parameters.shape[0] == 0:
-        dof_concat = &dof[0]
-    else:
-        dof_concat = <double *> malloc(num_dof * sizeof(double))
-        for j in range(0,dof.shape[0]):
-            dof_concat[j] = dof[j]
-        for j in range(dof.shape[0], num_dof):
-            dof_concat[j] = parameters[j - dof.shape[0]]
-    return dof_concat
+        func.call(out, dof)
+        return
+    inputs = <double *> malloc((num_dof + parameters.shape[0]) * sizeof(double))
+    memcpy(inputs, dof, num_dof * sizeof(double))
+    for j in range(parameters.shape[0]):
+        inputs[num_dof + j] = parameters[j]
+    func.call(out, inputs)
+    free(inputs)
+
 
 @cython.boundscheck(False)
 @cython.wraparound(False)
-cdef double* alloc_dof_with_parameters_vectorized(double[:, ::1] dof, double[::1] parameters) nogil:
-    """Remember to free() if parameters.shape[0] > 0"""
-    cdef double* dof_concat
-    cdef int i, j
-    cdef int num_inps = dof.shape[0]
-    cdef int num_dof = dof.shape[1] + parameters.shape[0]
-
-    if parameters.shape[0] == 0:
-        dof_concat = &dof[0, 0]
-    else:
-        dof_concat = <double *> malloc(num_inps * num_dof * sizeof(double))
-        for i in range(num_inps):
-            for j in range(0,dof.shape[1]):
-                dof_concat[i * num_dof + j] = dof[i, j]
-            for j in range(dof.shape[1], num_dof):
-                dof_concat[i * num_dof + j] = parameters[j - dof.shape[1]]
-    return dof_concat
-
-
-cdef public class PhaseRecord(object)[type PhaseRecordType, object PhaseRecordObject]:
+def evaluate_grid(FastFunction func, double[:, :, ::1] out, const double[:, ::1] statevars, const double[:, ::1] points,
+                  const double[:, ::1] parameters, int num_dof):
     """
-    This object exposes a common API to the solver so it doesn't need to know about the differences
-    between Model implementations. PhaseRecords are immutable after initialization.
-    """
-    def __reduce__(self):
-            return PhaseRecord, (self.phase_record_factory, self.phase_name)
+    out[i, j, k] is the function at statevars[i], points[j] and parameters[k].
 
-    def __cinit__(self, object phase_record_factory, str phase_name):
-        cdef:
-            int el_idx
-        self.phase_record_factory = phase_record_factory
-        self.components = phase_record_factory.comps
+    statevars has no columns if each row of points starts with its own state variables.
+    """
+    cdef size_t i, j, k, idx
+    cdef size_t num_leading = statevars.shape[1]
+    cdef double* x = <double *> malloc((num_dof + parameters.shape[1]) * sizeof(double))
+    with nogil:
+        for i in range(statevars.shape[0]):
+            for idx in range(num_leading):
+                x[idx] = statevars[i, idx]
+            for k in range(parameters.shape[0]):
+                for idx in range(parameters.shape[1]):
+                    x[num_dof + idx] = parameters[k, idx]
+                for j in range(points.shape[0]):
+                    for idx in range(num_leading, num_dof):
+                        x[idx] = points[j, idx - num_leading]
+                    func.call(&out[i, j, k], x)
+    free(x)
+
+
+@cython.boundscheck(False)
+@cython.wraparound(False)
+def evaluate_rows(FastFunction func, double[:, ::1] out, const double[:, ::1] dof, int num_dof,
+                  const double[::1] parameters):
+    "out[i] is the function at the first num_dof columns of dof[i], with the parameters."
+    cdef int i
+    with nogil:
+        for i in range(dof.shape[0]):
+            call_with_parameters(func, &out[i, 0], &dof[i, 0], num_dof, parameters)
+
+
+cdef class PhaseRecord:
+    """
+    Data (name, elements, constituents, state variables) and functions (energy, moles, phase-local constraints and their
+    derivatives) describing a phase.
+
+    Parameters
+    ----------
+    phase_name : PhaseName
+    nonvacant_elements : tuple of ElementName
+    state_variable_names, site_fraction_names : tuple of str
+    constituent_sublattice : ndarray of int, shape (Y,)
+        The sublattice of each constituent
+    constituent_is_vacancy : ndarray of int, shape (Y, num_sublattices)
+        Whether each constituent is a vacancy, by sublattice
+    constituent_holds_element : ndarray of int, shape (Y, E)
+        Whether each constituent holds each nonvacant element
+    constituent_charge : ndarray, shape (Y,)
+    parameters : ndarray, shape (num_parameters,)
+        Parameter values of the functions, which the source can change between calculations
+    functions : dict
+        'G', 'G_gradient', 'G_hessian', 'GM', 'moles', 'moles_jacobian', 'moles_hessian' (None if the moles are linear),
+        'X', 'constraints' and 'constraints_jacobian', each an object with as_ctypes()
+    num_internal_cons : int
+        The number of internal constraints
+    """
+    def __init__(self, str phase_name, tuple nonvacant_elements, tuple state_variable_names, tuple site_fraction_names,
+                 int[::1] constituent_sublattice, int[:, ::1] constituent_is_vacancy,
+                 int[:, ::1] constituent_holds_element, double[::1] constituent_charge, double[::1] parameters,
+                 dict functions, int num_internal_cons):
         self.phase_name = phase_name
-        self.variables = phase_record_factory.models[phase_name].site_fractions
-        self.state_variables = phase_record_factory.state_variables
-        self.num_statevars = len(phase_record_factory.state_variables)
-        self.pure_elements = phase_record_factory.pure_elements
-        self.nonvacant_elements = phase_record_factory.nonvacant_elements
-        self.molar_masses = phase_record_factory.molar_masses
-        self.parameters = phase_record_factory.param_values
-        
-        self.phase_dof = len(phase_record_factory.models[phase_name].site_fractions)
+        self.nonvacant_elements = nonvacant_elements
+        self.state_variable_names = state_variable_names
+        self.site_fraction_names = site_fraction_names
+        self.num_elements = len(nonvacant_elements)
+        self.num_statevars = len(state_variable_names)
+        self.phase_dof = len(site_fraction_names)
+        self.constituent_sublattice = constituent_sublattice
+        self.constituent_is_vacancy = constituent_is_vacancy
+        self.constituent_holds_element = constituent_holds_element
+        self.constituent_charge = constituent_charge
+        vacancies = np.asarray(constituent_is_vacancy)
+        self.vacancy_endmember = vacancies.sum(axis=1, dtype=float) if np.all(vacancies.any(axis=0)) else np.zeros(0)
+        self.parameters = parameters
+        self._energy = FastFunction(functions['G'])
+        self._energy_gradient = FastFunction(functions['G_gradient'])
+        self._energy_hessian = FastFunction(functions['G_hessian'])
+        self._molar_energy = FastFunction(functions['GM'])
+        self._moles = FastFunction(functions['moles'])
+        self._moles_jacobian = FastFunction(functions['moles_jacobian'])
+        self._moles_hessian = FastFunction(functions['moles_hessian'])
+        self._mole_fractions = FastFunction(functions['X'])
+        self._constraints = FastFunction(functions['constraints'])
+        self._constraint_jacobian = FastFunction(functions['constraints_jacobian'])
+        self.linear_moles = functions['moles_hessian'] is None
+        self.num_internal_cons = num_internal_cons
 
-        self.function_factory = FastFunctionFactory(phase_record_factory, phase_name)
+    cdef void call(self, FastFunction func, double* out, const double* dof) noexcept nogil:
+        call_with_parameters(func, out, dof, self.num_statevars + self.phase_dof, self.parameters)
 
-        self._internal_cons_func = self.function_factory.get_cons_func()
-        self._internal_cons_jac = self.function_factory.get_cons_jac()
-        self._internal_cons_hess = self.function_factory.get_cons_hess()
-        self.num_internal_cons = self.function_factory.get_cons_len()
-        self._masses = np.empty(len(self.nonvacant_elements), dtype='object')
-        for el_idx, el in enumerate(self.nonvacant_elements):
-            self._masses[el_idx] = self.function_factory.get_mole_fraction_func(el)
-        self._masses_ptr = <void**> self._masses.data
-        self._formulamoles = np.empty(len(self.nonvacant_elements), dtype='object')
-        for el_idx, el in enumerate(self.nonvacant_elements):
-            self._formulamoles[el_idx] = self.function_factory.get_mole_formula_func(el)
-        self._formulamoles_ptr = <void**> self._formulamoles.data
-        self._formulamolegrads = np.empty(len(self.nonvacant_elements), dtype='object')
-        for el_idx, el in enumerate(self.nonvacant_elements):
-            self._formulamolegrads[el_idx] = self.function_factory.get_mole_formula_grad(el)
-        self._formulamolegrads_ptr = <void**> self._formulamolegrads.data
-        self._formulamolehessians = np.empty(len(self.nonvacant_elements), dtype='object')
-        for el_idx, el in enumerate(self.nonvacant_elements):
-            self._formulamolehessians[el_idx] = self.function_factory.get_mole_formula_hess(el)
-        self._formulamolehessians_ptr = <void**> self._formulamolehessians.data
+    cdef void energy(self, double* out, const double* dof) noexcept nogil:
+        self.call(self._energy, out, dof)
 
-    @cython.boundscheck(False)
-    @cython.wraparound(False)
-    cpdef void prop(self, double[::1] outp, double[::1] dof, string property_name) except * nogil:
-        # dof.shape[0] may be oversized by the caller; do not trust it
-        cdef double* dof_concat = alloc_dof_with_parameters(dof[:self.num_statevars+self.phase_dof], self.parameters)
-        cdef int num_dof = self.num_statevars + self.phase_dof + self.parameters.shape[0]
-        (<FastFunction>self.function_factory.get_func(property_name)).call(&outp[0], &dof_concat[0])
-        if self.parameters.shape[0] > 0:
-            free(dof_concat)
+    cdef void energy_gradient(self, double* out, const double* dof) noexcept nogil:
+        self.call(self._energy_gradient, out, dof)
 
-    @cython.boundscheck(False)
-    @cython.wraparound(False)
-    cpdef void prop_2d(self, double[::1] outp, double[:, ::1] dof, string property_name) except * nogil:
-        # dof.shape[1] may be oversized by the caller; do not trust it
-        cdef double* dof_concat = alloc_dof_with_parameters_vectorized(dof[:, :self.num_statevars+self.phase_dof], self.parameters)
+    cdef void energy_hessian(self, double* out, const double* dof) noexcept nogil:
+        self.call(self._energy_hessian, out, dof)
+
+    cdef void molar_energy(self, double* out, const double* dof) noexcept nogil:
+        self.call(self._molar_energy, out, dof)
+
+    cdef void moles(self, double* out, const double* dof) noexcept nogil:
+        "Moles of the nonvacant elements per formula unit."
+        self.call(self._moles, out, dof)
+
+    cdef void moles_jacobian(self, double* out, const double* dof) noexcept nogil:
+        self.call(self._moles_jacobian, out, dof)
+
+    cdef void moles_hessian(self, double* out, const double* dof) noexcept nogil:
+        "Zero if the moles are linear in the site fractions (linear_moles), without an evaluation."
+        cdef int num_dof = self.num_statevars + self.phase_dof
         cdef int i
-        cdef int num_inps = dof.shape[0]
-        cdef int num_dof = self.num_statevars + self.phase_dof + self.parameters.shape[0]
-        cdef void* callptr = self.function_factory.get_func(property_name)
-        for i in range(num_inps):
-           (<FastFunction>callptr).call(&outp[i], &dof_concat[i * num_dof])
-        if self.parameters.shape[0] > 0:
-            free(dof_concat)
+        if self.linear_moles:
+            for i in range(self.num_elements * num_dof * num_dof):
+                out[i] = 0
+        else:
+            self.call(self._moles_hessian, out, dof)
 
-    @cython.boundscheck(False)
-    @cython.wraparound(False)
-    cpdef void prop_parameters_2d(self, double[:, ::1] outp, double[:, ::1] dof,
-                                  double[:, ::1] parameters, string property_name) except * nogil:
-        """
-        Calculate objective function using custom parameters.
-        Note dof and parameters are vectorized separately, i.e., broadcast against each other.
-        Let dof.shape[0] = M and parameters.shape[0] = N
-        Then outp.shape = (M,N)
-        """
-        # dof.shape[1] may be oversized by the caller; do not trust it
-        cdef size_t i, j, dof_idx, param_idx
-        cdef size_t num_dof_inps = dof.shape[0]
-        cdef size_t num_param_inps = parameters.shape[0]
-        # We are trusting parameters.shape[1] to be sized correctly here
-        cdef size_t num_params = parameters.shape[1]
-        cdef size_t num_dof = self.num_statevars + self.phase_dof + num_params
-        cdef size_t dof_offset = self.num_statevars + self.phase_dof
-        cdef double* dof_concat = <double *> malloc(num_param_inps * num_dof * sizeof(double))
-        for i in range(num_dof_inps):
-            # Initialize all parameter arrays with current dof
-            for j in range(num_param_inps):
-                for dof_idx in range(num_dof-num_params):
-                    dof_concat[j * num_dof + dof_idx] = dof[i, dof_idx]
-                for param_idx in range(num_params):
-                    dof_concat[j * num_dof + dof_offset + param_idx] = parameters[j, param_idx]
-            for j in range(num_param_inps):
-                (<FastFunction>self.function_factory.get_func(property_name)).call(&outp[i,j], &dof_concat[j * num_dof])
-        free(dof_concat)
+    cdef void mole_fractions_at(self, double* out, const double* dof) noexcept nogil:
+        "Mole fractions of the nonvacant elements."
+        self.call(self._mole_fractions, out, dof)
 
-    @cython.boundscheck(False)
-    @cython.wraparound(False)
-    cpdef void prop_grad(self, double[::1] out, double[::1] dof, string property_name) except * nogil:
-        # dof.shape[0] may be oversized by the caller; do not trust it
-        cdef double* dof_concat = alloc_dof_with_parameters(dof[:self.num_statevars+self.phase_dof], self.parameters)
-        (<FastFunction>self.function_factory.get_grad(property_name)).call(&out[0], &dof_concat[0])
-        if self.parameters.shape[0] > 0:
-            free(dof_concat)
+    cdef void constraints(self, double* out, const double* dof) noexcept nogil:
+        self.call(self._constraints, out, dof)
 
-    cpdef void obj(self, double[::1] outp, double[::1] dof) nogil:
-        self.prop(outp, dof, <char*>'GM')
+    cdef void constraint_jacobian(self, double* out, const double* dof) noexcept nogil:
+        self.call(self._constraint_jacobian, out, dof)
 
-    cpdef void formulaobj(self, double[::1] outp, double[::1] dof) nogil:
-        self.prop(outp, dof, <char*>'G')
+    def molar_energies(self, const double[::1] statevars, const double[:, ::1] points):
+        "GM (N,) at the state variables (S,) for each row of points (N, Y)."
+        out = np.zeros((1, points.shape[0], 1))
+        evaluate_grid(self._molar_energy, out, np.atleast_2d(statevars), points, np.atleast_2d(self.parameters),
+                      self.num_statevars + self.phase_dof)
+        return out[0, :, 0]
 
-    cpdef void obj_2d(self, double[::1] outp, double[:, ::1] dof) nogil:
-        self.prop_2d(outp, dof, <char*>'GM')
+    # The functions for Python callers. dof has shape (D,), the state variables followed by the site fractions. The
+    # shape of out is (1,) for G and GM, (D,) for the gradient of G, (D, D) for its Hessian, (E,) for the moles, (E, D)
+    # for their Jacobian, (num_internal_cons,) for the constraints and (num_internal_cons, D) for their Jacobian.
 
-    cpdef void obj_parameters_2d(self, double[:, ::1] outp, double[:, ::1] dof, double[:, ::1] parameters) nogil:
-        self.prop_parameters_2d(outp, dof, parameters, <char*>'GM')
+    def formulaobj(self, double[::1] out, const double[::1] dof):
+        self.energy(&out[0], &dof[0])
 
-    @cython.boundscheck(False)
-    @cython.wraparound(False)
-    cpdef void formulagrad(self, double[::1] out, double[::1] dof) nogil:
-        # dof.shape[0] may be oversized by the caller; do not trust it
-        cdef double* dof_concat = alloc_dof_with_parameters(dof[:self.num_statevars+self.phase_dof], self.parameters)
-        (<FastFunction>self.function_factory.get_grad(<char*>'G')).call(&out[0], &dof_concat[0])
-        if self.parameters.shape[0] > 0:
-            free(dof_concat)
+    def formulagrad(self, double[::1] out, const double[::1] dof):
+        self.energy_gradient(&out[0], &dof[0])
 
+    def formulahess(self, double[:, ::1] out, const double[::1] dof):
+        self.energy_hessian(&out[0, 0], &dof[0])
 
-    @cython.boundscheck(False)
-    @cython.wraparound(False)
-    cpdef void formulahess(self, double[:, ::1] out, double[::1] dof) nogil:
-        # dof.shape[0] may be oversized by the caller; do not trust it
-        cdef double* dof_concat = alloc_dof_with_parameters(dof[:self.num_statevars+self.phase_dof], self.parameters)
-        (<FastFunction>self.function_factory.get_hess(<char*>'G')).call(&out[0,0], &dof_concat[0])
-        if self.parameters.shape[0] > 0:
-            free(dof_concat)
+    def obj(self, double[::1] out, const double[::1] dof):
+        self.molar_energy(&out[0], &dof[0])
 
+    def formulamoles(self, double[::1] out, const double[::1] dof):
+        self.moles(&out[0], &dof[0])
 
-    @cython.boundscheck(False)
-    @cython.wraparound(False)
-    cpdef void internal_cons_func(self, double[::1] out, double[::1] dof) noexcept nogil:
-        # dof.shape[0] may be oversized by the caller; do not trust it
-        cdef double* dof_concat = alloc_dof_with_parameters(dof[:self.num_statevars+self.phase_dof], self.parameters)
-        self._internal_cons_func.call(&out[0], &dof_concat[0])
-        if self.parameters.shape[0] > 0:
-            free(dof_concat)
+    def formulamoles_jac(self, double[:, ::1] out, const double[::1] dof):
+        self.moles_jacobian(&out[0, 0], &dof[0])
 
-    @cython.boundscheck(False)
-    @cython.wraparound(False)
-    cpdef void internal_cons_jac(self, double[:, ::1] out, double[::1] dof) noexcept nogil:
-        # dof.shape[0] may be oversized by the caller; do not trust it
-        cdef double* dof_concat = alloc_dof_with_parameters(dof[:self.num_statevars+self.phase_dof], self.parameters)
-        self._internal_cons_jac.call(&out[0, 0], &dof_concat[0])
-        if self.parameters.shape[0] > 0:
-            free(dof_concat)
+    def mole_fractions(self, double[::1] out, const double[::1] dof):
+        self.mole_fractions_at(&out[0], &dof[0])
 
-    @cython.boundscheck(False)
-    @cython.wraparound(False)
-    cpdef void internal_cons_hess(self, double[:, :, ::1] out, double[::1] dof) noexcept nogil:
-        # dof.shape[0] may be oversized by the caller; do not trust it
-        cdef double* dof_concat = alloc_dof_with_parameters(dof[:self.num_statevars+self.phase_dof], self.parameters)
-        self._internal_cons_hess.call(&out[0, 0, 0], &dof_concat[0])
-        if self.parameters.shape[0] > 0:
-            free(dof_concat)
-
-    @cython.boundscheck(False)
-    @cython.wraparound(False)
-    cpdef void phase_local_cons_func(self, double[::1] out, double[::1] dof, FastFunction func) noexcept nogil:
-        # dof.shape[0] may be oversized by the caller; do not trust it
-        cdef double* dof_concat = alloc_dof_with_parameters(dof[:self.num_statevars+self.phase_dof], self.parameters)
-        func.call(&out[0], &dof_concat[0])
-        if self.parameters.shape[0] > 0:
-            free(dof_concat)
-
-    @cython.boundscheck(False)
-    @cython.wraparound(False)
-    cpdef void phase_local_cons_jac(self, double[:, ::1] out, double[::1] dof, FastFunction jac_func) noexcept nogil:
-        # dof.shape[0] may be oversized by the caller; do not trust it
-        cdef double* dof_concat = alloc_dof_with_parameters(dof[:self.num_statevars+self.phase_dof], self.parameters)
-        jac_func.call(&out[0, 0], &dof_concat[0])
-        if self.parameters.shape[0] > 0:
-            free(dof_concat)
-
-    @cython.boundscheck(False)
-    @cython.wraparound(False)
-    cpdef void mass_obj(self, double[::1] out, double[::1] dof, int comp_idx) noexcept nogil:
-        # dof.shape[0] may be oversized by the caller; do not trust it
-        cdef double* dof_concat = alloc_dof_with_parameters(dof[:self.num_statevars+self.phase_dof], self.parameters)
-        (<FastFunction>self._masses_ptr[comp_idx]).call(&out[0], &dof_concat[0])
-        if self.parameters.shape[0] > 0:
-            free(dof_concat)
-
-    @cython.boundscheck(False)
-    @cython.wraparound(False)
-    cpdef void mass_obj_2d(self, double[::1] out, double[:, ::1] dof, int comp_idx) noexcept nogil:
-        # dof.shape[1] may be oversized by the caller; do not trust it
-        cdef double* dof_concat = alloc_dof_with_parameters_vectorized(dof[:, :self.num_statevars+self.phase_dof], self.parameters)
+    def mole_fractions_2d(self, double[:, ::1] out, const double[:, ::1] dof):
+        "Mole fractions (N, E) at each row of dof (N, at least D)."
         cdef int i
-        cdef int num_inps = dof.shape[0]
-        cdef int num_dof = self.num_statevars + self.phase_dof + self.parameters.shape[0]
-        for i in range(num_inps):
-            (<FastFunction>self._masses_ptr[comp_idx]).call(&out[i], &dof_concat[i * num_dof])
-        if self.parameters.shape[0] > 0:
-            free(dof_concat)
+        for i in range(dof.shape[0]):
+            self.mole_fractions_at(&out[i, 0], &dof[i, 0])
 
-    @cython.boundscheck(False)
-    @cython.wraparound(False)
-    cpdef void formulamole_obj(self, double[::1] out, double[::1] dof, int comp_idx) noexcept nogil:
-        # dof.shape[0] may be oversized by the caller; do not trust it
-        cdef double* dof_concat = alloc_dof_with_parameters(dof[:self.num_statevars+self.phase_dof], self.parameters)
-        (<FastFunction>self._formulamoles_ptr[comp_idx]).call(&out[0], &dof_concat[0])
-        if self.parameters.shape[0] > 0:
-            free(dof_concat)
+    def internal_cons_func(self, double[::1] out, const double[::1] dof):
+        self.constraints(&out[0], &dof[0])
 
-    @cython.boundscheck(False)
-    @cython.wraparound(False)
-    cpdef void formulamole_grad(self, double[::1] out, double[::1] dof, int comp_idx) noexcept nogil:
-        # dof.shape[0] may be oversized by the caller; do not trust it
-        cdef double* dof_concat = alloc_dof_with_parameters(dof[:self.num_statevars+self.phase_dof], self.parameters)
-        (<FastFunction>self._formulamolegrads_ptr[comp_idx]).call(&out[0], &dof_concat[0])
-        if self.parameters.shape[0] > 0:
-            free(dof_concat)
+    def internal_cons_jac(self, double[:, ::1] out, const double[::1] dof):
+        self.constraint_jacobian(&out[0, 0], &dof[0])
 
-    @cython.boundscheck(False)
-    @cython.wraparound(False)
-    cpdef void formulamole_hess(self, double[:,::1] out, double[::1] dof, int comp_idx) noexcept nogil:
-        # dof.shape[0] may be oversized by the caller; do not trust it
-        cdef double* dof_concat = alloc_dof_with_parameters(dof[:self.num_statevars+self.phase_dof], self.parameters)
-        (<FastFunction>self._formulamolehessians_ptr[comp_idx]).call(&out[0,0], &dof_concat[0])
-        if self.parameters.shape[0] > 0:
-            free(dof_concat)
+    def _element(self, FastFunction func, double[::1] out, const double[::1] dof, int element, size_t size):
+        "The `size` values of one element from a function of all elements."
+        cdef double* values = <double *> calloc(self.num_elements * size, sizeof(double))
+        self.call(func, values, &dof[0])
+        memcpy(&out[0], values + element * size, size * sizeof(double))
+        free(values)
 
+    def formulamole_obj(self, double[::1] out, const double[::1] dof, int element):
+        self._element(self._moles, out, dof, element, 1)
+
+    def formulamole_grad(self, double[::1] out, const double[::1] dof, int element):
+        self._element(self._moles_jacobian, out, dof, element, self.num_statevars + self.phase_dof)
+
+    def formulamole_hess(self, double[:, ::1] out, const double[::1] dof, int element):
+        cdef int num_dof = self.num_statevars + self.phase_dof
+        if self.linear_moles:
+            out[:, :] = 0
+        else:
+            self._element(self._moles_hessian, np.asarray(out).reshape(-1), dof, element, num_dof ** 2)
