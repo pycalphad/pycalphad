@@ -134,6 +134,19 @@ def test_calculate_with_parameters_vectorized(load_database):
     assert_allclose(res.GM.isel(samples=1).values, res_noparams.GM.values)
 
 
+@select_database("al_parameter.tdb")
+def test_calculate_raises_for_parameters_that_the_phase_records_do_not_take(load_database):
+    "Calculate with phase records raises for parameters that the phase records were not built with."
+    dbf = load_database()
+    models = {'FCC_A1': Model(dbf, ['AL'], 'FCC_A1', parameters=['VV0000'])}
+    prf = PhaseRecordFactory(dbf, ['AL'], [v.P, v.T], models, parameters={'VV0000': 20000})
+    kwargs = dict(phase_records=prf, model=models, P=101325, T=500, points=np.array([[1.0]]))
+    assert_allclose(calculate(dbf, ['AL'], 'FCC_A1', **kwargs).GM.squeeze(), 20000.0)
+    assert_allclose(calculate(dbf, ['AL'], 'FCC_A1', parameters={'VV0000': 10000}, **kwargs).GM.squeeze(), 10000.0)
+    with pytest.raises(ValueError):
+        calculate(dbf, ['AL'], 'FCC_A1', parameters={'VV0001': 10000}, **kwargs)
+
+
 @select_database("alcrni.tdb")
 def test_incompatible_model_instance_raises(load_database):
     "Calculate raises when an incompatible Model instance built with a different phase is passed."

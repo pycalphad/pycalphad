@@ -16,7 +16,7 @@ from pycalphad.core.light_dataset import LightDataset
 from pycalphad.core.condition_rows import phase_conditions
 from pycalphad.core.sampling import sample_phase_record
 from pycalphad.model import Model
-from pycalphad.core.utils import extract_parameters, filter_phases, instantiate_models, point_sample, \
+from pycalphad.core.utils import filter_phases, instantiate_models, point_sample, \
     unpack_species, unpack_condition, unpack_kwarg
 from pycalphad.core.constants import STARTING_GRID_DENSITY, STARTING_GRID_LINE_POINTS
 from pycalphad.core.grid import Grid
@@ -139,9 +139,8 @@ def _sampled_dataset(phase_records, phase_points, phase_local_conditions, statev
     grids = [Grid(phase_records, _configurations_at(phase_points, index)) for index in np.ndindex(plc_shape)]
     first = grids[0]
     num_elements = first.compositions.shape[1]
-    param_symbols, parameter_array = extract_parameters(parameters)
-    parameter_rows = parameter_array if parameter_array.shape[0] > 0 else \
-        np.atleast_2d(next(iter(first.phase_records.values())).parameters)
+    parameter_rows = phase_records.parameter_rows(parameters) if parameters else \
+        np.atleast_2d(phase_records.parameters)
     statevars = [np.atleast_1d(values) for values in statevar_dict.values()]
     statevar_shape = tuple(len(values) for values in statevars) if broadcast else ()
     leading = np.array(list(itertools.product(*statevars)), dtype=np.float64) if broadcast else np.empty((1, 0))
@@ -168,7 +167,7 @@ def _sampled_dataset(phase_records, phase_points, phase_local_conditions, statev
         outputs.append(np.concatenate(phase_outputs, axis=1))
     num_points = first.compositions.shape[0] - num_elements
     output_values = _stacked(outputs).reshape(plc_shape + statevar_shape + (num_points, parameter_rows.shape[0]))
-    if parameter_array.shape[0] <= 1:
+    if parameter_rows.shape[0] <= 1:
         output_values = output_values[..., 0]
     # The configurations, their mole fractions and phases repeat along the axes of the state variables
     once = plc_shape + (1,) * len(statevar_shape)
@@ -187,13 +186,13 @@ def _sampled_dataset(phase_records, phase_points, phase_local_conditions, statev
                  'Phase': (columns, _repeated(phase_names.reshape((1,) * len(full) + (-1,)), full + (num_points,))),
                  'Y': (columns + ['internal_dof'], _repeated(site_fractions.reshape(once + site_fractions.shape[-2:]),
                                                              full + site_fractions.shape[-2:])),
-                 output: (columns + (['samples'] if parameter_array.shape[0] > 1 else []), output_values)}
+                 output: (columns + (['samples'] if parameter_rows.shape[0] > 1 else []), output_values)}
     if not broadcast:
         for idx, key in enumerate(statevar_dict):
             data_vars[key] = (columns, np.concatenate([columns_of_phase[idx] for columns_of_phase in statevar_columns]))
-    if parameter_array.shape[0] > 1:
-        coords['param_symbols'] = [str(x) for x in param_symbols]
-        data_vars['param_values'] = (['samples', 'param_symbols'], parameter_array)
+    if parameter_rows.shape[0] > 1:
+        coords['param_symbols'] = [str(x) for x in phase_records.param_symbols]
+        data_vars['param_values'] = (['samples', 'param_symbols'], parameter_rows)
     dataset = LightDataset(data_vars, coords=coords)
     dataset.attrs['phase_indices'] = {name: slice(rows.start - num_elements, rows.stop - num_elements)
                                       for name, rows in first.phase_slices.items()}
