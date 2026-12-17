@@ -346,7 +346,7 @@ class MapStrategy:
         1. Take step along current axis and direction
         2. Check if the new point generated from step can be added to the zpf line
               _attempt_to_add_point will account for invalid points and detecting new nodes, and swaps the axis
-              variable where needed (_test_swap_axis, _swap_axis_by_tangent)
+              variable where needed (_test_swap_axis)
         """
         # Take step
         step_results = self._step_zpf_line(self.zpf_lines[-1])
@@ -356,40 +356,10 @@ class MapStrategy:
 
     def _test_swap_axis(self, zpf_line: ZPFLine):
         """
-        If there is only one axis variable, then we don't need to test for swapping the axis
-
-        For more than 2 axis, we do a comparison of how much each axis variable changed in the last two steps,
-        then change to step in the axis variable that changed the most
-        """
-        if len(self.axis_vars) == 1:
-            return
-        else:
-            if len(zpf_line.points) > 1:
-                # Get change in axis variable for both variables
-                curr_point = zpf_line.points[-1]
-                prev_point = zpf_line.points[-2]
-                dv = [(curr_point.get_property(av) - prev_point.get_property(av))/self.normalize_factor(av) for av in self.axis_vars]
-
-                # We want to step in the axis variable that changes the most (that way the change in the other variable will be minimal)
-                # We also can get the direction from the change in variable
-                index = np.argmax(np.abs(dv))
-                direction = Direction.POSITIVE if dv[index] > 0 else Direction.NEGATIVE
-                if zpf_line.axis_var != self.axis_vars[index]:
-                    _log.info('Swapping axis to %s. ZPF vector %s %s', self.axis_vars[index], dv, self.axis_vars)
-
-                    # Since we check the change in axis variable at the current delta, we'll retain the same delta
-                    # when switching axis variable (same delta as a ratio of the initial delta)
-                    delta_scale = zpf_line.current_delta / self.axis_delta[zpf_line.axis_var]
-                    zpf_line.axis_var = self.axis_vars[index]
-                    zpf_line.axis_direction = direction
-                    zpf_line.current_delta = self.axis_delta[zpf_line.axis_var] * delta_scale
-
-    def _swap_axis_by_tangent(self, zpf_line: ZPFLine):
-        """
-        After a step that found no equilibrium, step in the other axis variable if it changes more than the current one
-        along the line at its last point. Near a turning point of the current axis variable, for example at the lowest
-        temperature of a two-phase region, the tangent of the line shows this before the change between its last points
-        (_test_swap_axis) does.
+        Step in the axis variable that changes the most along the line at its last point, relative to its
+        normalize_factor, so that a step changes the other axis variable the least. The tangent of the line shows a
+        turning point of the current axis variable, for example at the lowest temperature of a two-phase region, before
+        the steps in that variable find no equilibrium. The step keeps its ratio to the step of the axis variable.
         """
         if len(self.axis_vars) != 2:
             return
@@ -482,8 +452,6 @@ class MapStrategy:
             # If equilibrium failed, then reset zpf line so it can step from previous point
             elif zpf_line.status == ZPFState.ATTEMPT_NEW_STEP:
                 zpf_line.status = ZPFState.NOT_FINISHED
-                if step_results is None:
-                    self._swap_axis_by_tangent(zpf_line)
                 return
             # If anything occurs that interrupts zpf line, break out of the loop
             # Whether we add or don't add point will be decided later
