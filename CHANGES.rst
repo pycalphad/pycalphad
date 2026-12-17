@@ -17,7 +17,7 @@ Features
 ^^^^^^^^
 * Component bases with ``v.Component`` objects, which are linear combinations of the elements, for example ``AO2``, ``B2O3`` and ``O2``. Conditions and outputs are of the components of the basis (:issue:`692`, :issue:`805`)
 * New conditions and properties: ``N`` other than one and ``N(c)`` (:issue:`695`), ``B``, ``B(c)`` and ``Mass(c)`` (:issue:`696`), ``MU(c)`` of a component of several elements, and fractions of components in a phase, for example for para-equilibrium (:issue:`805`)
-* A candidate search refines the best grid points of each phase for the starting points, for the global minimum check after each local equilibrium and for mapping, so the starting grid is much coarser. Point equilibria are about 2x faster, and calculations over a range of conditions use up to 19x less memory (:issue:`805`)
+* A candidate search refines the best grid points of each phase for the starting points, for the global minimum check after each local equilibrium and for mapping, so the starting grid is much coarser. Point equilibria are about 2.5x faster than in 0.12.1, and calculations over a range of conditions use up to 11x less memory (:issue:`805`)
 * ``Equilibrium.sensitivities()`` gives the response of an equilibrium to any condition or model parameter from one decomposition of the equilibrium system. Sensitivities are NaN only for properties that the equilibrium does not determine (:issue:`805`)
 * Mapping of pseudobinary and pseudoternary diagrams and of isopleths between two materials with ``v.Component`` objects, and with any number of axis variables (:issue:`438`, :issue:`805`)
 
