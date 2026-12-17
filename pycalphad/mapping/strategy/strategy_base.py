@@ -11,6 +11,7 @@ from pycalphad.core.composition_set import CompositionSet
 from pycalphad.core.condition_rows import equilibrium_problem
 
 
+from pycalphad.property_framework.computed_property import JanssonDerivative
 from pycalphad.property_framework.units import to_display_units
 
 from pycalphad.mapping.primitives import ZPFLine, NodeQueue, Node, Point, ExitHint, Direction, ZPFState, _get_phase_specific_variable
@@ -357,19 +358,24 @@ class MapStrategy:
     def _test_swap_axis(self, zpf_line: ZPFLine):
         """
         Step in the axis variable that changes the most along the line at its last point, relative to its
-        normalize_factor, so that a step changes the other axis variable the least. The tangent of the line shows a
+        normalize_factor, so that a step changes the other axis variables the least. Along the line, the fixed
+        composition sets take the place of the conditions on the other axis variables. The tangent of the line shows a
         turning point of the current axis variable, for example at the lowest temperature of a two-phase region, before
-        the steps in that variable find no equilibrium. The step keeps its ratio to the step of the axis variable.
+        the steps in that variable find no equilibrium. A change that the point does not determine (NaN) is no
+        candidate. The step keeps its ratio to the step of the axis variable.
         """
-        if len(self.axis_vars) != 2:
-            return
-        other = next(av for av in self.axis_vars if av != zpf_line.axis_var)
-        slope = zeq.compute_derivative(zpf_line.points[-1], other, zpf_line.axis_var) * \
-            self.normalize_factor(zpf_line.axis_var) / self.normalize_factor(other)
-        if abs(slope) > 1:
-            _log.info('Swapping axis to %s at the tangent %s of the line', other, slope)
+        point, current = zpf_line.points[-1], zpf_line.axis_var
+        others = [av for av in self.axis_vars if av != current]
+        conditions = {key: val for key, val in point.global_conditions.items() if key not in others}
+        comp_sets = point.free_composition_sets + point.fixed_composition_sets
+        slopes = {av: JanssonDerivative(av, current).compute_property(comp_sets, conditions, point.chemical_potentials) *
+                  self.normalize_factor(current) / self.normalize_factor(av) for av in others}
+        slopes = {av: slope for av, slope in slopes.items() if not np.isnan(slope)}
+        other = max(slopes, key=lambda av: abs(slopes[av]), default=None)
+        if other is not None and abs(slopes[other]) > 1:
+            _log.info('Swapping axis to %s at the tangent %s of the line', other, slopes)
             delta_scale = zpf_line.current_delta / self.axis_delta[zpf_line.axis_var]
-            zpf_line.axis_direction = zpf_line.axis_direction if slope > 0 else \
+            zpf_line.axis_direction = zpf_line.axis_direction if slopes[other] > 0 else \
                 Direction(-zpf_line.axis_direction.value)
             zpf_line.axis_var = other
             zpf_line.current_delta = self.axis_delta[other] * delta_scale
