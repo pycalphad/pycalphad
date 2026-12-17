@@ -630,8 +630,8 @@ cdef class EquilibriumSensitivities:
         """
         The least-norm solution of the equilibrium system for the right-hand side, where a row that determines one
         unknown alone gives it exactly, or NaN if the change of the conditions has no solution: if the scaled right-hand
-        side has a part outside the range of the scaled system, larger than its rounding error, the same relative
-        resolution as that of the rank.
+        side has a part outside the range of the scaled system larger than the square root of the machine epsilon
+        relative to it, the resolution of undetermined and determines.
         """
         scaled = rhs * self.row_scale
         solution = self.Vt[:self.rank].T @ ((self.U[:, :self.rank].T @ scaled) / self.singular_values[:self.rank])

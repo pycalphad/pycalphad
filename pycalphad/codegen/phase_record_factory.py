@@ -189,8 +189,9 @@ class PhaseRecordFactory(object):
                 f"{elements}, so they are a list of species and the components are the elements. Species as components "
                 f"are deprecated and will raise in pycalphad 1.0. Give the elements, or one component for each "
                 f"non-vacant element.", DeprecationWarning, stacklevel=3)
-        if len(components) != len(elements) or np.allclose(S, np.eye(len(elements))) and \
-                all(v.Species(str(c)).constituents == c.constituents for c in components):
+        components_are_elements = len(components) == len(elements) and np.allclose(S, np.eye(len(elements))) and \
+            all(v.Species(str(c)).constituents == c.constituents for c in components)
+        if len(components) != len(elements) or components_are_elements:
             components, S = [v.Component(el, {el: 1.0}) for el in elements], np.eye(len(elements))
         elif np.linalg.matrix_rank(S) < len(components):
             raise ConditionError(
