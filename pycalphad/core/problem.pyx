@@ -1,6 +1,7 @@
 """
 The equilibrium problem at one point: the conditions written over the elements, with what they imply for each phase.
 """
+from itertools import combinations
 import numpy as np
 cimport numpy as np
 cimport cython
@@ -134,12 +135,18 @@ cdef class EquilibriumProblem:
         The moles of atoms of the system, or one if no condition gives them
     phases : dict
         The PhaseConditions of each phase by name, for the phases that the conditions imply something for
+    fraction_denominators : ndarray, optional
+        The denominator of the fraction of each fraction row over the elements (default: all atoms)
+    fixed_chempot_scales : ndarray, optional
+        For each fixed chemical potential, its change for a unit change of the value of its condition, for example 1/2
+        for MU(ZN2) (default: one)
     """
     def __init__(self, int num_statevars, double[:, ::1] fraction_coefficients, double[::1] fraction_rhs,
                  double[:, ::1] amount_coefficients, double[::1] amount_rhs, double[:, ::1] chempot_coefficients,
                  double[::1] chempot_rhs, tuple condition_names, int[::1] fixed_chempot_indices,
                  double[::1] fixed_chempot_values, int[::1] absent_element_indices, int[::1] fixed_statevar_indices,
-                 double[::1] fixed_statevar_values, double system_amount, dict phases=None):
+                 double[::1] fixed_statevar_values, double system_amount, dict phases=None,
+                 fraction_denominators=None, fixed_chempot_scales=None):
         self.num_statevars = num_statevars
         self.num_elements = fraction_coefficients.shape[1]
         self.fraction_coefficients = fraction_coefficients
@@ -157,6 +164,10 @@ cdef class EquilibriumProblem:
             condition_names[first + len(order):]
         self.fixed_chempot_indices = np.array([fixed_chempot_indices[i] for i in order], dtype=np.int32)
         self.fixed_chempot_values = np.array([fixed_chempot_values[i] for i in order], dtype=np.float64)
+        scales = np.ones(len(order)) if fixed_chempot_scales is None else np.asarray(fixed_chempot_scales)
+        self.fixed_chempot_scales = np.array([scales[i] for i in order], dtype=np.float64)
+        self.fraction_denominators = np.ones((fraction_rhs.shape[0], self.num_elements)) \
+            if fraction_denominators is None else np.asarray(fraction_denominators, dtype=np.float64)
         self.absent_element_indices = absent_element_indices
         absent = {absent_element_indices[k] for k in range(absent_element_indices.shape[0])}
         fixed = {fixed_chempot_indices[k] for k in range(fixed_chempot_indices.shape[0])}
@@ -181,7 +192,7 @@ cdef class EquilibriumProblem:
             np.array(self.chempot_rhs), self.condition_names, np.array(self.fixed_chempot_indices),
             np.array(self.fixed_chempot_values), np.array(self.absent_element_indices),
             np.array(self.fixed_statevar_indices), np.array(self.fixed_statevar_values), self.system_amount,
-            self.phases)
+            self.phases, np.array(self.fraction_denominators), np.array(self.fixed_chempot_scales))
 
     def with_mole_fraction(self, int element, double mole_fraction):
         "The problem with the mole fraction of the element in place of its fixed chemical potential."
@@ -199,7 +210,23 @@ cdef class EquilibriumProblem:
             np.asarray(self.fixed_chempot_indices)[fixed].astype(np.int32),
             np.asarray(self.fixed_chempot_values)[fixed].astype(np.float64), np.array(self.absent_element_indices),
             np.array(self.fixed_statevar_indices), np.array(self.fixed_statevar_values), self.system_amount,
-            self.phases)
+            self.phases, np.concatenate([self.fraction_denominators, np.ones((1, self.num_elements))]),
+            np.asarray(self.fixed_chempot_scales)[fixed])
+
+    def change_of_rhs(self, int row, mole_fractions):
+        """
+        The change of the right-hand side of a row of the conditions (condition_names) for a unit change of the value of
+        its condition, at the mole fractions of the system: denominator . x for a fraction, whose row is
+        (numerator - value * denominator) . x = 0, the scale of a fixed chemical potential of an element
+        (fixed_chempot_scales), and one for the other rows.
+        """
+        num_fractions = self.fraction_rhs.shape[0]
+        first_fixed = num_fractions + self.amount_rhs.shape[0] + self.chempot_rhs.shape[0]
+        if row < num_fractions:
+            return float(np.asarray(self.fraction_denominators[row]) @ np.asarray(mole_fractions))
+        if first_fixed <= row < first_fixed + self.fixed_chempot_indices.shape[0]:
+            return self.fixed_chempot_scales[row - first_fixed]
+        return 1.0
 
     cdef PhaseConditions of_phase(self, str phase_name):
         "What the conditions imply for the phase."
@@ -225,14 +252,65 @@ cdef class EquilibriumProblem:
 
     def fixes_negative_composition(self):
         """
-        Whether the rows on the mole fractions of the elements (of_mole_fractions) fix a negative mole fraction of an
-        element, for example X(A) + X(B) > 1 in A-B-C, so that no equilibrium meets the conditions. A negative fraction
-        of a component of several elements can leave positive fractions of the elements, for example X(O2) = -0.1 in the
-        basis AO2, B2O3, O2.
+        Whether the rows on the mole fractions of the elements (of_mole_fractions) fix each mole fraction and one of
+        them is negative, for example X(A) + X(B) > 1 in A-B-C, so that no equilibrium meets the conditions. This is the
+        case of vertices with one composition, which costs one solve, for the test at each point.
         """
         coefficients, rhs = self.of_mole_fractions()
         return coefficients.shape[0] == coefficients.shape[1] and \
             bool(np.any(np.linalg.solve(coefficients, rhs) < -COMPOSITION_RESOLUTION))
+
+    def vertices(self, bounds=()):
+        """
+        The compositions of the elements (mole fractions) at the vertices of the set of compositions x that meet the
+        rows on the mole fractions (of_mole_fractions), with the absent elements at zero, and the `bounds`, pairs of
+        coefficients and value with coefficients . x >= value. None if no composition meets them, for example
+        X(A) + X(B) > 1 in A-B-C. A bound is a row with a slack, which cannot be negative, like a mole fraction. A
+        vertex has as many mole fractions and slacks other than zero as the rows have independent rows, at most.
+        """
+        coefficients, rhs = self.of_mole_fractions()
+        absent = np.asarray(self.absent_element_indices)
+        bound_rows = np.array([row for row, _ in bounds], dtype=np.float64).reshape(-1, self.num_elements)
+        num_bounds = bound_rows.shape[0]
+        coefficients = np.block([[coefficients, np.zeros((coefficients.shape[0], num_bounds))],
+                                 [np.eye(self.num_elements)[absent], np.zeros((absent.shape[0], num_bounds))],
+                                 [bound_rows, -np.eye(num_bounds)]])
+        rhs = np.concatenate([rhs, np.zeros(absent.shape[0]), [value for _, value in bounds]])
+        # The independent rows of the rows themselves, not of a decomposition, keep exact values exact (1 - 0.3 = 0.7)
+        independent = []
+        for row in range(coefficients.shape[0]):
+            if np.linalg.matrix_rank(coefficients[independent + [row]]) > len(independent):
+                independent.append(row)
+        rank = len(independent)
+        independent, independent_rhs = coefficients[independent], rhs[independent]
+        vertices = []
+        for columns in combinations(range(coefficients.shape[1]), rank):
+            try:
+                values = np.linalg.solve(independent[:, columns], independent_rhs)
+            except np.linalg.LinAlgError:
+                continue
+            x = np.zeros(coefficients.shape[1])
+            x[list(columns)] = values
+            if np.all(x > -COMPOSITION_RESOLUTION) and np.allclose(coefficients @ x, rhs, rtol=0,
+                                                                     atol=COMPOSITION_RESOLUTION):
+                vertices.append(np.maximum(x[:self.num_elements], 0))
+        return np.array(vertices).reshape(-1, self.num_elements)
+
+    def attainable_range(self, numerator, denominator=None, bounds=()):
+        """
+        The smallest and the largest value of numerator . x / denominator . x (a mole fraction of all atoms without the
+        denominator) over the compositions x that meet the rows on the mole fractions and the bounds (vertices): NaN if
+        none does, and -inf and inf if the denominator changes sign, because the ratio then has no bound. A ratio of two
+        linear functions whose denominator keeps one sign has its extremes at vertices.
+        """
+        vertices = self.vertices(bounds)
+        if vertices.shape[0] == 0:
+            return np.nan, np.nan
+        denominators = vertices @ (np.ones(self.num_elements) if denominator is None else np.asarray(denominator))
+        if not (np.all(denominators > 0) or np.all(denominators < 0)):
+            return -np.inf, np.inf
+        values = (vertices @ np.asarray(numerator)) / denominators
+        return values.min(), values.max()
 
     def of_mole_fractions(self):
         """

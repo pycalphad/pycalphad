@@ -10,6 +10,8 @@ MIN_PHASE_FRACTION = 1e-6
 MIN_PHASE_AMOUNT = 1e-14
 # A composition set enters the equilibrium when its driving force (J/mol-atom) is larger than MIN_DRIVING_FORCE
 MIN_DRIVING_FORCE = 1e-5
+# The smallest value other than zero that a condition gives a mole fraction
+MIN_FRACTION_CONDITION = 1e-10
 # Mole fractions that differ by less than COMPOSITION_RESOLUTION, which is what the lower limit of the site fractions
 # leaves of a component with no amount, are the same
 COMPOSITION_RESOLUTION = 100 * MIN_SITE_FRACTION

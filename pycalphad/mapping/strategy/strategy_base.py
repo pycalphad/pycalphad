@@ -99,35 +99,18 @@ class MapStrategy:
         self.conditions = copy.deepcopy(conditions)
 
         self.axis_vars = [key for key, val in self.conditions.items() if len(np.atleast_1d(val)) > 1]
-
-        composition_sum = sum([conditions[var] for var in conditions if (isinstance(var, v.MoleFraction) and var not in self.axis_vars)])
-        axis_minimums = {av : np.amin([self.conditions[av][0], self.conditions[av][1]]) if isinstance(av, v.MoleFraction) else 0 for av in self.axis_vars}
-
-        # For composition variable, adjust max limit to limit the sum of composition to 1
-        #   For mapping in two composition variable, assume that the other variable is at the minimum limit
-        # This is a little intrusive, since we're silently changing a user input, but this should be okay since
-        # it'll give the same result without attempting to compute equilibrium at invalid compositions
-        self.axis_lims = {}
-        self.axis_delta = {}
-        for var in self.axis_vars:
-            self.axis_delta[var] = self.conditions[var][-1]
-            if isinstance(var, v.MoleFraction):
-                # If there are other composition variables, offset the upper limit further by the minimum of the other variables
-                min_limit_sum = sum([axis_minimums[av] for av in axis_minimums if av != var])
-                upper_limit = np.amin([self.conditions[var][1], 1 - composition_sum - min_limit_sum])
-                self.axis_lims[var] = (self.conditions[var][0], upper_limit)
-            else:
-                self.axis_lims[var] = (self.conditions[var][0], self.conditions[var][1])
+        self.axis_delta = {var: self.conditions[var][-1] for var in self.axis_vars}
 
         self.models = kwargs.get('models') or instantiate_models(self.dbf, self.components, self.phases)
 
         state_vars = get_state_variables(self.models, self.conditions)
-        self.num_potential_condition = len([av for av in self.axis_lims if av in state_vars])
+        self.num_potential_condition = len([av for av in self.axis_vars if av in state_vars])
         self.num_fixed_potentials = len([key for key in self.conditions if isinstance(key, (v.IndependentPotential, v.ChemicalPotential)) and key not in self.axis_vars])
         self.phase_records = kwargs.get('phase_record_factory') or PhaseRecordFactory(self.dbf, self.components, state_vars, self.models)
 
         fixed_conditions = {key: value for key, value in self.conditions.items() if key not in self.axis_vars}
         fixed_rows = equilibrium_problem(fixed_conditions, self.phase_records)
+        self.axis_lims = {var: self._axis_limits(var, fixed_rows) for var in self.axis_vars}
         self.num_components = len(self.phase_records.nonvacant_elements) - len(fixed_rows.absent_element_indices)
         # Prescribed fractions take the tie-lines out of the plane of the axes
         self.fixed_fractions = fixed_rows.condition_names[:len(fixed_rows.fraction_rhs)]
@@ -205,11 +188,35 @@ class MapStrategy:
         """
         return self.axis_delta[av]
 
+    def _axis_limits(self, var, fixed_rows):
+        """
+        The limits of an axis variable: those of the conditions, within the values of a bulk fraction that the other
+        conditions and the limits of the other fraction axes allow (EquilibriumProblem.attainable_range). A map thus
+        calculates no equilibrium where no composition of the elements meets the conditions.
+        """
+        lower, upper = self.conditions[var][0], self.conditions[var][1]
+        if not self._is_bulk_fraction(var):
+            return lower, upper
+        bounds = []
+        for other in self.axis_vars:
+            if other != var and self._is_bulk_fraction(other):
+                numerator, denominator = other.coefficients(self.phase_records)
+                smallest, largest = sorted(self.conditions[other][:2])
+                bounds += [(numerator - smallest * denominator, 0.0), (largest * denominator - numerator, 0.0)]
+        smallest, largest = fixed_rows.attainable_range(*var.coefficients(self.phase_records), bounds)
+        return max(lower, smallest), min(upper, largest)
+
+    def _is_bulk_fraction(self, var):
+        return isinstance(var, v.MolesRatio) and var.phase_name is None and \
+            var.coefficients(self.phase_records)[1] is not None
+
     def _components_without_condition(self):
         """
-        Components without a condition on their fraction or their chemical potential
+        Components without a condition on their bulk fraction or their chemical potential
         """
-        listed = {str(key.species) for key in self.conditions if isinstance(key, (v.MoleFraction, v.MassFraction, v.ChemicalPotential))}
+        listed = {str(key.species) for key in self.conditions
+                  if isinstance(key, (v.MoleFraction, v.MassFraction, v.ChemicalPotential))
+                  and getattr(key, 'phase_name', None) is None}
         return [c for c in self.components if str(c) not in {'VA'} | listed]
 
     def _other_avs(self, av):
@@ -337,15 +344,11 @@ class MapStrategy:
 
     def _continue_zpf_line(self):
         """
-        1. If more than two free axis, check if axis needs to be swapped
-              Ideally, we want the axis that will result in minimal change in the other axes
-        2. Take step along current axis and direction
-        3. Check if the new point generated from step can be added to the zpf line
-              _attempt_to_add_point will account for invalid points and detecting new nodes
+        1. Take step along current axis and direction
+        2. Check if the new point generated from step can be added to the zpf line
+              _attempt_to_add_point will account for invalid points and detecting new nodes, and swaps the axis
+              variable where needed (_test_swap_axis)
         """
-        # Test if axis needs to be swapped
-        self._test_swap_axis(self.zpf_lines[-1])
-
         # Take step
         step_results = self._step_zpf_line(self.zpf_lines[-1])
 
@@ -354,33 +357,23 @@ class MapStrategy:
 
     def _test_swap_axis(self, zpf_line: ZPFLine):
         """
-        If there is only one axis variable, then we don't need to test for swapping the axis
-
-        For more than 2 axis, we do a comparison of how much each axis variable changed in the last two steps,
-        then change to step in the axis variable that changed the most
+        Step in the axis variable that changes the most along the line at its last point, relative to its
+        normalize_factor, so that a step changes the other axis variable the least. The tangent of the line shows a
+        turning point of the current axis variable, for example at the lowest temperature of a two-phase region, before
+        the steps in that variable find no equilibrium. The step keeps its ratio to the step of the axis variable.
         """
-        if len(self.axis_vars) == 1:
+        if len(self.axis_vars) != 2:
             return
-        else:
-            if len(zpf_line.points) > 1:
-                # Get change in axis variable for both variables
-                curr_point = zpf_line.points[-1]
-                prev_point = zpf_line.points[-2]
-                dv = [(curr_point.get_property(av) - prev_point.get_property(av))/self.normalize_factor(av) for av in self.axis_vars]
-
-                # We want to step in the axis variable that changes the most (that way the change in the other variable will be minimal)
-                # We also can get the direction from the change in variable
-                index = np.argmax(np.abs(dv))
-                direction = Direction.POSITIVE if dv[index] > 0 else Direction.NEGATIVE
-                if zpf_line.axis_var != self.axis_vars[index]:
-                    _log.info('Swapping axis to %s. ZPF vector %s %s', self.axis_vars[index], dv, self.axis_vars)
-
-                    # Since we check the change in axis variable at the current delta, we'll retain the same delta
-                    # when switching axis variable (same delta as a ratio of the initial delta)
-                    delta_scale = zpf_line.current_delta / self.axis_delta[zpf_line.axis_var]
-                    zpf_line.axis_var = self.axis_vars[index]
-                    zpf_line.axis_direction = direction
-                    zpf_line.current_delta = self.axis_delta[zpf_line.axis_var] * delta_scale
+        other = next(av for av in self.axis_vars if av != zpf_line.axis_var)
+        slope = zeq.compute_derivative(zpf_line.points[-1], other, zpf_line.axis_var) * \
+            self.normalize_factor(zpf_line.axis_var) / self.normalize_factor(other)
+        if abs(slope) > 1:
+            _log.info('Swapping axis to %s at the tangent %s of the line', other, slope)
+            delta_scale = zpf_line.current_delta / self.axis_delta[zpf_line.axis_var]
+            zpf_line.axis_direction = zpf_line.axis_direction if slope > 0 else \
+                Direction(-zpf_line.axis_direction.value)
+            zpf_line.axis_var = other
+            zpf_line.current_delta = self.axis_delta[other] * delta_scale
 
     def _step_conditions(self, point: Point, axis_var: v.StateVariable, axis_delta: float, axis_lims: tuple[float], direction: Direction):
         """
@@ -478,6 +471,8 @@ class MapStrategy:
             # If we successfully added a new point, attempt to increase the axis delta if is smaller than the default
             if zpf_line.current_delta < self.axis_delta[zpf_line.axis_var]:
                 zpf_line.current_delta = np.amin([self.axis_delta[zpf_line.axis_var], zpf_line.current_delta / self.DELTA_SCALE])
+            if zpf_line.status == ZPFState.NOT_FINISHED:
+                self._test_swap_axis(zpf_line)
 
     def _process_new_node(self, zpf_line: ZPFLine, new_node: Node):
         """

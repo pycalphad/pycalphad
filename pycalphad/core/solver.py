@@ -12,7 +12,7 @@ class Solver:
     Deprecated: use pycalphad.core.minimizer.local_equilibrium with an EquilibriumProblem
     (pycalphad.core.condition_rows.equilibrium_problem).
     """
-    def __init__(self, verbose=False, remove_metastable=True, **options):
+    def __init__(self, verbose=False, remove_metastable=True):
         warnings.warn('Solver is deprecated and will be removed in pycalphad 1.0. Use '
                       'pycalphad.core.minimizer.local_equilibrium(composition_sets, problem) with '
                       'pycalphad.core.condition_rows.equilibrium_problem(conditions, phase_records).',

@@ -10,8 +10,9 @@ import symengine
 from numpy.testing import assert_allclose
 
 import pycalphad.core
-from pycalphad import Database, Workspace, variables as v
+from pycalphad import Database, Workspace, calculate, variables as v
 from pycalphad.codegen.phase_record_factory import PhaseRecordFactory, SourcePhaseRecord
+from pycalphad.core.calculate import starting_grids
 from pycalphad.core.composition_set import CompositionSet
 from pycalphad.core.compset_refinement import refine
 from pycalphad.core.condition_rows import equilibrium_problem
@@ -23,8 +24,7 @@ from pycalphad.core.problem import EquilibriumProblem
 from pycalphad.core.sampling import sample_phase_record
 from pycalphad.core.utils import instantiate_models
 from pycalphad.property_framework import as_property
-from pycalphad.property_framework.computed_property import JanssonDerivative, parameter_sensitivities, \
-    sensitivities_to
+from pycalphad.property_framework.computed_property import JanssonDerivative, parameter_sensitivities
 from pycalphad.tests.fixtures import load_database, select_database
 
 # The modules of the core, which read phases only through phase records and are neutral to their language
@@ -74,6 +74,47 @@ def test_local_equilibrium_adds_no_composition_set_and_can_be_metastable(load_da
                                           for name in wks.phase_record_factory.keys()}).at([101325.0, 500.0])
     assert any(cs.phase_record.phase_name == "HCP_A3"
                for cs in find_candidates(result.composition_sets, result.problem, result.chemical_potentials, grid))
+
+
+@select_database("cumg.tdb")
+def test_a_composition_set_of_a_phase_that_cannot_form_takes_no_amount(load_database):
+    """
+    CUMG2 holds Mg in every configuration. Under X(MG) = 0, a CUMG2 composition set gives no local equilibrium, and the
+    global equilibrium from it is that of a start from the grid.
+    """
+    dbf = load_database()
+    conditions = {v.N: 1, v.P: 101325, v.T: 600}
+    wks, _ = _solve(dbf, {**conditions, v.X('MG'): 2 / 3}, ('CU', 'MG', 'VA'), ('CUMG2', 'FCC_A1', 'LIQUID'))
+    assert [cs.phase_record.phase_name for cs in wks.get_composition_sets()] == ['CUMG2']
+    problem = equilibrium_problem({**conditions, v.X('MG'): 0}, wks.phase_record_factory)
+    assert not local_equilibrium(wks.get_composition_sets(), problem).converged
+    grid = Grid(wks.phase_record_factory, {name: sample_phase_record(wks.phase_record_factory[name])
+                                          for name in wks.phase_record_factory.keys()}).at([101325.0, 600.0])
+    warm, cold = global_equilibrium(wks.get_composition_sets(), problem, grid), global_equilibrium([], problem, grid)
+    assert warm.converged and cold.converged
+    assert [cs.phase_record.phase_name for cs in warm.composition_sets] == ['FCC_A1']
+    assert_allclose(warm.chemical_potentials, cold.chemical_potentials, rtol=1e-12)
+
+
+@select_database("alzn_mey.tdb")
+def test_refinement_and_candidates_meet_the_phase_local_conditions(load_database):
+    """
+    X(LIQUID, ZN) = 0.9 allows one liquid, above the hyperplane of the X(ZN) = 0.1 liquid raised by 1000 J/mol. The
+    refinement of the X(ZN) = 0.1 liquid goes to it, and no candidate comes from a grid without phase-local conditions.
+    """
+    dbf = load_database()
+    conditions = {v.N: 1, v.P: 101325, v.T: 1000, v.X('ZN'): 0.1}
+    wks = Workspace(dbf, ['AL', 'ZN', 'VA'], ['LIQUID'], conditions)
+    problem = equilibrium_problem({**conditions, v.X('LIQUID', 'ZN'): 0.9}, wks.phase_record_factory)
+    chemical_potentials = np.squeeze(wks.eq.MU) + 1000
+    compset = wks.get_composition_sets()[0]
+    driving_force = refine(compset, problem, chemical_potentials)
+    gm = calculate(dbf, ['AL', 'ZN', 'VA'], 'LIQUID', P=101325, T=1000, points=np.array([[0.1, 0.9]])).GM.squeeze()
+    assert_allclose(compset.X, [0.1, 0.9], atol=1e-12)
+    assert_allclose(driving_force, chemical_potentials @ [0.1, 0.9] - gm, rtol=1e-10)
+    factory = wks.phase_record_factory
+    grid = Grid(factory, {'LIQUID': sample_phase_record(factory['LIQUID'])}).at([101325.0, 1000.0])
+    assert find_candidates([], problem, chemical_potentials, grid) == []
 
 
 @select_database("Al-Fe_sundman2009.tdb")
@@ -140,7 +181,7 @@ def test_sensitivities_to_conditions_equal_central_differences(load_database):
     wks, result = _solve(dbf, conditions)
     sensitivities = result.sensitivities()
     for condition, step in ((v.T, 1e-3), (v.X("ZN"), 1e-6)):
-        delta_mu, delta_statevars, delta_amounts, _ = sensitivities_to(sensitivities, result.composition_sets, condition)
+        delta_mu, delta_statevars, delta_amounts, _ = sensitivities.of_condition(str(condition))
         shifted = [_solve(dbf, {**conditions, condition: conditions[condition] + sign * step})[1] for sign in (1, -1)]
         # In the two-phase field of a binary, the chemical potentials do not depend on X(ZN)
         assert_allclose(delta_mu, (shifted[0].chemical_potentials - shifted[1].chemical_potentials) / (2 * step),
@@ -201,8 +242,8 @@ def test_sensitivities_of_equivalent_conditions_follow_the_chain_rule(load_datab
     dbf = load_database()
     by_fraction = _solve(dbf, {v.N: 1, v.P: 101325, v.T: 600, v.X("ZN"): 0.5})[1]
     by_amounts = _solve(dbf, {v.Moles("AL"): 0.5, v.Moles("ZN"): 0.5, v.P: 101325, v.T: 600})[1]
-    of_fraction = sensitivities_to(by_fraction.sensitivities(), by_fraction.composition_sets, v.X("ZN"))[0]
-    of_amount = sensitivities_to(by_amounts.sensitivities(), by_amounts.composition_sets, v.Moles("ZN"))[0]
+    of_fraction = by_fraction.sensitivities().of_condition(str(v.X("ZN")))[0]
+    of_amount = by_amounts.sensitivities().of_condition(str(v.Moles("ZN")))[0]
     assert_allclose(of_amount, of_fraction * (1 - 0.5) / 1, rtol=1e-8)
 
 
@@ -325,8 +366,8 @@ def test_an_equilibrium_made_again_from_its_record_has_the_same_properties_and_s
         prop = as_property(name)
         assert np.array_equal(prop.compute_property(compsets, stored_conditions, stored_mu),
                               prop.compute_property(result.composition_sets, stored_conditions, result.chemical_potentials))
-    current = sensitivities_to(result.sensitivities(), result.composition_sets, v.T)
-    again = sensitivities_to(bound.sensitivities(), bound.composition_sets, v.T)
+    current = result.sensitivities().of_condition(str(v.T))
+    again = bound.sensitivities().of_condition(str(v.T))
     for a, b in zip(current[:3], again[:3]):
         assert np.array_equal(a, b)
 
@@ -353,6 +394,21 @@ def test_grid_arrays_follow_the_configurations_of_each_phase(load_database):
         assert_allclose(grid.energies[rows], record.molar_energies(np.array([101325.0, 600.0]), np.ascontiguousarray(points)))
 
 
+@select_database("alzn_mey.tdb")
+def test_starting_grid_follows_explicit_points_changed_in_place(load_database):
+    "Explicit points that the caller changes in place give the next starting grid their compositions and energies."
+    dbf = load_database()
+    points = np.array([[0.4, 0.6], [0.8, 0.2]])
+    wks = Workspace(dbf, ['AL', 'ZN', 'VA'], ['LIQUID'], {v.N: 1, v.P: 101325, v.T: 1000, v.X('ZN'): 0.4},
+                    calc_opts={'points': points})
+    grid = lambda: starting_grids(wks.phase_record_factory, wks.phases, wks.conditions, wks.calc_opts.unwrap())[0, 0]
+    grid()
+    points[0] = [0.65, 0.35]
+    expected = Grid(wks.phase_record_factory, {'LIQUID': points}).at([101325.0, 1000.0])
+    np.testing.assert_array_equal(grid().compositions, expected.compositions)
+    np.testing.assert_array_equal(grid().energies, expected.energies)
+
+
 @select_database("alcrni.tdb")
 def test_an_equilibrium_problem_after_pickling_gives_the_same_equilibrium(load_database):
     "A problem with an absent element and a phase-local condition gives the same equilibrium after a pickle round trip."
@@ -373,7 +429,8 @@ def test_an_equilibrium_problem_after_pickling_gives_the_same_equilibrium(load_d
 def test_parameters_written_into_a_shared_phase_record_factory_reach_the_next_equilibrium(load_database):
     """
     Parameter values written into a phase record factory that Workspaces share, as ESPEI does, give the equilibrium of a
-    new factory with those values, also after an equilibrium at other values with the same grid.
+    new factory with those values, also after an equilibrium at other values with the same grid. Each Workspace
+    evaluates its properties with its own parameters.
     """
     dbf = load_database()
     conditions = {v.N: 1, v.P: 101325, v.T: 1000, v.X('MG'): 0.4}
@@ -381,12 +438,51 @@ def test_parameters_written_into_a_shared_phase_record_factory_reach_the_next_eq
     first = Workspace(dbf, ['CU', 'MG', 'VA'], phases, conditions, parameters={'VV0006': -39591.3})
     shared = first.phase_record_factory
     first.get('GM')
+    energies = [compset.energy for compset in first.get_composition_sets()]
     second = Workspace(dbf, ['CU', 'MG', 'VA'], phases, conditions, parameters={'VV0006': -30000.0},
                        models=first.models, phase_record_factory=shared)
     fresh = Workspace(dbf, ['CU', 'MG', 'VA'], phases, conditions, parameters={'VV0006': -30000.0})
     assert second.get('GM') == fresh.get('GM')
     assert second.get('GM') != first.get('GM')
+    assert_allclose(first.get('GM'), first.eq.GM, rtol=1e-12)
+    assert [compset.energy for compset in first.get_composition_sets()] == energies
 
+
+
+@select_database("alzn_mey.tdb")
+def test_sensitivities_to_a_named_condition(load_database):
+    """
+    of_condition gives the changes for a unit change of the value of the named condition: MU(ZN2) = 2 MU(ZN), so a unit
+    change of MU(ZN2) changes MU(ZN) by 1/2.
+    """
+    dbf = load_database()
+    zn2 = v.Component('ZN2', {'ZN': 2})
+    conditions = {v.N: 1, v.P: 101325, v.T: 900, v.MU(zn2): -107240.0}
+    wks = Workspace(dbf, ['AL', zn2, 'VA'], ['FCC_A1', 'HCP_A3', 'LIQUID'], conditions)
+    problem = equilibrium_problem(conditions, wks.phase_record_factory)
+    sensitivities = Equilibrium(wks.get_composition_sets(), problem, np.squeeze(wks.eq.MU), True).sensitivities()
+    assert sensitivities.of_condition(str(v.MU(zn2)))[0][1] == 0.5
+
+
+@select_database("alzn_mey.tdb")
+def test_problems_with_potentials_of_other_compounds_share_a_grid(load_database):
+    """
+    Problems that fix the chemical potentials of other compounds give their own global equilibria from one grid, also
+    together in either order.
+    """
+    dbf = load_database()
+    alzn, alzn3 = v.Component('A', {'AL': 1, 'ZN': 1}), v.Component('Z', {'AL': 1, 'ZN': 3})
+    wks = Workspace(dbf, [alzn, alzn3, 'VA'], list(dbf.phases), {v.N: 1, v.P: 101325, v.T: 600, v.X(alzn): 0.5})
+    factory = wks.phase_record_factory
+    grid = Grid(factory, {name: sample_phase_record(factory[name]) for name in factory.keys()}).at([101325.0, 600.0])
+    problems = [equilibrium_problem({v.N: 1, v.P: 101325, v.T: 600, v.MU(alzn): -60000}, factory),
+                equilibrium_problem({v.N: 1, v.P: 101325, v.T: 600, v.MU(alzn3): -130000}, factory)]
+    separate = [global_equilibrium([], problem, grid) for problem in problems]
+    assert all(result.converged for result in separate)
+    for together in (global_equilibria(problems, grid), global_equilibria(problems[::-1], grid)[::-1]):
+        for result, expected in zip(together, separate):
+            assert result.converged
+            assert_allclose(result.chemical_potentials, expected.chemical_potentials, rtol=1e-12)
 
 
 @select_database("alcrni.tdb")

@@ -38,7 +38,14 @@ class SourcePhaseRecord(PhaseRecord):
 
     A source has nonvacant_elements, state_variables, parameters, site_fractions(phase_name) and
     functions(phase_name, name, order). functions returns (an object with as_ctypes(), number of values) or None for
-    a function that is zero. Every source gives the CORE_FUNCTIONS.
+    a function that is zero. Every source gives the CORE_FUNCTIONS. The core supports a phase whose functions meet these
+    conditions:
+
+    - The mole fractions (X) and the internal constraints do not depend on the state variables or the parameters, so
+      that the grid and the configuration space of a phase are made once.
+    - The internal constraints are linear in the site fractions, so their Jacobian at any configuration gives them.
+    - Moles that are not linear in the site fractions have their second derivatives (moles_hessian).
+    - A phase-local condition on the moles is for a phase whose moles are linear in its site fractions.
     """
     def __init__(self, source, phase_name: str):
         site_fractions = list(source.site_fractions(phase_name))
@@ -144,19 +151,21 @@ class PhaseRecordFactory(object):
         self.state_variables = sorted(get_state_variables(models=models, conds=state_variables), key=str)
         self.param_symbols, self.param_values = extract_parameters(parameters)
         self._cache = {}
+        self._grids = {}
 
         if len(self.param_values.shape) > 1:
             self.param_values = self.param_values[0]
 
     def __getstate__(self):
-        # Cached phase records refer back to the factory and are rebuilt on demand
-        return {**self.__dict__, '_cache': {}}
+        # Cached phase records and grids refer back to the factory and are rebuilt on demand
+        return {**self.__dict__, '_cache': {}, '_grids': {}}
 
     def _build_component_basis(self, components: Sequence[v.Component]) -> None:
         """
         Set the basis of the components over the nonvacant elements and the coefficients of each component. A redefined
         basis has one linearly independent component for each nonvacant element, for example AL2O3, ND2O3, ZRO2 and O2
-        over AL, ND, O and ZR. Otherwise the components are the nonvacant elements.
+        over AL, ND, O and ZR, or AA and ZZ for AL and ZN. Otherwise, and for components that are the elements by their
+        names (O, O-2), the components are the nonvacant elements.
         """
         elements = self.nonvacant_elements
         # Charged species with the same elements, for example F and F-1.0, are one component. Vacancies are not.
@@ -180,7 +189,9 @@ class PhaseRecordFactory(object):
                 f"{elements}, so they are a list of species and the components are the elements. Species as components "
                 f"are deprecated and will raise in pycalphad 1.0. Give the elements, or one component for each "
                 f"non-vacant element.", DeprecationWarning, stacklevel=3)
-        if len(components) != len(elements) or np.allclose(S, np.eye(len(elements))):
+        components_are_elements = len(components) == len(elements) and np.allclose(S, np.eye(len(elements))) and \
+            all(v.Species(str(c)).constituents == c.constituents for c in components)
+        if len(components) != len(elements) or components_are_elements:
             components, S = [v.Component(el, {el: 1.0}) for el in elements], np.eye(len(elements))
         elif np.linalg.matrix_rank(S) < len(components):
             raise ConditionError(

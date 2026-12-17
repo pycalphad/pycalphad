@@ -3,7 +3,7 @@ The utils module handles helper routines for equilibrium calculation.
 """
 import pycalphad.variables as v
 from pycalphad.core.sampling import point_sample, endmember_matrix  # noqa: F401
-from pycalphad.core.constants import ALLOWED_NET_CHARGE
+from pycalphad.core.constants import ALLOWED_NET_CHARGE, COMPOSITION_RESOLUTION
 from pycalphad.property_framework.units import Q_
 from symengine import Symbol
 import numpy as np
@@ -16,11 +16,13 @@ from collections.abc import Iterable, Mapping, KeysView
 def potential_sum(chemical_potentials, amounts):
     """
     The sum of the chemical potentials times the amounts of the elements, mu . n. The chemical potential of an absent
-    element is -inf and its amount is zero, so its term is zero, as y ln y is zero at y = 0.
+    element is -inf, and its amount is zero to the lower limit of the site fractions (COMPOSITION_RESOLUTION of all
+    the amounts), so its term is zero, as y ln y is zero at y = 0. A larger amount of that element gives -inf.
     """
     chemical_potentials = np.asarray(chemical_potentials, dtype=np.float64)
-    present = np.isfinite(chemical_potentials) | np.isnan(chemical_potentials)
-    return np.dot(np.where(present, chemical_potentials, 0.0), np.asarray(amounts, dtype=np.float64))
+    amounts = np.asarray(amounts, dtype=np.float64)
+    absent = np.isneginf(chemical_potentials) & (np.abs(amounts) <= COMPOSITION_RESOLUTION * np.abs(amounts).sum())
+    return np.dot(np.where(absent, 0.0, chemical_potentials), amounts)
 
 
 def sizeof_fmt(num, suffix='B'):

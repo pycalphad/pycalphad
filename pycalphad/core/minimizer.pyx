@@ -90,16 +90,27 @@ cpdef Equilibrium local_equilibrium(list composition_sets, EquilibriumProblem pr
     """
     The equilibrium among the composition sets under the conditions of the problem. The function decides alone which
     composition sets are stable, and adds none. The equilibrium can be metastable. The composition sets change in place:
-    those that leave the equilibrium keep their last state with no amount.
+    those that leave the equilibrium keep their last state with no amount. A composition set of a phase that cannot
+    form under the problem (PhaseConditions.can_form) takes no amount; if its amount is fixed, no equilibrium exists.
     """
     cdef int MAX_ITERATIONS = 100
     cdef LocalEquilibriumState state = LocalEquilibriumState(problem, composition_sets)
-    cdef bint converged = minimize(problem, state, MAX_ITERATIONS)
+    cdef bint converged = fixed_phases_can_form(state) and minimize(problem, state, MAX_ITERATIONS)
     state.update_composition_sets(problem)
     stable = [composition_sets[idx] for idx in state.stable_compset_indices]
     chemical_potentials = problem.reported_potentials(state.chemical_potentials)
     state.release()
     return Equilibrium(stable, problem, chemical_potentials, converged)
+
+
+cdef bint fixed_phases_can_form(LocalEquilibriumState state):
+    "Whether the phase of each composition set with a fixed amount can form."
+    cdef CompositionSetWork csst
+    for idx in state.fixed_stable_compset_indices:
+        csst = state.cs_states[idx]
+        if not csst.phase.can_form:
+            return False
+    return True
 
 
 cdef bint minimize(EquilibriumProblem problem, LocalEquilibriumState state, int max_iterations):
@@ -775,9 +786,10 @@ cdef bint add_metastable_phase(EquilibriumProblem problem, LocalEquilibriumState
         return False
     for idx in range(len(state.compsets)):
         compset = state.compsets[idx]
-        if idx in state.stable_compset_indices or state.times_compset_added[idx] >= MAX_TIMES_COMPSET_ADDED:
-            continue
         csst = state.cs_states[idx]
+        if idx in state.stable_compset_indices or state.times_compset_added[idx] >= MAX_TIMES_COMPSET_ADDED \
+                or not csst.phase.can_form:
+            continue
         if refined:
             driving_force = refine_site_fractions(csst, compset, state.dof[idx, :compset.dof.shape[0]],
                                                   state.chemical_potentials, problem.absent_element_indices)
