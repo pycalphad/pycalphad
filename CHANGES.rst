@@ -6,7 +6,7 @@ Development
 
 Fixes
 ^^^^^
-* The IHJ magnetic energy is continuous at the Curie and Neel temperatures. Before, it was zero there (:issue:`809`)
+* Fixes a bug where the IHJ magnetic energy was zero when the temperature was exactly equal to the Curie or Néel temperature (:issue:`809`)
 
 0.12.1 (2026-12-15)
 -------------------
