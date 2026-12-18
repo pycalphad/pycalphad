@@ -919,9 +919,11 @@ def test_write_tdb_expression_syntax():
     FUNCTION GSIGMA ,, +GHSERCO+6958;,, N 20Wan !
     FUNCTION GLIQ 298.15 VV0000*T*LN(T); 6000 N !
     """
-    written = Database.from_string(TDB, fmt='tdb').to_string(fmt='tdb')
+    dbf = Database.from_string(TDB, fmt='tdb')
+    assert dbf.symbols['GSIGMA'] == Piecewise((Symbol('GHSERCO') + 6958.0, And(S.NegativeInfinity <= v.T, v.T < S.Infinity)), (0, True))
+    written = dbf.to_string(fmt='tdb')
     assert 'FUNCTION GESERAL1 0.1 1.0 -1.0*EXP(-1.0*TESERAL*T**(-1)); 6000.0 N !' in written
-    assert 'FUNCTION GSIGMA 0.01 6958.0 +GHSERCO; ,, N !' in written
+    assert 'FUNCTION GSIGMA,, 6958.0 +GHSERCO;,, N !' in written
     assert 'FUNCTION GLIQ 298.15 T*VV0000*LOG(T); 6000.0 N !' in written
 
 

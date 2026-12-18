@@ -115,33 +115,9 @@ def _make_piecewise_ast(toks):
     """
     cur_tok = 0
     expr_cond_pairs = []
-
-    # Only one token: Not a piecewise function; just return the AST
-    if len(toks) == 1:
-        return _sympify_string(toks[0].strip(' ,'))
-
     while cur_tok < len(toks)-1:
-        low_temp = toks[cur_tok]
-        try:
-            high_temp = toks[cur_tok+2]
-        except IndexError:
-            # No temperature limit specified
-            high_temp = None
-
-        if high_temp is None:
-            expr_cond_pairs.append(
-                (
-                    _sympify_string(toks[cur_tok+1]),
-                    And(low_temp <= v.T)
-                )
-            )
-        else:
-            expr_cond_pairs.append(
-                (
-                    _sympify_string(toks[cur_tok+1]),
-                    And(low_temp <= v.T, v.T < high_temp)
-                )
-            )
+        low_temp, expr, high_temp = toks[cur_tok:cur_tok+3]
+        expr_cond_pairs.append((_sympify_string(expr), And(low_temp <= v.T, v.T < high_temp)))
         cur_tok = cur_tok + 2
     expr_cond_pairs.append((0, True))
     return Piecewise(*expr_cond_pairs)
@@ -179,8 +155,9 @@ def _tdb_grammar(): #pylint: disable=R0914
     param_types = MatchFirst([TCCommand(param_type) for param_type in TDB_PARAM_TYPES])
     # Let symengine do heavy arithmetic / algebra parsing for us
     # a convenience function will handle the piecewise details
-    func_expr = (float_number | ZeroOrMore(',').set_parse_action(lambda t: 0.01)) + OneOrMore(SkipTo(';') \
-        + Suppress(';') + ZeroOrMore(Suppress(',')) + Optional(float_number) + \
+    # The default temperature limit ,, is an open limit
+    func_expr = (float_number | ZeroOrMore(',').set_parse_action(lambda t: [S.NegativeInfinity])) + OneOrMore(SkipTo(';') \
+        + Suppress(';') + ZeroOrMore(Suppress(',')) + Optional(float_number, default=S.Infinity) + \
         Suppress(Optional(Word('Yy', exact=1))), stop_on=CaselessKeyword('N')) + Suppress(Optional(Word('Nn', exact=1)))
     # ELEMENT
     cmd_element = TCCommand('ELEMENT') + Word(alphas+'/-', min=1, max=2) + ref_phase_name + \
@@ -584,8 +561,8 @@ def _is_term(expr):
 
 
 def _temperature_limits(cond):
-    "Lower and upper temperature limits of a Piecewise condition, with None for a missing limit."
-    limits = [None, None]
+    "Lower and upper temperature limits of a Piecewise condition, with None for an open limit."
+    limits = [S.NegativeInfinity, S.Infinity]
     for relational in (cond.args if isinstance(cond, And) else () if cond == S.true else (cond,)):
         if not isinstance(relational, (LessThan, StrictLessThan)) or v.T not in relational.args:
             raise ValueError(f'Only temperature-dependent piecewise conditions are supported. Got: {cond}')
@@ -594,12 +571,12 @@ def _temperature_limits(cond):
             limits[0] = lhs
         else:
             limits[1] = rhs
-    return limits
+    return [None if limit in (S.NegativeInfinity, S.Infinity) else limit for limit in limits]
 
 
 def _limit_string(limit):
-    "TDB temperature limit, where ',,' is the default limit."
-    return ',,' if limit is None else repr(float(limit))
+    "TDB temperature limit, with the space before a number."
+    return ',,' if limit is None else ' ' + repr(float(limit))
 
 
 class TCPrinter(object):
@@ -672,7 +649,7 @@ class TCPrinter(object):
                 raise ValueError('Piecewise intervals must be continuous')
         result = _limit_string(pieces[0][1][0])
         for x, (_, high) in pieces:
-            result += f' {self._stringify_expr(x)}; {_limit_string(high)} Y'
+            result += f' {self._stringify_expr(x)};{_limit_string(high)} Y'
         return result[:-1] + 'N'
 
 
@@ -874,7 +851,7 @@ def write_tdb(dbf, fd, groupby='subsystem', if_incompatible='warn', maxlen=78):
     # Write FUNCTION block
     for name, expr in sorted(dbf.symbols.items()):
         expr = TCPrinter(if_incompatible=if_incompatible).doprint(expr).upper()
-        output += "FUNCTION {0} {1} !\n".format(name.upper(), expr)
+        output += f"FUNCTION {name.upper()}{expr} !\n"
     output += "\n"
     # Boilerplate code
     output += "TYPE_DEFINITION % SEQ * !\n"
@@ -974,12 +951,12 @@ def write_tdb(dbf, fd, groupby='subsystem', if_incompatible='warn', maxlen=78):
             ds = "&" + param['diffusing_species'].name
         else:
             ds = ""
-        return "PARAMETER {}({}{},{};{}) {} !\n".format(param['parameter_type'].upper(),
-                                                        param['phase_name'].upper(),
-                                                        ds,
-                                                        constituents,
-                                                        param['parameter_order'],
-                                                        exprx)
+        return "PARAMETER {}({}{},{};{}){} !\n".format(param['parameter_type'].upper(),
+                                                       param['phase_name'].upper(),
+                                                       ds,
+                                                       constituents,
+                                                       param['parameter_order'],
+                                                       exprx)
     for grouping in sorted(param_groups, key=lambda g: (len(g), g)):
         output += "\n\n"
         output += "$" * maxlen + "\n"
