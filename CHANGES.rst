@@ -1,6 +1,13 @@
 Release Notes
 =============
 
+Development
+-----------
+
+Fixes
+^^^^^
+* Fixes a bug where the IHJ magnetic energy was zero when the temperature was exactly equal to the Curie or Néel temperature (:issue:`809`)
+
 0.12.1 (2026-12-15)
 -------------------
 
