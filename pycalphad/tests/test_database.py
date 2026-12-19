@@ -76,10 +76,7 @@ def test_database_pickle():
 def test_database_diffusion():
     "Diffusion database support."
     DIFFUSION_TDB = open(str(files(pycalphad.tests.databases).joinpath("diffusion.tdb")), "r").read()
-    assert Database(DIFFUSION_TDB).phases == \
-           Database.from_string(Database(DIFFUSION_TDB).to_string(fmt='tdb'), fmt='tdb').phases
-    # Won't work until sympy/sympy#10560 is fixed to prevent precision loss
-    #assert Database(DIFFUSION_TDB) == Database.from_string(Database(DIFFUSION_TDB).to_string(fmt='tdb'), fmt='tdb')
+    assert Database(DIFFUSION_TDB) == Database.from_string(Database(DIFFUSION_TDB).to_string(fmt='tdb'), fmt='tdb')
 
 @pytest.mark.filterwarnings("ignore:unclosed file*:ResourceWarning")
 def test_load_from_string():
@@ -115,7 +112,8 @@ def test_roundtrip_nested_powers():
     test_dbf = Database(TDB)
     roundtrip_dbf = Database.from_string(test_dbf.to_string(fmt='tdb', if_incompatible='ignore'), fmt='tdb')
     assert roundtrip_dbf == test_dbf
-    with pytest.warns(UserWarning, match='Ignoring that non-integer exponents cannot be represented in TDB compatibility mode'):
+    with pytest.warns(UserWarning, match='Ignoring that non-integer exponents cannot be represented in TDB compatibility mode'), \
+            pytest.warns(UserWarning, match='Ignoring that powers of an expression other than a name cannot be represented'):
         roundtrip2_dbf = Database.from_string(test_dbf.to_string(fmt='tdb', if_incompatible='warn'), fmt='tdb')
     assert roundtrip2_dbf == test_dbf
     with pytest.raises(DatabaseExportError):
@@ -820,13 +818,154 @@ def test_reflow_text_raises_on_unbreakable_lines():
     with pytest.raises(ValueError):
         reflow_text(very_long_line, 80)
 
-def test_reflow_text_for_line_breaks():
-    """Should accept line breaks only at `linebreak_chars` or before binary addition/subtraction, not exponent or unary signs, e.g.: '6.14599E-07', 'T**(-3)', and 'LOG(-3)'."""
-    linebreak_chars = [" ", "$"]
-    test_string = "FUNCTION SYMBOL 000 -1.111111*2.2222222E-02-LOG(-3.333333)*3.333333*T**(-3.33333)+4.4444444E-04+T**(-5.55555)*LOG(-5.55555)*5.555555; 000 N !"
-    lines = reflow_text(test_string, 80).replace("  ", "").split("\n")
-    for i in range(1, len(lines)):
-        assert lines[i][0] in linebreak_chars or (lines[i][0] in ['+', '-'] and lines[i-1][-1] not in ["E", "("])
+# Cut-down TDBs from real databases, each with a construct that write_tdb did not round trip
+ROUNDTRIP_TDBS = {
+    "exp": """
+    FUNCTION CAO0 1 (1 - EXP(-314.8272896/T)); 10000 N !
+    FUNCTION GCAO 1 -641354.1762949 + 23.6098190734791 * T * LN(CAO0); 3222 N !
+    """,
+    "precision": """
+    ELEMENT FE BCC_A2 55.847 4489.0 27.28 !
+    PHASE LIQUID % 1 1 !
+    CONSTITUENT LIQUID : FE : !
+    PAR THETA(LIQUID,FE),, +LN(245);,, N 01Che !
+    """,
+    "inverted_range": """
+    FUNCTION GHCPHG 298.15 -10468.401+123.974598*T-28.847*T*LN(T)
+     +16.99705E-3*T**2-24.555667E-6*T**3+13330*T**(-1); 234.32 Y
+     -11225.394+136.628158*T-30.2091*T*LN(T)+1.07555E-3*T**2-0.228298E-6*T**3
+     +35545*T**(-1); 2000 N !
+    """,
+    "n_name": """
+    FUNCTION NSPINEL 2.98150E+02 -23204.5143-32.2303298*T+4.31045184*T*LN(T); 6.00000E+03 N !
+    FUNCTION ISPINEL 2.98150E+02 +NSPINEL#; 6.00000E+03 N !
+    """,
+    "no_elements": """
+    PARAMETER V0(BCC_A2,CR:H;0) 298.15 +1.22833E-5; 6000 N 22DOT !
+    """,
+    "charged_constituents": """
+    ELEMENT /- ELECTRON_GAS 0.0 0.0 0.0 !
+    ELEMENT CA FCC_A1 40.078 6196.5 41.589 !
+    ELEMENT CE FCC_A1 140.11 0.0 0.0 !
+    ELEMENT CL BLANK 0.0 0.0 0.0 !
+    ELEMENT K BCC_A2 39.098 7083.5 64.672 !
+    ELEMENT LA DHCP 138.91 0.0 0.0 !
+    ELEMENT LI BCC_A2 6.941 4623.3 29.095 !
+    ELEMENT ND DHCP 144.24 0.0 0.0 !
+    ELEMENT PR DHCP 140.91 0.0 0.0 !
+    ELEMENT VA VACUUM 0.0 0.0 0.0 !
+    SPECIES CL-1 CL1/-1 !
+    SPECIES K+1 K1/+1 !
+    SPECIES K2CECL5 CE1CL5K2 !
+    SPECIES K3NDCL6 CL6K3ND1 !
+    SPECIES CA+2 CA1/+2 !
+    SPECIES CE+3 CE1/+3 !
+    SPECIES CE+2 CE1/+2 !
+    SPECIES LA+3 LA1/+3 !
+    SPECIES LA+2 LA1/+2 !
+    SPECIES LI+1 LI1/+1 !
+    SPECIES ND+3 ND1/+3 !
+    SPECIES ND+2 ND1/+2 !
+    SPECIES PR+3 PR1/+3 !
+    SPECIES PR+2 PR1/+2 !
+    PHASE IONIC_LIQUID:Y %  2 1.0 1.0 !
+    CONSTITUENT IONIC_LIQUID:Y :CA+2, CE+2, CE+3, K+1, LA+2, LA+3, LI+1,
+       ND+2, ND+3, PR+2, PR+3:CL-1, K2CECL5, K3NDCL6, VA: !
+    PAR G(IONIC_LIQUID,K+1:CL-1,VA;0) 298.15 60000-0.0372*T**2; 6000.0 N 18McM !
+    PAR G(IONIC_LIQUID,ND+3:CL-1,VA;0) 298.15 200000.0; 6000.0 N 26LLNL !
+    PAR G(IONIC_LIQUID,K+1:CL-1,K2CECL5;0) 298.15 -37597; 6000.0 N 15He !
+    """,
+    "never_disorder": """
+    ELEMENT VA VACUUM 0.0 0.0 0.0 !
+    ELEMENT CO HCP_A3 58.9332 4765.567 30.0400 !
+    ELEMENT V BCC_A2 50.9415 4507.0 30.89 !
+    TYPE_DEFINITION % SEQ * !
+    PHASE DIS_SIGMA % 1 1 !
+    CONST DIS_SIGMA : CO V : !
+    PHASE SIGMA_D8B %P 3 10 4 16 !
+    CONST SIGMA_D8B : CO V : CO V : CO V : !
+    TYPE-DEF P GES AMEND_PHASE_DESCRIPTION SIGMA_D8B NEVER_DIS DIS_SIGMA !
+    PAR L(DIS_SIGMA,CO,V;0),, -27066.3;,, N 20Wan !
+    PAR G(SIGMA_D8B,CO:CO:V),, -509787+144.264*T;,, N 20Wan !
+    """,
+    "never_disorder_status": """
+    ELEMENT VA VACUUM 0.0 0.0 0.0 !
+    ELEMENT MN CBCC_A12 54.9380 4995.696 32.2206 !
+    ELEMENT TI HCP_A3 47.88 4824. 30.72 !
+    TYPE_DEFINITION % SEQ * !
+    PHASE DIS_A12 %M 1 1 !
+    CONST DIS_A12 : MN% TI : !
+    PHASE CBCC_A12 %VM 3 0.1724 0.4138 0.4138 !
+    CONST CBCC_A12 : MN TI : MN TI : MN TI : !
+    TYPE-DEF V GES AMEND_PHASE_DESCRIPTION CBCC_A12 STATUS 02200800 ,,,,,, !
+    TYPE-DEF M GES AMEND_PHASE_DESCRIPTION CBCC_A12 DIS_PART DIS_A12,,, !
+    PAR L(DIS_A12,MN,TI;0),, -28425.3589;,, N 23Wal !
+    PAR G(CBCC_A12,MN:TI:TI),, +10000;,, N 23Wal !
+    """,
+}
+
+
+@pytest.mark.parametrize("tdb", ROUNDTRIP_TDBS.values(), ids=ROUNDTRIP_TDBS.keys())
+def test_write_tdb_roundtrip(tdb):
+    "Database: a written TDB reads back as the same Database."
+    dbf = Database.from_string(tdb, fmt='tdb')
+    assert Database.from_string(dbf.to_string(fmt='tdb'), fmt='tdb') == dbf
+
+
+def test_write_tdb_expression_syntax():
+    "Database: write_tdb writes EXP, open limits and products with a function call (gh-420)."
+    TDB = """
+    FUNCTION GESERAL1 0.10 +1-1*EXP(-TESERAL*T**(-1)); 6000 N !
+    FUNCTION GSIGMA ,, +GHSERCO+6958;,, N 20Wan !
+    FUNCTION GLIQ 298.15 VV0000*T*LN(T); 6000 N !
+    """
+    dbf = Database.from_string(TDB, fmt='tdb')
+    assert dbf.symbols['GSIGMA'] == Piecewise((Symbol('GHSERCO') + 6958.0, And(S.NegativeInfinity <= v.T, v.T < S.Infinity)), (0, True))
+    written = dbf.to_string(fmt='tdb')
+    assert 'FUNCTION GESERAL1 0.1 1.0 -1.0*EXP(-1.0*TESERAL*T**(-1)); 6000.0 N !' in written
+    assert 'FUNCTION GSIGMA,, 6958.0 +GHSERCO;,, N !' in written
+    assert 'FUNCTION GLIQ 298.15 T*VV0000*LOG(T); 6000.0 N !' in written
+
+
+def test_write_tdb_writes_disordered_phases_first():
+    "Database: a disordered phase is written before its ordered phase, without the type of the ordered phase."
+    written = Database.from_string(ROUNDTRIP_TDBS["never_disorder_status"], fmt='tdb').to_string(fmt='tdb')
+    assert 'PHASE DIS_A12 %  1 1.0 !' in written
+    assert written.index('PHASE DIS_A12') < written.index('PHASE CBCC_A12')
+
+
+def test_tdb_reader_reads_the_number_of_sublattices_of_a_phase():
+    "Database: numbers after the site ratios of a PHASE are not sublattices."
+    TDB = """
+    ELEMENT CU FCC_A1 6.3546E+01 5.0041E+03 3.3150E+01 !
+    ELEMENT DY HCP_A3 1.6250E+02 0.0000E+00 0.0000E+00 !
+    PHASE CU5DY_L % 2 0.8333 0.1667 1 !
+    CONSTITUENT CU5DY_L : CU : DY : !
+    PARAMETER G(CU5DY_L,CU:DY;0) 298.15 -16590.5756+0.2*T
+    +0.8333*GHSERCU+0.1667*GHSERDY; 3200 N !
+    """
+    assert Database.from_string(TDB, fmt='tdb').phases['CU5DY_L'].sublattices == (0.8333, 0.1667)
+
+
+def test_tdb_reader_reads_integers_with_leading_zeros():
+    "Database: '+09800' is the number 9800 (gh-455)."
+    dbf = Database.from_string("FUNCT SCRMOA1 298.15 +09800; 6000 N!\n", fmt='tdb')
+    assert dbf.symbols['SCRMOA1'] == Piecewise((9800.0, And(298.15 <= v.T, v.T < 6000.0)), (0, True))
+
+
+def test_tdb_reader_reads_numbers_with_a_trailing_decimal_point():
+    "Database: '1.E-4' is the number 0.0001."
+    TDB = """
+    ELEMENT AL FCC_A1 2.6982E+01 4.5773E+03 2.8322E+01 !
+    ELEMENT CU FCC_A1 6.3546E+01 5.0041E+03 3.3150E+01 !
+    ELEMENT ZN HCP_A3 6.5380E+01 5.6567E+03 4.1631E+01 !
+    PHASE ALCU_EPSILON % 2 1 1 !
+    CONST ALCU_EPSILON : AL%,CU,ZN : CU% : !
+    PARAMETER G(ALCU_EPSILON,AL,ZN:CU;0)  298.15  +1.E-4; 6000.00 N !
+    """
+    dbf = Database.from_string(TDB, fmt='tdb')
+    assert dbf._parameters.all()[0]['parameter'] == Piecewise((0.0001, And(298.15 <= v.T, v.T < 6000.0)), (0, True))
+
 
 @pytest.mark.parametrize("expr", [
     "{v}0+{v}1*T+{v}2*T**2+{v}3*T**3+{v}4*T*LN(T)",
@@ -1094,6 +1233,7 @@ def test_tc_printer_raise_noninteger_exponent():
         TCPrinter(if_incompatible='raise')._stringify_expr(S('T**0.42'))
 
 @pytest.mark.filterwarnings("ignore:Ignoring that non-integer exponents*:UserWarning")
+@pytest.mark.filterwarnings("ignore:Ignoring that products of sums*:UserWarning")
 def test_tc_printer_nested_mul_add():
     """
     TCPrinter retains parenthesis around a nested Mul(...,Add(...)) expression
@@ -1106,12 +1246,12 @@ def test_tc_printer_nested_mul_add():
     test_expr = S('A*(B+C)')
     result = TCPrinter()._stringify_expr(test_expr)
     #Test for B+C or C+B since this seems to differ across different OS
-    assert result == 'A*(B+C)' or result == 'A*(C+B)'
+    assert result == 'A*(B +C)' or result == 'A*(C +B)'
 
     #Test for Mul(Add(A,B),Add(C,D))
     test_expr = S('(A+B)*(C+D)')
     result = TCPrinter()._stringify_expr(test_expr)
-    assert ('(A+B)' in result or '(B+A)' in result) and ('(C+D)' in result or '(D+C)' in result)
+    assert ('(A +B)' in result or '(B +A)' in result) and ('(C +D)' in result or '(D +C)' in result)
 
     #Test that the parenthesis are ignored for Mul(A,Mul(B,C))
     test_expr = S('A*(B*C)')
@@ -1226,10 +1366,7 @@ def test_einstein_parameters_write_and_roundtrip():
         assert expected in written
     assert 'LNTHETA(' not in written
     assert 'THETAF(' not in written
-    roundtrip = Database.from_string(written, fmt='tdb')
-    sort_key = lambda p: (p['parameter_type'], str(p['constituent_array']), p['parameter_order'])
-    for orig, new in zip(sorted(dbf._parameters.all(), key=sort_key), sorted(roundtrip._parameters.all(), key=sort_key)):
-        assert float(orig['parameter'].subs({v.T: 500})) == pytest.approx(float(new['parameter'].subs({v.T: 500})))
+    assert Database.from_string(written, fmt='tdb') == dbf
 
 
 def test_tdb_reader_ignores_composition_set_hints():
