@@ -4,7 +4,7 @@ Thermo-Calc TDB format.
 """
 
 from pyparsing import CaselessKeyword, CharsNotIn, Group
-from pyparsing import LineEnd, MatchFirst, OneOrMore, Optional, SkipTo
+from pyparsing import LineEnd, MatchFirst, OneOrMore, Optional, Regex, SkipTo
 from pyparsing import ZeroOrMore, Suppress, White, Word, alphanums, alphas, nums
 from pyparsing import DelimitedList, ParseException, WordEnd
 import re
@@ -138,6 +138,10 @@ class TCCommand(CaselessKeyword): #pylint: disable=R0903
                 pass
         raise ParseException(instring, loc, self.errmsg, self)
 
+# A quoted text ends at a quote that is followed by whitespace, so an apostrophe in a word does not end it
+_REFERENCE_TOKEN = re.compile(r"'(.*?)'(?!\S)|(\S+)")
+_REFERENCE_COMMAND_LENGTH = 9000
+
 def _tdb_grammar(): #pylint: disable=R0914
     """
     Convenience function for getting the pyparsing grammar of a TDB file.
@@ -148,7 +152,7 @@ def _tdb_grammar(): #pylint: disable=R0914
     ref_phase_name = symbol_name = Word(alphanums+'_-:()/', min=1)
     # species name, e.g., CO2, AL, FE3+
     species_name = Word(alphanums+'+-*/_.', min=1) + Optional(Suppress('%'))
-    reference_key = Word(alphanums+':_-')('reference_key')
+    reference_key = Regex(r"[^\s'$][^\s']*")
     # constituent arrays are colon-delimited
     # each subarray can be comma- or space-delimited
     constituent_array = Group(DelimitedList(Group(OneOrMore(Optional(Suppress(',')) + species_name)), ':'))
@@ -170,7 +174,7 @@ def _tdb_grammar(): #pylint: disable=R0914
     # FUNCTION
     cmd_function = TCCommand('FUNCTION') + symbol_name + \
         func_expr.set_parse_action(_make_piecewise_ast) + \
-        Optional(Suppress(reference_key)) + LineEnd()
+        Optional(reference_key, default=None) + LineEnd()
     # ASSESSED_SYSTEMS
     cmd_ass_sys = TCCommand('ASSESSED_SYSTEMS') + SkipTo(LineEnd())
     # DEFINE_SYSTEM_DEFAULT
@@ -205,7 +209,7 @@ def _tdb_grammar(): #pylint: disable=R0914
         Suppress(',') + constituent_array + \
         Optional(Suppress(';') + int_number, default=0) + \
         Suppress(')') + func_expr.set_parse_action(_make_piecewise_ast) + \
-        Optional(Suppress(reference_key)) + LineEnd()
+        Optional(reference_key, default=None) + LineEnd()
     # ZEROVOLUME_SPECIES
     cmd_zerovolume = TCCommand('ZEROVOLUME_SPECIES') + SkipTo(LineEnd())
     # DIFFUSION
@@ -481,24 +485,47 @@ def _process_reference_state(db, el, refphase, mass, H298, S298):
         'S298': S298,
     }
 
-def _setitem_raise_duplicates(dictionary, key, value):
-    if key in dictionary:
-        raise ValueError("TDB contains duplicate FUNCTION {}".format(key))
-    dictionary[key] = value
+def _process_function(db, name, expr, ref):
+    if name in db.symbols:
+        raise ValueError(f"TDB contains duplicate FUNCTION {name}")
+    db.symbols[name] = expr
+    if ref is not None:
+        db.symbol_references[name] = ref
+
+def _process_references(db, text):
+    """
+    Process the ADD_REFERENCES and LIST_OF_REFERENCES commands.
+    """
+    text = re.sub(r'^(\s*NUMBER\s+SOURCE(?!\S))+', '', text, flags=re.IGNORECASE)
+    words, unread = [], []
+    for match in _REFERENCE_TOKEN.finditer(text):
+        quoted, word = match.groups()
+        if word is not None and "'" not in word:
+            words.append(word)
+            continue
+        if quoted is not None and words:
+            db.references.setdefault(words[0], ' '.join(quoted.split()))
+        if quoted is None or len(words) not in (1, 2):
+            unread.append((words or match[0].split())[0])
+        if quoted is None and word.startswith("'"):
+            break
+        words = []
+    if unread:
+        warnings.warn(f"{len(unread)} reference entries are not a key followed by a quoted text: {', '.join(unread)}")
 
 _TDB_PROCESSOR = {
     'ELEMENT': lambda db, el, ref_phase, mass, h, s: (db.elements.add(el), _process_reference_state(db, el, ref_phase, mass, h, s), _process_species(db, el, [el, 1], 0)),
     'SPECIES': _process_species,
     'TYPE_DEFINITION': lambda db, typechar, line: db._typedefs_queue.append((typechar, line)),
-    'FUNCTION': lambda db, name, sym: _setitem_raise_duplicates(db.symbols, name, sym),
+    'FUNCTION': _process_function,
     'DEFINE_SYSTEM_DEFAULT': _unimplemented,
     'ASSESSED_SYSTEMS': _unimplemented,
     'DEFAULT_COMMAND': _unimplemented,
     'DATABASE_INFORMATION': _unimplemented,
     'VERSION_DATE': _unimplemented,
     'REFERENCE_FILE': _unimplemented,
-    'ADD_REFERENCES': _unimplemented,
-    'LIST_OF_REFERENCES': _unimplemented,
+    'ADD_REFERENCES': _process_references,
+    'LIST_OF_REFERENCES': _process_references,
     'TEMPERATURE_LIMITS': _unimplemented,
     'PHASE': _process_phase,
     'CONSTITUENT': \
@@ -693,6 +720,7 @@ def _apply_new_symbol_names(dbf, symbol_name_map):
     """
     # first apply the rename to the keys
     dbf.symbols = {symbol_name_map.get(name, name): expr for name, expr in dbf.symbols.items()}
+    dbf.symbol_references = {symbol_name_map.get(name, name): ref for name, ref in dbf.symbol_references.items()}
     # then propagate through to the symbol SymEngine expression values
     dbf.symbols = {name: S(expr).xreplace({Symbol(s): Symbol(v) for s, v in symbol_name_map.items()}) for name, expr in dbf.symbols.items()}
     # finally propagate through to the parameters
@@ -754,6 +782,42 @@ def _diffusion_command(phase_name, diffusion):
             arguments.append(f'{keyword}={value}' if species is None else f'{keyword}&{species.name}={value}')
     return 'DIFFUSION {} !\n'.format(' '.join(arguments))
 
+def _reference_key(ref):
+    """
+    Return the reference key ref, or raise if a TDB cannot hold it.
+    """
+    if not re.fullmatch(r"[^\s'!$][^\s'!]*", ref):
+        raise DatabaseExportError(f"The reference key {ref!r} cannot be written to a TDB. Reference keys cannot contain whitespace, ' or ! or start with $.")
+    return ref
+
+def _reference_commands(references, linewidth, if_incompatible):
+    """
+    Return the LIST_OF_REFERENCES and ADD_REFERENCES commands for reference texts indexed by key.
+    """
+    commands = [['LIST_OF_REFERENCES', 'NUMBER SOURCE']]
+    for key, text in sorted(references.items()):
+        text = ' '.join(text.split())
+        if '!' in text or "' " in text:
+            raise DatabaseExportError(f"The text of the reference {key} cannot be written to a TDB because it contains ! or ' before a space: {text!r}")
+        if "'" in text:
+            message = f"the text of the reference {key} contains ', where Thermo-Calc's LIST_REFERENCES ends the text and stops reading the reference list: {text!r}"
+            if if_incompatible in ('fix', 'raise'):
+                raise DatabaseExportError(message[0].upper() + message[1:])
+            elif if_incompatible == 'warn':
+                warnings.warn(f'Ignoring that {message}')
+        first_word, *words = f"'{text}'".split(' ')
+        lines = [f' {_reference_key(key)} {first_word}']
+        for word in words:
+            # A line that starts with $ is a comment
+            if len(lines[-1]) + 1 + len(word) > linewidth and not word.startswith('$'):
+                lines.append('   ' + word)
+            else:
+                lines[-1] += ' ' + word
+        if sum(len(line) + 1 for line in commands[-1] + lines) > _REFERENCE_COMMAND_LENGTH:
+            commands.append(['ADD_REFERENCES'])
+        commands[-1] += lines
+    return ''.join('\n'.join(command) + '\n !\n' for command in commands)
+
 
 def write_tdb(dbf, fd, groupby='subsystem', if_incompatible='warn', maxlen=78):
     """
@@ -773,6 +837,7 @@ def write_tdb(dbf, fd, groupby='subsystem', if_incompatible='warn', maxlen=78):
     - Keyword length <= 2000 characters (Thermo-Calc)
     - Element names <= 2 characters (Thermo-Calc)
     - Phase names <= 24 characters (Thermo-Calc)
+    - Apostrophes in reference texts (Thermo-Calc LIST_REFERENCES)
 
     Other TDB compatibility issues required by Thermo-Calc or other software should be reported to the issue tracker.
 
@@ -851,6 +916,8 @@ def write_tdb(dbf, fd, groupby='subsystem', if_incompatible='warn', maxlen=78):
     # Write FUNCTION block
     for name, expr in sorted(dbf.symbols.items()):
         expr = TCPrinter(if_incompatible=if_incompatible).doprint(expr).upper()
+        if name in dbf.symbol_references:
+            expr += ' ' + _reference_key(dbf.symbol_references[name])
         output += f"FUNCTION {name.upper()}{expr} !\n"
     output += "\n"
     # Boilerplate code
@@ -945,8 +1012,9 @@ def write_tdb(dbf, fd, groupby='subsystem', if_incompatible='warn', maxlen=78):
     def write_parameter(param):
         constituents = ':'.join([','.join(sorted([i.name.upper() for i in subl]))
                          for subl in param['constituent_array']])
-        # TODO: Handle references
         exprx = TCPrinter(if_incompatible=if_incompatible).doprint(param['parameter']).upper()
+        if param['reference']:
+            exprx += ' ' + _reference_key(param['reference'])
         if param['diffusing_species'] != Species(None):
             ds = "&" + param['diffusing_species'].name
         else:
@@ -967,6 +1035,8 @@ def write_tdb(dbf, fd, groupby='subsystem', if_incompatible='warn', maxlen=78):
             output += write_parameter(param)
     # Reflow text to respect character limit per line
     fd.write(reflow_text(output, linewidth=maxlen))
+    if len(dbf.references) > 0:
+        fd.write('\n' + _reference_commands(dbf.references, maxlen, if_incompatible))
 
 
 def read_tdb(dbf, fd):
@@ -980,12 +1050,12 @@ def read_tdb(dbf, fd):
     fd : file-like
         File descriptor.
     """
-    lines = fd.read().upper()
+    lines = fd.read()
     lines = lines.replace('\t', ' ')
     # Split the string by newlines
     splitlines = lines.split('\n')
     # Remove comments
-    splitlines = [k.split('$', 1)[0] for k in splitlines]
+    splitlines = ['' if k.lstrip().startswith('$') else k for k in splitlines]
     # Remove everything after command delimiter, but keep the delimiter so we can split later
     splitlines = [k.split('!')[0] + ('!' if len(k.split('!')) > 1 else '') for k in splitlines]
     # Combine everything back together
@@ -1007,7 +1077,12 @@ def read_tdb(dbf, fd):
         if len(command) == 0:
             continue
         try:
-            tokens = grammar.parse_string(command)
+            tokens = grammar.parse_string(command.upper())
+            # Reference keys and texts keep their case
+            if tokens[0] in ('ADD_REFERENCES', 'LIST_OF_REFERENCES'):
+                tokens = grammar.parse_string(command)
+            elif tokens[0] in ('FUNCTION', 'PARAMETER') and tokens[-1] is not None:
+                tokens[-1] = command.split()[-1]
             _TDB_PROCESSOR[tokens[0]](dbf, *tokens[1:])
         except ParseException as e:
             context = e.line + '\n' + (" " * (e.column - 1) + "^")

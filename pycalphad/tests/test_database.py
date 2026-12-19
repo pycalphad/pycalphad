@@ -165,7 +165,7 @@ def test_symbol_names_are_propagated_through_symbols_and_parameters():
     """A map of old symbol names to new symbol names should propagate through symbol and parameter SymPy expressions"""
     tdb_propagate_str = """$ Mangled function names should propagate through other symbols and parameters
     ELEMENT A PH 0 0 0 !
-    FUNCTION FN1  298.15 -42; 6000 N !
+    FUNCTION FN1  298.15 -42; 6000 N REF1 !
     FUNCTION FN2 298.15 FN1#; 6000 N !
     PARAMETER G(PH,A;0) 298.15 FN1# + FN2#; 6000 N !
     """
@@ -174,8 +174,133 @@ def test_symbol_names_are_propagated_through_symbols_and_parameters():
     _apply_new_symbol_names(test_dbf, rename_map)
     assert 'RENAMED_FN1' in test_dbf.symbols
     assert 'FN1' not in test_dbf.symbols # check that the old key was removed
+    assert test_dbf.symbol_references == {'RENAMED_FN1': 'REF1'}
     assert test_dbf.symbols['RENAMED_FN2'] == Piecewise((Symbol('RENAMED_FN1'), And(v.T < 6000.0, v.T >= 298.15)), (0, True))
     assert test_dbf._parameters.all()[0]['parameter'] == Piecewise((Symbol('RENAMED_FN1')+Symbol('RENAMED_FN2'), And(v.T < 6000.0, v.T >= 298.15)), (0, True))
+
+def test_tdb_references_roundtrip():
+    "Reference keys and texts are read as Thermo-Calc reads them and written back unchanged."
+    TDB = """
+    ELEMENT VA VACUUM 0 0 0 !
+    ELEMENT AL FCC_A1 26.982 4577.3 28.322 !
+    FUNCTION GHSERAL 298.15 -7976.15+137.093038*T-24.3671976*T*LN(T)-.001884662*T**2
+      -8.77664E-07*T**3+74092*T**(-1); 700 Y -11276.24+223.048446*T-38.5844296*T*LN(T)
+      +.018531982*T**2-5.764227E-06*T**3+74092*T**(-1); 933.47 Y -11278.378+188.684153*T
+      -31.748192*T*LN(T)-1.230524E+28*T**(-9); 2900 N REF:283 !
+    FUNCTION GLIQAL 298.15 +11005.029-11.841867*T+7.934E-20*T**7+GHSERAL#; 933.47 Y
+      -795.996+177.430178*T-31.748192*T*LN(T); 2900 N !
+    TYPE_DEFINITION % SEQ * !
+    PHASE FCC_A1 % 2 1 1 !
+    CONSTITUENT FCC_A1 : AL : VA : !
+    PHASE LIQUID % 1 1 !
+    CONSTITUENT LIQUID : AL : !
+    PARAMETER G(FCC_A1,AL:VA;0) 298.15 +GHSERAL#; 2900 N 91Din !
+    PARAMETER G(LIQUID,AL;0) 298.15 +GLIQAL#; 2900 N AL4.0 !
+    LIST_OF_REFERENCES
+    NUMBER  SOURCE
+      REF:283  'Alan Dinsdale, SGTE Data for Pure Elements,
+               Calphad Vol 15(1991) p 317-425'
+      $ A line whose first non-blank character is $ is a comment
+      91Din 'A.T. Dinsdale, Calphad 15 (1991) 317-425; SGTE unary database $ version 5'
+      91DIN ''
+      91Din 'A later text for the same key'
+    !
+    ADD_REFERENCES AL4.0 'H-L Chen, TCAL4.0 assessment' !
+    """
+    dbf = Database(TDB)
+    assert dbf.symbol_references == {'GHSERAL': 'REF:283'}
+    references = {p['phase_name']: p['reference'] for p in dbf._parameters.all()}
+    assert references == {'FCC_A1': '91Din', 'LIQUID': 'AL4.0'}
+    assert dbf.references == {
+        'REF:283': 'Alan Dinsdale, SGTE Data for Pure Elements, Calphad Vol 15(1991) p 317-425',
+        '91Din': 'A.T. Dinsdale, Calphad 15 (1991) 317-425; SGTE unary database $ version 5',
+        '91DIN': '',
+        'AL4.0': 'H-L Chen, TCAL4.0 assessment',
+    }
+    assert Database.from_string(dbf.to_string(fmt='tdb'), fmt='tdb') == dbf
+
+def test_tdb_reference_lists_in_other_layouts():
+    "The key of a reference entry is its first word, in the layouts of other programs too."
+    TDB = """
+    ELEMENT CR BCC_A2 51.996 4050 23.56 !
+    PARAMETER G(BCC_A2,CR;0) 298.15 -8856.94+157.48*T-26.908*T*LN(T); 2180 N 91DIN !
+    LIST_OF_REFERENCES
+    NUMBER  SOURCE
+    NUMBER      SOURCE
+      91DIN   91Din 'A.T. Dinsdale, Calphad 15 (1991) 317-425'
+      REF1
+           1    'J-O Andersson, B. Sundman, Calphad 11 (1987) 83-92'
+          25
+    !
+    LIST_OF_REFERENCES
+    REF2 SGTE database
+    REF3 Andersson and Sundman (1987)
+    !
+    """
+    dbf = Database(TDB)
+    assert dbf.references == {'91DIN': 'A.T. Dinsdale, Calphad 15 (1991) 317-425',
+                              'REF1': 'J-O Andersson, B. Sundman, Calphad 11 (1987) 83-92'}
+
+def test_tdb_reference_texts_that_cannot_be_read_warn():
+    "A reference text that is not a key followed by a quoted text warns, and the other entries are read."
+    TDB = """
+    ELEMENT CR BCC_A2 51.996 4050 23.56 !
+    PARAMETER G(BCC_A2,CR;0) 298.15 -8856.94+157.48*T-26.908*T*LN(T); 2180 N REF1 !
+    LIST_OF_REFERENCES
+    NUMBER SOURCE
+    REF1 'J-O Andersson, B. Sundman, Calphad 11 (1987) 83-92'
+    REF2 a text with only a closing quote'
+    REF3 'A. Author, Master's thesis (2010)'
+    REF4 'a text without a closing quote
+    !
+    """
+    with pytest.warns(UserWarning, match='REF2, REF4'):
+        dbf = Database(TDB)
+    assert dbf.references == {'REF1': 'J-O Andersson, B. Sundman, Calphad 11 (1987) 83-92',
+                              'REF3': "A. Author, Master's thesis (2010)"}
+
+def test_write_tdb_splits_long_reference_lists():
+    "Long reference lists are written in LIST_OF_REFERENCES and ADD_REFERENCES commands that Thermo-Calc reads."
+    dbf = Database("""
+    ELEMENT AL FCC_A1 26.982 4577.3 28.322 !
+    PARAMETER G(FCC_A1,AL;0) 298.15 -7976.15+137.093038*T-24.3671976*T*LN(T); 2900 N R1 !
+    """)
+    dbf.references.update({f'R{i}': f'A. Author{i}, B. Author, Calphad {i} (2001) 1-10; Al-X assessment' for i in range(300)})
+    written = dbf.to_string(fmt='tdb')
+    commands = written[written.index('LIST_OF_REFERENCES'):].split('!')[:-1]
+    assert [command.split()[0] for command in commands] == ['LIST_OF_REFERENCES'] + ['ADD_REFERENCES'] * (len(commands) - 1)
+    assert len(commands) > 1 and all(len(command) <= 9000 for command in commands)
+    assert all(len(line) <= 78 for line in written.splitlines())
+    assert Database.from_string(written, fmt='tdb') == dbf
+
+def test_write_tdb_references_that_thermo_calc_cannot_read():
+    "An apostrophe in a reference text is incompatible with Thermo-Calc GES5, and a reference that a TDB cannot hold raises."
+    dbf = Database.from_string("ELEMENT AL FCC_A1 26.982 4577.3 28.322 !", fmt='tdb')
+    dbf.references['ONE91'] = "H.St.C. O'Neill, Am. Mineral. 76 (1991)"
+    with pytest.warns(UserWarning, match='ONE91'):
+        assert Database.from_string(dbf.to_string(fmt='tdb'), fmt='tdb') == dbf
+    with pytest.raises(DatabaseExportError, match='ONE91'):
+        dbf.to_string(fmt='tdb', if_incompatible='raise')
+    dbf.references['AUT20'] = "The authors' work"
+    with pytest.raises(DatabaseExportError, match='AUT20'):
+        dbf.to_string(fmt='tdb', if_incompatible='ignore')
+    dbf.references.clear()
+    dbf.add_parameter('G', 'FCC_A1', [['AL']], 0, S(-7976.15), ref='Dinsdale 1991')
+    with pytest.raises(DatabaseExportError, match='Dinsdale 1991'):
+        dbf.to_string(fmt='tdb', if_incompatible='ignore')
+
+def test_tdb_reference_key_with_dollar():
+    "A $ inside a reference key is part of the key, and a key cannot start with $."
+    TDB = """
+    ELEMENT AL FCC_A1 26.982 4577.3 28.322 !
+    ELEMENT NI FCC_A1 58.69 4787 29.796 !
+    PARAMETER L(LIQUID,AL,NI;0) 298.15 -33333+10*T; 6000 N A$b !
+    """
+    dbf = Database(TDB)
+    assert dbf._parameters.all()[0]['reference'] == 'A$b'
+    assert Database.from_string(dbf.to_string(fmt='tdb'), fmt='tdb') == dbf
+    with pytest.raises(ParseException):
+        Database(TDB.replace('N A$b', 'N $Unary'))
 
 def test_tdb_content_after_line_end_is_neglected():
     """Any characters after the line ending '!' are neglected as in commercial software."""
@@ -923,7 +1048,7 @@ def test_write_tdb_expression_syntax():
     assert dbf.symbols['GSIGMA'] == Piecewise((Symbol('GHSERCO') + 6958.0, And(S.NegativeInfinity <= v.T, v.T < S.Infinity)), (0, True))
     written = dbf.to_string(fmt='tdb')
     assert 'FUNCTION GESERAL1 0.1 1.0 -1.0*EXP(-1.0*TESERAL*T**(-1)); 6000.0 N !' in written
-    assert 'FUNCTION GSIGMA,, 6958.0 +GHSERCO;,, N !' in written
+    assert 'FUNCTION GSIGMA,, 6958.0 +GHSERCO;,, N 20Wan !' in written
     assert 'FUNCTION GLIQ 298.15 T*VV0000*LOG(T); 6000.0 N !' in written
 
 
