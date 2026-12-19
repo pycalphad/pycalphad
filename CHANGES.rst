@@ -6,8 +6,10 @@ Development
 
 Fixes
 ^^^^^
+* Fixes a bug where endmember ``L`` parameters were not counted as ``G`` in the reference energy (:issue:`807`)
 * Fixes a bug where the IHJ magnetic energy was zero when the temperature was exactly equal to the Curie or Néel temperature (:issue:`809`)
 * Fixes a bug where the full ``DATABASE_INFORMATION`` TDB keyword could not be read. TDB keywords now end only at whitespace (:issue:`228`)
+* Fixes TDB reading and writing of ``EXP`` and ``LN``, temperature limits, and type definitions (:issue:`420`, :issue:`455`)
 
 0.12.1 (2026-12-15)
 -------------------
