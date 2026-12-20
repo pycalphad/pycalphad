@@ -265,12 +265,12 @@ def test_write_tdb_splits_long_reference_lists():
     ELEMENT AL FCC_A1 26.982 4577.3 28.322 !
     PARAMETER G(FCC_A1,AL;0) 298.15 -7976.15+137.093038*T-24.3671976*T*LN(T); 2900 N R1 !
     """)
-    dbf.references.update({f'R{i}': f'A. Author{i}, B. Author, Calphad {i} (2001) 1-10; Al-X assessment' for i in range(300)})
+    dbf.references.update({f'R{i}': f'A. Author{i}, B. Ødegård, Calphad {i} (2001) 1–10; Al–X assessment, $ 5' for i in range(300)})
     written = dbf.to_string(fmt='tdb')
     commands = written[written.index('LIST_OF_REFERENCES'):].split('!')[:-1]
     assert [command.split()[0] for command in commands] == ['LIST_OF_REFERENCES'] + ['ADD_REFERENCES'] * (len(commands) - 1)
     assert len(commands) > 1 and all(len(command) <= 9000 for command in commands)
-    assert all(len(line) <= 78 for line in written.splitlines())
+    assert all(len(line.encode()) <= 78 for line in written.splitlines())
     assert Database.from_string(written, fmt='tdb') == dbf
 
 def test_write_tdb_references_that_thermo_calc_cannot_read():
@@ -288,6 +288,15 @@ def test_write_tdb_references_that_thermo_calc_cannot_read():
     dbf.add_parameter('G', 'FCC_A1', [['AL']], 0, S(-7976.15), ref='Dinsdale 1991')
     with pytest.raises(DatabaseExportError, match='Dinsdale 1991'):
         dbf.to_string(fmt='tdb', if_incompatible='ignore')
+
+def test_tdb_reference_key_directly_after_n():
+    "A reference key written directly after N is read without the N."
+    dbf = Database("""
+    ELEMENT AL FCC_A1 26.982 4577.3 28.322 !
+    ELEMENT CR BCC_A2 51.996 4050 23.56 !
+    PARAMETER L(LIQUID,AL,CR;0) 298.15 -13290.5-1.5*T;  6000 N17Wan!
+    """)
+    assert dbf._parameters.all()[0]['reference'] == '17Wan'
 
 def test_tdb_reference_key_with_dollar():
     "A $ inside a reference key is part of the key, and a key cannot start with $."

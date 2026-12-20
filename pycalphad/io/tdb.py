@@ -140,6 +140,8 @@ class TCCommand(CaselessKeyword): #pylint: disable=R0903
 
 # A quoted text ends at a quote that is followed by whitespace, so an apostrophe in a word does not end it
 _REFERENCE_TOKEN = re.compile(r"'(.*?)'(?!\S)|(\S+)")
+# A line that starts with $ is a comment, so a key cannot start with $
+_REFERENCE_KEY = r"[^\s'!$][^\s'!]*"
 _REFERENCE_COMMAND_LENGTH = 9000
 
 def _tdb_grammar(): #pylint: disable=R0914
@@ -152,7 +154,7 @@ def _tdb_grammar(): #pylint: disable=R0914
     ref_phase_name = symbol_name = Word(alphanums+'_-:()/', min=1)
     # species name, e.g., CO2, AL, FE3+
     species_name = Word(alphanums+'+-*/_.', min=1) + Optional(Suppress('%'))
-    reference_key = Regex(r"[^\s'$][^\s']*")
+    reference_key = Regex(_REFERENCE_KEY)
     # constituent arrays are colon-delimited
     # each subarray can be comma- or space-delimited
     constituent_array = Group(DelimitedList(Group(OneOrMore(Optional(Suppress(',')) + species_name)), ':'))
@@ -695,8 +697,12 @@ def reflow_text(text, linewidth=80):
     """
     output_lines = []
     for line in text.split("\n"):
-        while len(line) > linewidth:
+        # TDB readers count the line width in bytes
+        while len(line.encode()) > linewidth:
             linebreak_idx = line.rfind(" ", 0, linewidth)
+            # A break before $ would start a comment line
+            while linebreak_idx > 2 and (line[linebreak_idx + 1] == "$" or len(line[:linebreak_idx].encode()) > linewidth):
+                linebreak_idx = line.rfind(" ", 0, linebreak_idx)
             # Need to check 2 (rather than zero) because we prepend newlines with 2 characters
             if linebreak_idx <= 2:
                 raise ValueError(f"Unable to reflow the following line of length {len(line)} below the maximum length of {linewidth}: \n{line}")
@@ -786,7 +792,7 @@ def _reference_key(ref):
     """
     Return the reference key ref, or raise if a TDB cannot hold it.
     """
-    if not re.fullmatch(r"[^\s'!$][^\s'!]*", ref):
+    if not re.fullmatch(_REFERENCE_KEY, ref):
         raise DatabaseExportError(f"The reference key {ref!r} cannot be written to a TDB. Reference keys cannot contain whitespace, ' or ! or start with $.")
     return ref
 
@@ -795,24 +801,13 @@ def _reference_commands(references, linewidth, if_incompatible):
     Return the LIST_OF_REFERENCES and ADD_REFERENCES commands for reference texts indexed by key.
     """
     commands = [['LIST_OF_REFERENCES', 'NUMBER SOURCE']]
-    for key, text in sorted(references.items()):
+    for key, text in references.items():
         text = ' '.join(text.split())
         if '!' in text or "' " in text:
             raise DatabaseExportError(f"The text of the reference {key} cannot be written to a TDB because it contains ! or ' before a space: {text!r}")
         if "'" in text:
-            message = f"the text of the reference {key} contains ', where Thermo-Calc's LIST_REFERENCES ends the text and stops reading the reference list: {text!r}"
-            if if_incompatible in ('fix', 'raise'):
-                raise DatabaseExportError(message[0].upper() + message[1:])
-            elif if_incompatible == 'warn':
-                warnings.warn(f'Ignoring that {message}')
-        first_word, *words = f"'{text}'".split(' ')
-        lines = [f' {_reference_key(key)} {first_word}']
-        for word in words:
-            # A line that starts with $ is a comment
-            if len(lines[-1]) + 1 + len(word) > linewidth and not word.startswith('$'):
-                lines.append('   ' + word)
-            else:
-                lines[-1] += ' ' + word
+            TCPrinter(if_incompatible)._incompatible(f"The text of the reference {key} contains ', which ends the text for some TDB readers: {text!r}")
+        lines = reflow_text(f" {_reference_key(key)} '{text}'", linewidth).split('\n')
         if sum(len(line) + 1 for line in commands[-1] + lines) > _REFERENCE_COMMAND_LENGTH:
             commands.append(['ADD_REFERENCES'])
         commands[-1] += lines
@@ -1082,7 +1077,7 @@ def read_tdb(dbf, fd):
             if tokens[0] in ('ADD_REFERENCES', 'LIST_OF_REFERENCES'):
                 tokens = grammar.parse_string(command)
             elif tokens[0] in ('FUNCTION', 'PARAMETER') and tokens[-1] is not None:
-                tokens[-1] = command.split()[-1]
+                tokens[-1] = command.rstrip()[-len(tokens[-1]):]
             _TDB_PROCESSOR[tokens[0]](dbf, *tokens[1:])
         except ParseException as e:
             context = e.line + '\n' + (" " * (e.column - 1) + "^")
