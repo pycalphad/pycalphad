@@ -4,6 +4,10 @@ Release Notes
 Development
 -----------
 
+Features
+^^^^^^^^
+* Read and write TDB references (:issue:`813`)
+
 Fixes
 ^^^^^
 * Fixes a bug where endmember ``L`` parameters were not counted as ``G`` in the reference energy (:issue:`807`)
