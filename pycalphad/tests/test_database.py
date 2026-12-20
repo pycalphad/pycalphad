@@ -14,7 +14,7 @@ from tinydb import where
 from symengine import Symbol, Piecewise, And, S
 from pycalphad import Database, Model, calculate, variables as v
 from pycalphad.variables import Species
-from pycalphad.io.tdb import expand_keyword, reflow_text, TCPrinter
+from pycalphad.io.tdb import expand_keyword, reflow_text, IfIncompatible, TCPrinter
 from pycalphad.io.tdb import _apply_new_symbol_names, DatabaseExportError
 from pycalphad.io.database import DiffusionModel
 import pycalphad.tests.databases
@@ -96,7 +96,7 @@ def test_export_import(load_database):
 
 def test_bad_kwarg_raises():
     "An invalid keyword argument passed to database export function will raise an exception."
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Possible values are 'warn', 'raise', 'ignore', 'fix'"):
         Database().to_string(fmt='tdb', if_incompatible='invalid_keyword_argument')
 
 def test_roundtrip_nested_powers():
@@ -133,7 +133,7 @@ def test_incompatible_db_raises_error_with_kwarg_raise():
     "Symbol names too long for Thermo-Calc raise error on write with kwarg raise."
     test_dbf = Database.from_string(INVALID_TDB_STR, fmt='tdb')
     with pytest.raises(DatabaseExportError):
-        test_dbf.to_string(fmt='tdb', if_incompatible='raise')
+        test_dbf.to_string(fmt='tdb', if_incompatible=IfIncompatible.RAISE)
 
 def test_incompatible_db_warns_with_kwarg_warn():
     "Symbol names too long for Thermo-Calc warn and write the database as given."
