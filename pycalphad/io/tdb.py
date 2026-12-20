@@ -4,7 +4,7 @@ Thermo-Calc TDB format.
 """
 
 from pyparsing import CaselessKeyword, CharsNotIn, Group
-from pyparsing import LineEnd, MatchFirst, OneOrMore, Optional, SkipTo
+from pyparsing import LineEnd, MatchFirst, OneOrMore, Optional, Regex, SkipTo
 from pyparsing import ZeroOrMore, Suppress, White, Word, alphanums, alphas, nums
 from pyparsing import DelimitedList, ParseException, WordEnd
 import re
@@ -31,6 +31,7 @@ import datetime
 import warnings
 import hashlib
 from copy import deepcopy
+from enum import Enum
 
 
 _AST_OPERATORS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv,
@@ -138,6 +139,13 @@ class TCCommand(CaselessKeyword): #pylint: disable=R0903
                 pass
         raise ParseException(instring, loc, self.errmsg, self)
 
+# A quoted text ends at the first ' that is followed by whitespace or by the end of the command,
+# so a ' inside a word, such as Master's, does not end the quoted text
+_REFERENCE_TOKEN = re.compile(r"'(.*?)'(?!\S)|(\S+)")
+# A line that starts with $ is a comment, so a key cannot start with $
+_REFERENCE_KEY = r"[^\s'!$][^\s'!]*"
+_REFERENCE_COMMAND_LENGTH = 9000
+
 def _tdb_grammar(): #pylint: disable=R0914
     """
     Convenience function for getting the pyparsing grammar of a TDB file.
@@ -148,7 +156,7 @@ def _tdb_grammar(): #pylint: disable=R0914
     ref_phase_name = symbol_name = Word(alphanums+'_-:()/', min=1)
     # species name, e.g., CO2, AL, FE3+
     species_name = Word(alphanums+'+-*/_.', min=1) + Optional(Suppress('%'))
-    reference_key = Word(alphanums+':_-')('reference_key')
+    reference_key = Regex(_REFERENCE_KEY)
     # constituent arrays are colon-delimited
     # each subarray can be comma- or space-delimited
     constituent_array = Group(DelimitedList(Group(OneOrMore(Optional(Suppress(',')) + species_name)), ':'))
@@ -170,7 +178,7 @@ def _tdb_grammar(): #pylint: disable=R0914
     # FUNCTION
     cmd_function = TCCommand('FUNCTION') + symbol_name + \
         func_expr.set_parse_action(_make_piecewise_ast) + \
-        Optional(Suppress(reference_key)) + LineEnd()
+        Optional(reference_key, default=None) + LineEnd()
     # ASSESSED_SYSTEMS
     cmd_ass_sys = TCCommand('ASSESSED_SYSTEMS') + SkipTo(LineEnd())
     # DEFINE_SYSTEM_DEFAULT
@@ -205,7 +213,7 @@ def _tdb_grammar(): #pylint: disable=R0914
         Suppress(',') + constituent_array + \
         Optional(Suppress(';') + int_number, default=0) + \
         Suppress(')') + func_expr.set_parse_action(_make_piecewise_ast) + \
-        Optional(Suppress(reference_key)) + LineEnd()
+        Optional(reference_key, default=None) + LineEnd()
     # ZEROVOLUME_SPECIES
     cmd_zerovolume = TCCommand('ZEROVOLUME_SPECIES') + SkipTo(LineEnd())
     # DIFFUSION
@@ -481,24 +489,47 @@ def _process_reference_state(db, el, refphase, mass, H298, S298):
         'S298': S298,
     }
 
-def _setitem_raise_duplicates(dictionary, key, value):
-    if key in dictionary:
-        raise ValueError("TDB contains duplicate FUNCTION {}".format(key))
-    dictionary[key] = value
+def _process_function(db, name, expr, ref):
+    if name in db.symbols:
+        raise ValueError(f"TDB contains duplicate FUNCTION {name}")
+    db.symbols[name] = expr
+    if ref is not None:
+        db.symbol_references[name] = ref
+
+def _process_references(db, text):
+    """
+    Process the ADD_REFERENCES and LIST_OF_REFERENCES commands.
+    """
+    text = re.sub(r'^(\s*NUMBER\s+SOURCE(?!\S))+', '', text, flags=re.IGNORECASE)
+    words, unread = [], []
+    for match in _REFERENCE_TOKEN.finditer(text):
+        quoted, word = match.groups()
+        if word is not None and "'" not in word:
+            words.append(word)
+            continue
+        if quoted is not None and words:
+            db.references.setdefault(words[0], ' '.join(quoted.split()))
+        if quoted is None or len(words) not in (1, 2):
+            unread.append((words or match[0].split())[0])
+        if quoted is None and word.startswith("'"):
+            break
+        words = []
+    if unread:
+        warnings.warn(f"{len(unread)} reference entries are not a key followed by a quoted text: {', '.join(unread)}")
 
 _TDB_PROCESSOR = {
     'ELEMENT': lambda db, el, ref_phase, mass, h, s: (db.elements.add(el), _process_reference_state(db, el, ref_phase, mass, h, s), _process_species(db, el, [el, 1], 0)),
     'SPECIES': _process_species,
     'TYPE_DEFINITION': lambda db, typechar, line: db._typedefs_queue.append((typechar, line)),
-    'FUNCTION': lambda db, name, sym: _setitem_raise_duplicates(db.symbols, name, sym),
+    'FUNCTION': _process_function,
     'DEFINE_SYSTEM_DEFAULT': _unimplemented,
     'ASSESSED_SYSTEMS': _unimplemented,
     'DEFAULT_COMMAND': _unimplemented,
     'DATABASE_INFORMATION': _unimplemented,
     'VERSION_DATE': _unimplemented,
     'REFERENCE_FILE': _unimplemented,
-    'ADD_REFERENCES': _unimplemented,
-    'LIST_OF_REFERENCES': _unimplemented,
+    'ADD_REFERENCES': _process_references,
+    'LIST_OF_REFERENCES': _process_references,
     'TEMPERATURE_LIMITS': _unimplemented,
     'PHASE': _process_phase,
     'CONSTITUENT': \
@@ -579,28 +610,38 @@ def _limit_string(limit):
     return ',,' if limit is None else ' ' + repr(float(limit))
 
 
+class IfIncompatible(Enum):
+    "Strategy for a database that does not comply with the TDB specification."
+    WARN = 'warn'
+    RAISE = 'raise'
+    IGNORE = 'ignore'
+    FIX = 'fix'
+
+    @classmethod
+    def _missing_(cls, value):
+        raise ValueError(f"{value!r} is not a valid if_incompatible. Possible values are {', '.join(repr(m.value) for m in cls)}.")
+
+    def handle(self, message):
+        "Raise DatabaseExportError(message) for RAISE and FIX, and warn with message for WARN."
+        if self in (IfIncompatible.RAISE, IfIncompatible.FIX):
+            raise DatabaseExportError(message)
+        elif self is IfIncompatible.WARN:
+            warnings.warn(f'Ignoring that {message[0].lower()}{message[1:]}')
+
+
 class TCPrinter(object):
     """
     Prints Thermo-Calc style function expressions.
     """
 
-    def __init__(self, if_incompatible='warn'):
-        if if_incompatible not in ('warn', 'raise', 'ignore', 'fix'):
-            raise ValueError('Incorrect options passed to \'if_incompatible\'. Valid args are \'raise\', \'warn\', or \'fix\'.')
-        self.if_incompatible = if_incompatible
+    def __init__(self, if_incompatible=IfIncompatible.WARN):
+        self.if_incompatible = IfIncompatible(if_incompatible)
 
     def doprint(self, expr):
         if not isinstance(expr, Piecewise):
             # Every TDB expression has temperature limits
             expr = Piecewise((expr, And(v.T >= 1, v.T < 10000)))
         return self._print_Piecewise(expr)
-
-    def _incompatible(self, message):
-        "Apply the if_incompatible strategy to an expression that a TDB cannot hold."
-        if self.if_incompatible in ('fix', 'raise'):
-            raise DatabaseExportError(message)
-        elif self.if_incompatible == 'warn':
-            warnings.warn(f'Ignoring that {message[0].lower()}{message[1:]}')
 
     def _stringify_expr(self, expr):
         if isinstance(expr, Add):
@@ -610,7 +651,7 @@ class TCPrinter(object):
         elif isinstance(expr, Mul):
             factors = sorted(expr.args, key=_factor_rank)
             if [_factor_rank(arg) for arg in factors].count(3) > 1 or any(isinstance(arg, Add) for arg in factors):
-                self._incompatible(f'Products of sums or of two functions cannot be represented in TDB compatibility mode. Got: {expr}')
+                self.if_incompatible.handle(f'Products of sums or of two functions cannot be represented in TDB compatibility mode. Got: {expr}')
             return '*'.join('(' + self._stringify_expr(arg) + ')' if isinstance(arg, Add) else self._stringify_expr(arg)
                             for arg in factors)
         elif isinstance(expr, Pow):
@@ -619,12 +660,12 @@ class TCPrinter(object):
                 return self._print_function('exp', exponent)
             argument = self._stringify_expr(base)
             if not isinstance(base, Symbol):
-                self._incompatible(f'Powers of an expression other than a name cannot be represented in TDB compatibility mode. Got: {expr}')
+                self.if_incompatible.handle(f'Powers of an expression other than a name cannot be represented in TDB compatibility mode. Got: {expr}')
             if isinstance(base, (Add, Mul, Pow)):
                 argument = '( ' + argument + ' )'
             if exponent.is_Number and float(exponent).is_integer():
                 return f'{argument}**({int(float(exponent))})'
-            self._incompatible(f'Non-integer exponents cannot be represented in TDB compatibility mode. Got: {expr}')
+            self.if_incompatible.handle(f'Non-integer exponents cannot be represented in TDB compatibility mode. Got: {expr}')
             return f'{argument}**({self._stringify_expr(exponent)})'
         elif isinstance(expr, log):
             return self._print_function('log', expr.args[0])
@@ -635,8 +676,8 @@ class TCPrinter(object):
 
     def _print_function(self, name, argument):
         if not _is_term(argument):
-            self._incompatible(f'Functions LN and EXP of an expression other than the product of a number, names and one '
-                               f'power cannot be represented in TDB compatibility mode. Got: {name}({argument})')
+            self.if_incompatible.handle(f'Functions LN and EXP of an expression other than the product of a number, names and one '
+                                        f'power cannot be represented in TDB compatibility mode. Got: {name}({argument})')
         return f'{name}({self._stringify_expr(argument)})'
 
     def _print_Piecewise(self, expr):
@@ -668,8 +709,12 @@ def reflow_text(text, linewidth=80):
     """
     output_lines = []
     for line in text.split("\n"):
-        while len(line) > linewidth:
+        # TDB readers count the line width in bytes
+        while len(line.encode()) > linewidth:
             linebreak_idx = line.rfind(" ", 0, linewidth)
+            # Do not break the line before a $, because a line that starts with $ is a comment
+            while linebreak_idx > 2 and (line[linebreak_idx + 1] == "$" or len(line[:linebreak_idx].encode()) > linewidth):
+                linebreak_idx = line.rfind(" ", 0, linebreak_idx)
             # Need to check 2 (rather than zero) because we prepend newlines with 2 characters
             if linebreak_idx <= 2:
                 raise ValueError(f"Unable to reflow the following line of length {len(line)} below the maximum length of {linewidth}: \n{line}")
@@ -693,6 +738,7 @@ def _apply_new_symbol_names(dbf, symbol_name_map):
     """
     # first apply the rename to the keys
     dbf.symbols = {symbol_name_map.get(name, name): expr for name, expr in dbf.symbols.items()}
+    dbf.symbol_references = {symbol_name_map.get(name, name): ref for name, ref in dbf.symbol_references.items()}
     # then propagate through to the symbol SymEngine expression values
     dbf.symbols = {name: S(expr).xreplace({Symbol(s): Symbol(v) for s, v in symbol_name_map.items()}) for name, expr in dbf.symbols.items()}
     # finally propagate through to the parameters
@@ -754,8 +800,33 @@ def _diffusion_command(phase_name, diffusion):
             arguments.append(f'{keyword}={value}' if species is None else f'{keyword}&{species.name}={value}')
     return 'DIFFUSION {} !\n'.format(' '.join(arguments))
 
+def _reference_key(ref):
+    """
+    Return the reference key ref, or raise if a TDB cannot hold it.
+    """
+    if not re.fullmatch(_REFERENCE_KEY, ref):
+        raise DatabaseExportError(f"The reference key {ref!r} cannot be written to a TDB. Reference keys cannot contain whitespace, ' or ! or start with $.")
+    return ref
 
-def write_tdb(dbf, fd, groupby='subsystem', if_incompatible='warn', maxlen=78):
+def _reference_commands(references, linewidth, if_incompatible):
+    """
+    Return the LIST_OF_REFERENCES and ADD_REFERENCES commands for reference texts indexed by key.
+    """
+    commands = [['LIST_OF_REFERENCES', 'NUMBER SOURCE']]
+    for key, text in references.items():
+        text = ' '.join(text.split())
+        if '!' in text or "' " in text:
+            raise DatabaseExportError(f"The text of the reference {key} cannot be written to a TDB because it contains ! or ' before a space: {text!r}")
+        if "'" in text:
+            if_incompatible.handle(f"The text of the reference {key} contains ', which ends the text for some TDB readers: {text!r}")
+        lines = reflow_text(f" {_reference_key(key)} '{text}'", linewidth).split('\n')
+        if sum(len(line) + 1 for line in commands[-1] + lines) > _REFERENCE_COMMAND_LENGTH:
+            commands.append(['ADD_REFERENCES'])
+        commands[-1] += lines
+    return ''.join('\n'.join(command) + '\n !\n' for command in commands)
+
+
+def write_tdb(dbf, fd, groupby='subsystem', if_incompatible=IfIncompatible.WARN, maxlen=78):
     """
     Write a TDB file from a pycalphad Database object.
 
@@ -773,6 +844,7 @@ def write_tdb(dbf, fd, groupby='subsystem', if_incompatible='warn', maxlen=78):
     - Keyword length <= 2000 characters (Thermo-Calc)
     - Element names <= 2 characters (Thermo-Calc)
     - Phase names <= 24 characters (Thermo-Calc)
+    - Apostrophes in reference texts (Thermo-Calc LIST_REFERENCES)
 
     Other TDB compatibility issues required by Thermo-Calc or other software should be reported to the issue tracker.
 
@@ -784,7 +856,7 @@ def write_tdb(dbf, fd, groupby='subsystem', if_incompatible='warn', maxlen=78):
         File descriptor.
     groupby : ['subsystem', 'phase'], optional
         Desired grouping of parameters in the file.
-    if_incompatible : string, optional ['raise', 'warn', 'fix']
+    if_incompatible : IfIncompatible or str, optional ['warn', 'raise', 'ignore', 'fix']
         Strategy if the database does not conform to the most restrictive database specification.
         The 'warn' option (default) will write out the incompatible database with a warning.
         The 'raise' option will raise a DatabaseExportError.
@@ -792,14 +864,11 @@ def write_tdb(dbf, fd, groupby='subsystem', if_incompatible='warn', maxlen=78):
         The 'fix' option will rectify the incompatibilities e.g. through name mangling.
     """
     # Before writing anything, check that the TDB is valid and take the appropriate action if not
-    if if_incompatible not in ('warn', 'raise', 'ignore', 'fix'):
-        raise ValueError('Incorrect options passed to \'if_incompatible\'. Valid args are \'raise\', \'warn\', or \'fix\'.')
+    if_incompatible = IfIncompatible(if_incompatible)
     # Handle function names > 8 characters
     long_function_names = {k for k in dbf.symbols.keys() if len(k) > 8}
     if len(long_function_names) > 0:
-        if if_incompatible == 'raise':
-            raise DatabaseExportError('The following function names are beyond the 8 character TDB limit: {}. Use the keyword argument \'if_incompatible\' to control this behavior.'.format(long_function_names))
-        elif if_incompatible == 'fix':
+        if if_incompatible is IfIncompatible.FIX:
             # if we are going to make changes, make the changes to a copy and leave the original object untouched
             dbf = deepcopy(dbf) # TODO: if we do multiple fixes, we should only copy once
             symbol_name_map = {}
@@ -807,8 +876,8 @@ def write_tdb(dbf, fd, groupby='subsystem', if_incompatible='warn', maxlen=78):
                 hashed_name = 'F' + str(hashlib.md5(name.encode('UTF-8')).hexdigest()).upper()[:7] # this is implictly upper(), but it is explicit here
                 symbol_name_map[name] = hashed_name
             _apply_new_symbol_names(dbf, symbol_name_map)
-        elif if_incompatible == 'warn':
-            warnings.warn('Ignoring that the following function names are beyond the 8 character TDB limit: {}. Use the keyword argument \'if_incompatible\' to control this behavior.'.format(long_function_names))
+        else:
+            if_incompatible.handle(f'The following function names are beyond the 8 character TDB limit: {long_function_names}. Use the keyword argument \'if_incompatible\' to control this behavior.')
 
     # Begin constructing the written database
     writetime = datetime.datetime.now()
@@ -851,6 +920,8 @@ def write_tdb(dbf, fd, groupby='subsystem', if_incompatible='warn', maxlen=78):
     # Write FUNCTION block
     for name, expr in sorted(dbf.symbols.items()):
         expr = TCPrinter(if_incompatible=if_incompatible).doprint(expr).upper()
+        if name in dbf.symbol_references:
+            expr += ' ' + _reference_key(dbf.symbol_references[name])
         output += f"FUNCTION {name.upper()}{expr} !\n"
     output += "\n"
     # Boilerplate code
@@ -945,8 +1016,9 @@ def write_tdb(dbf, fd, groupby='subsystem', if_incompatible='warn', maxlen=78):
     def write_parameter(param):
         constituents = ':'.join([','.join(sorted([i.name.upper() for i in subl]))
                          for subl in param['constituent_array']])
-        # TODO: Handle references
         exprx = TCPrinter(if_incompatible=if_incompatible).doprint(param['parameter']).upper()
+        if param['reference']:
+            exprx += ' ' + _reference_key(param['reference'])
         if param['diffusing_species'] != Species(None):
             ds = "&" + param['diffusing_species'].name
         else:
@@ -967,6 +1039,8 @@ def write_tdb(dbf, fd, groupby='subsystem', if_incompatible='warn', maxlen=78):
             output += write_parameter(param)
     # Reflow text to respect character limit per line
     fd.write(reflow_text(output, linewidth=maxlen))
+    if len(dbf.references) > 0:
+        fd.write('\n' + _reference_commands(dbf.references, maxlen, if_incompatible))
 
 
 def read_tdb(dbf, fd):
@@ -980,12 +1054,12 @@ def read_tdb(dbf, fd):
     fd : file-like
         File descriptor.
     """
-    lines = fd.read().upper()
+    lines = fd.read()
     lines = lines.replace('\t', ' ')
     # Split the string by newlines
     splitlines = lines.split('\n')
     # Remove comments
-    splitlines = [k.split('$', 1)[0] for k in splitlines]
+    splitlines = ['' if k.lstrip().startswith('$') else k for k in splitlines]
     # Remove everything after command delimiter, but keep the delimiter so we can split later
     splitlines = [k.split('!')[0] + ('!' if len(k.split('!')) > 1 else '') for k in splitlines]
     # Combine everything back together
@@ -1007,7 +1081,12 @@ def read_tdb(dbf, fd):
         if len(command) == 0:
             continue
         try:
-            tokens = grammar.parse_string(command)
+            tokens = grammar.parse_string(command.upper())
+            # Reference keys and texts keep their case
+            if tokens[0] in ('ADD_REFERENCES', 'LIST_OF_REFERENCES'):
+                tokens = grammar.parse_string(command)
+            elif tokens[0] in ('FUNCTION', 'PARAMETER') and tokens[-1] is not None:
+                tokens[-1] = command.rstrip()[-len(tokens[-1]):]
             _TDB_PROCESSOR[tokens[0]](dbf, *tokens[1:])
         except ParseException as e:
             context = e.line + '\n' + (" " * (e.column - 1) + "^")
