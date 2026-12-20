@@ -139,7 +139,8 @@ class TCCommand(CaselessKeyword): #pylint: disable=R0903
                 pass
         raise ParseException(instring, loc, self.errmsg, self)
 
-# A quoted text ends at a quote that is followed by whitespace, so an apostrophe in a word does not end it
+# A quoted text ends at the first ' that is followed by whitespace or by the end of the command,
+# so a ' inside a word, such as Master's, does not end the quoted text
 _REFERENCE_TOKEN = re.compile(r"'(.*?)'(?!\S)|(\S+)")
 # A line that starts with $ is a comment, so a key cannot start with $
 _REFERENCE_KEY = r"[^\s'!$][^\s'!]*"
@@ -621,7 +622,7 @@ class IfIncompatible(Enum):
         raise ValueError(f"{value!r} is not a valid if_incompatible. Possible values are {', '.join(repr(m.value) for m in cls)}.")
 
     def handle(self, message):
-        "Raise or warn with message as this strategy requires, for an incompatibility that has no fix."
+        "Raise DatabaseExportError(message) for RAISE and FIX, and warn with message for WARN."
         if self in (IfIncompatible.RAISE, IfIncompatible.FIX):
             raise DatabaseExportError(message)
         elif self is IfIncompatible.WARN:
@@ -711,7 +712,7 @@ def reflow_text(text, linewidth=80):
         # TDB readers count the line width in bytes
         while len(line.encode()) > linewidth:
             linebreak_idx = line.rfind(" ", 0, linewidth)
-            # A break before $ would start a comment line
+            # Do not break the line before a $, because a line that starts with $ is a comment
             while linebreak_idx > 2 and (line[linebreak_idx + 1] == "$" or len(line[:linebreak_idx].encode()) > linewidth):
                 linebreak_idx = line.rfind(" ", 0, linebreak_idx)
             # Need to check 2 (rather than zero) because we prepend newlines with 2 characters
