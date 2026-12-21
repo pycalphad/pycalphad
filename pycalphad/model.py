@@ -889,7 +889,7 @@ class Model(object):
         pure_param_query = (
             (where('phase_name') == self.phase_name) & \
             (where('parameter_order') == 0) & \
-            (where('parameter_type') == "G") & \
+            (where('parameter_type').one_of(('G', 'L'))) & \
             (where('constituent_array').test(self._purity_test))
         )
         phase = dbe.phases[self.phase_name]
@@ -939,8 +939,7 @@ class Model(object):
         param_search = dbe.search
         param_query = (
             (where('phase_name') == self.phase_name) & \
-                ((where('parameter_type') == 'G') |
-                 (where('parameter_type') == 'L')) & \
+                (where('parameter_type').one_of(('G', 'L'))) & \
                 (where('constituent_array').test(self._interaction_test))
             )
         excess_term = self.redlich_kister_sum(phase, param_search, param_query, extensive=True)
@@ -1022,8 +1021,8 @@ class Model(object):
         # This is an optimization to reduce the complexity of the compile-time expression
         expr_cond_pairs = [(sub_tau_neg_tc, curie_temp/afm_factor > v.T),
                            (sub_tau_pos_tc, curie_temp > v.T),
-                           (super_tau_pos_tc, And(curie_temp < v.T, curie_temp > 0)),
-                           (super_tau_neg_tc, And(curie_temp/afm_factor < v.T, curie_temp < 0)),
+                           (super_tau_pos_tc, curie_temp > 0),
+                           (super_tau_neg_tc, curie_temp < 0),
                            (0, True)
                            ]
         g_term = Piecewise(*expr_cond_pairs)
@@ -1102,11 +1101,11 @@ class Model(object):
         super_tau_neel = -(1/D) * ((tau_neel**-7)/21 + (tau_neel**-21)/630 + (tau_neel**-35)/2975 + (tau_neel**-49)/8232)
 
         expr_cond_pairs_curie = [(0, tau_curie <= 0),
-                                 (super_tau_curie, tau_curie > 1),
+                                 (super_tau_curie, v.T >= curie_temp),
                                  (sub_tau_curie, True)
                                 ]
         expr_cond_pairs_neel = [(0, tau_neel <= 0),
-                                (super_tau_neel, tau_neel > 1),
+                                (super_tau_neel, v.T >= neel_temp),
                                 (sub_tau_neel, True)
                                ]
         g_term = Piecewise(*expr_cond_pairs_curie) + Piecewise(*expr_cond_pairs_neel)

@@ -20,6 +20,7 @@ Features
 * A candidate search refines the best grid points of each phase for the starting points, for the global minimum check after each local equilibrium and for mapping, so the starting grid is much coarser. Point equilibria are about 2.5x faster than in 0.12.1, and calculations over a range of conditions use up to 11x less memory (:issue:`805`)
 * ``Equilibrium.sensitivities()`` gives the response of an equilibrium to any condition or model parameter from one decomposition of the equilibrium system. Sensitivities are NaN only for properties that the equilibrium does not determine (:issue:`805`)
 * Mapping of pseudobinary and pseudoternary diagrams and of isopleths between two materials with ``v.Component`` objects, and with any number of axis variables (:issue:`438`, :issue:`805`)
+* Read and write TDB references (:issue:`813`)
 
 Fixes
 ^^^^^
@@ -36,6 +37,10 @@ Fixes
 * ``MU`` of a component by its name is of the component of the basis, as a ``MU`` condition is (:issue:`805`)
 * ``calculate`` with several values of the parameters works with more than one phase (:issue:`805`)
 * A component with an element that is not in the database raises ``ConditionError`` (:issue:`805`)
+* Fixes a bug where endmember ``L`` parameters were not counted as ``G`` in the reference energy (:issue:`807`)
+* Fixes a bug where the IHJ magnetic energy was zero when the temperature was exactly equal to the Curie or Néel temperature (:issue:`809`)
+* Fixes a bug where the full ``DATABASE_INFORMATION`` TDB keyword could not be read. TDB keywords now end only at whitespace (:issue:`228`)
+* Fixes TDB reading and writing of ``EXP`` and ``LN``, temperature limits, and type definitions (:issue:`420`, :issue:`455`)
 
 Documentation
 ^^^^^^^^^^^^^

@@ -1,7 +1,9 @@
 """
 The test_model module contains unit tests for the Model object.
 """
+from importlib.resources import files
 from pycalphad import Database, Model, variables as v, equilibrium
+import pycalphad.tests.databases
 from pycalphad.tests.fixtures import select_database, load_database
 from pycalphad.core.errors import DofError
 from symengine import Piecewise, Symbol
@@ -103,6 +105,17 @@ def test_ordered_phase_keeps_parameters_of_its_disordered_phase(load_database):
     # GALBCC enters only G(BCC_A2,AL:VA;0), the disordered part of B2_BCC
     mod = Model(dbf, ['AL', 'FE', 'VA'], 'B2_BCC', parameters=['GALBCC'])
     assert Symbol('GALBCC') in mod.GM.free_symbols
+
+
+def test_parameter_types_g_and_l_are_the_same():
+    "G and L parameters give the same model, also for endmembers (gh-807)."
+    tdb = files(pycalphad.tests.databases).joinpath("cumg.tdb").read_text()
+    dbf_g = Database(tdb)
+    dbf_l = Database(tdb.replace("PARAMETER G(", "PARAMETER L("))
+    comps = ['CU', 'MG', 'VA']
+    for phase_name in dbf_g.phases:
+        assert Model(dbf_l, comps, phase_name).GM == Model(dbf_g, comps, phase_name).GM
+
 
 def test_detect_pure_vacancy_phases():
     "Detecting a pure vacancy phase"
