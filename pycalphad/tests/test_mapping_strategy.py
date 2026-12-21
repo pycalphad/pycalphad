@@ -1551,6 +1551,23 @@ def test_node_where_a_composition_set_leaves_is_solved_from_the_last_point(load_
     np.testing.assert_allclose([gap[0].points[i].get_property(v.X("NI")) for i in (0, -1)], [0.9054, 0.9958], atol=1e-3)
 
 
+@select_database("FePt-01Fre-orig.tdb")
+def test_composition_sets_of_a_two_phase_zpf_line_of_one_phase_are_the_near_ones_at_its_node(load_database):
+    """
+    In Fe-Pt, L12 (x(PT) = 0.3231), an ordered fcc (0.3771) and L10 (0.3833) meet at 922.07 K. The zpf line of L12 and
+    the ordered fcc comes from below, and its step past the node takes the ordered fcc to L10. The node had the zpf line
+    end on L10, so the exit of L12 and L10 above the node was taken as mapped, and the map had no L12 + L10 field and no
+    node of L12, A1 and L10 at 1070.32 K.
+    """
+    dbf = load_database()
+    conds = {v.P: 101325, v.N: 1, v.T: (900, 1100, 20), v.X("PT"): (0.3, 0.4, 0.05)}
+    strategy = TielineStrategy(dbf, ["FE", "PT", "VA"], ["FCC_4SL"], conds)
+    strategy.add_nodes_from_conditions({v.P: 101325, v.N: 1, v.T: 910, v.X("PT"): 0.35}, Direction.POSITIVE)
+    strategy.do_map()
+    invariants = _invariant_temperatures(strategy)
+    np.testing.assert_allclose([temperature for temperature, _ in invariants], [922.07, 1070.32], atol=1e-2)
+
+
 @select_database("AgY-09Wan.tdb")
 def test_exit_goes_where_the_other_composition_set_of_its_node_is_not_stable(load_database):
     """
