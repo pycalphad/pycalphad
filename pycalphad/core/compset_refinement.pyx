@@ -229,7 +229,9 @@ cdef void fixed_constituents_to_limit(CompositionSetWork csst, double[::1] y) no
     """
     The steps that take the fixed constituents (csst.fixed_constituent) to the lower limit, at any chemical potentials.
     A decrease of a site fraction is y * exp(delta_y / y) (step_site_fractions), so the full step
-    y * ln(MIN_SITE_FRACTION / y) ends at the lower limit.
+    y * ln(MIN_SITE_FRACTION / y) ends at the lower limit. A fixed constituent has no response to a change of the
+    energy either, so its row and column of the inverse phase matrix are zero, not the placeholder of
+    without_fixed_constituents.
     """
     cdef int i
     for i in range(y.shape[0]):
@@ -237,6 +239,8 @@ cdef void fixed_constituents_to_limit(CompositionSetWork csst, double[::1] y) no
             csst.c_G[i] = y[i] * log(MIN_SITE_FRACTION / y[i])
             csst.c_statevars[i, :] = 0
             csst.c_chempots[:, i] = 0
+            csst.full_e_matrix[i, :] = 0
+            csst.full_e_matrix[:, i] = 0
 
 
 @cython.boundscheck(False)
