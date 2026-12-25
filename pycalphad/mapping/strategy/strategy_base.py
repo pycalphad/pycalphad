@@ -102,12 +102,16 @@ class MapStrategy:
         self.axis_vars = [key for key, val in self.conditions.items() if len(np.atleast_1d(val)) > 1]
         self.axis_delta = {var: self.conditions[var][-1] for var in self.axis_vars}
 
-        self.models = kwargs.get('models') or instantiate_models(self.dbf, self.components, self.phases)
+        self.parameters = dict(kwargs.get('parameters') or {})
+        self.models = instantiate_models(self.dbf, self.components, self.phases, model=kwargs.get('models'), parameters=self.parameters)
 
         state_vars = get_state_variables(self.models, self.conditions)
         self.num_potential_condition = len([av for av in self.axis_vars if av in state_vars])
         self.num_fixed_potentials = len([key for key in self.conditions if isinstance(key, (v.IndependentPotential, v.ChemicalPotential)) and key not in self.axis_vars])
-        self.phase_records = kwargs.get('phase_record_factory') or PhaseRecordFactory(self.dbf, self.components, state_vars, self.models)
+        self.phase_records = kwargs.get('phase_record_factory')
+        # Phase records with other parameter values are not shared, so that the points of their other map keep their values
+        if self.phase_records is None or not np.array_equal(self.phase_records.parameter_rows(self.parameters)[0], self.phase_records.param_values):
+            self.phase_records = PhaseRecordFactory(self.dbf, self.components, state_vars, self.models, parameters=self.parameters)
 
         fixed_conditions = {key: value for key, value in self.conditions.items() if key not in self.axis_vars}
         fixed_rows = equilibrium_problem(fixed_conditions, self.phase_records)
@@ -144,18 +148,18 @@ class MapStrategy:
         self.GLOBAL_MIN_PDENS = kwargs.get("GLOBAL_MIN_PDENS", None)
         self.GLOBAL_MIN_TOL = kwargs.get("GLOBAL_MIN_TOL", 1e-4)
 
-    def _constant_kwargs(self):
-        """
-        Creates list of global constants to pass to zpf checks
-        """
-        const_kwargs = {
+    def _submap_kwargs(self):
+        "Keyword arguments of a map of the same system, e.g. a step map of the starting points"
+        return {
+            "models": self.models,
+            "phase_record_factory": self.phase_records,
+            "parameters": self.parameters,
             "DELTA_SCALE": self.DELTA_SCALE,
             "MIN_DELTA_RATIO": self.MIN_DELTA_RATIO,
             "GLOBAL_CHECK_INTERVAL": self.GLOBAL_CHECK_INTERVAL,
             "GLOBAL_MIN_PDENS": self.GLOBAL_MIN_PDENS,
             "GLOBAL_MIN_TOL": self.GLOBAL_MIN_TOL,
             }
-        return const_kwargs
 
     def _ensure_mapped(self):
         """
@@ -237,7 +241,7 @@ class MapStrategy:
 
         Also by default, we force add the node to skip checking if the node is already in the node queue
         """
-        point = point_from_equilibrium(self.dbf, self.components, self.phases, conditions, models=self.models, phase_record_factory=self.phase_records)
+        point = point_from_equilibrium(self.dbf, self.components, self.phases, conditions, models=self.models, phase_record_factory=self.phase_records, parameters=self.parameters)
         if point is None:
             _log.info('Point could not be found from %s', conditions)
             return False
@@ -324,6 +328,8 @@ class MapStrategy:
         """
         Wrapper over iterate to run until finished
         """
+        # A Workspace that shares the phase records can have written other parameter values
+        self.phase_records.update_parameters(self.parameters)
         # If no there are nodes to start the mapping from, then run
         # generate_automatic_starting points to get a set of starting points
         # (the methods to find the starting points are strategy specific)

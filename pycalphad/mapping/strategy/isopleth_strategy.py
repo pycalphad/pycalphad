@@ -84,8 +84,7 @@ class IsoplethStrategy(MapStrategy):
                         conds[av] = 1 - MIN_COMPOSITION
 
                 # Step map
-                map_kwargs = self._constant_kwargs()
-                step = StepStrategy(self.dbf, self.components, self.phases, conds, models=self.models, phase_record_factory=self.phase_records, **map_kwargs)
+                step = StepStrategy(self.dbf, self.components, self.phases, conds, **self._submap_kwargs())
                 step.do_map()
                 self.add_starting_points_from_step(step)
 

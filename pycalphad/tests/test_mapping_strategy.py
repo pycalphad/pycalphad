@@ -5,7 +5,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 import pytest
 
-from pycalphad import binplot, ternplot, Database, Model, variables as v
+from pycalphad import binplot, ternplot, Database, Model, Workspace, variables as v
 from pycalphad.tests.fixtures import select_database, load_database
 from pycalphad.core.utils import instantiate_models, get_state_variables
 from pycalphad.codegen.phase_record_factory import PhaseRecordFactory
@@ -1989,3 +1989,39 @@ def test_liquidus_projection_line_steps_in_the_axis_variable_that_changes_the_mo
     assert [zpf_line.status for zpf_line in downward] == [ZPFState.REACHED_LIMIT]
     assert downward[0].get_var_list(v.T)[-1] < 510
     assert downward[0].get_var_list(v.X(NDCL3))[-1] > 0.5
+
+@select_database("cumg_parameters.tdb")
+def test_mapping_with_parameters(load_database):
+    "Mapping keeps parameters as symbols and maps at their values."
+    dbf = load_database()
+    # CUMG2 (VV0000) 1 kJ/mol more stable than in the database, where the eutectic is at 707.199 K
+    parameters = {'VV0000': -33539.5, 'VV0014': -31626.6}
+    conds = {v.N: 1, v.P: 101325, v.T: (680, 740, 20), v.X('MG'): (0.8, 0.95, 0.05)}
+    strategy = TielineStrategy(dbf, ['CU', 'MG', 'VA'], ['CUMG2', 'HCP_A3', 'LIQUID'], conds, parameters=parameters)
+    strategy.do_map()
+    assert [str(s) for s in strategy.phase_records.param_symbols] == ['VV0000', 'VV0014']
+    eutectic_temperatures = [node.global_conditions[v.T] for node in strategy.node_queue.nodes if len(node.stable_composition_sets) == 3]
+    np.testing.assert_allclose(eutectic_temperatures, [716.520], atol=1e-3)
+
+@select_database("cumg_parameters.tdb")
+def test_mapping_with_workspace_models_and_phase_records(load_database):
+    "Mapping shares the phase records of a Workspace with its parameter values, and maps at its own values."
+    dbf = load_database()
+    comps, phases = ['CU', 'MG', 'VA'], ['CUMG2', 'HCP_A3', 'LIQUID']
+    eq_conds = {v.N: 1, v.P: 101325, v.T: 700, v.X('MG'): 0.9}
+    # CUMG2 (VV0000) 1 kJ/mol more stable than in the database, where the eutectic is at 707.199 K
+    shifted, database_values = {'VV0000': -33539.5, 'VV0014': -31626.6}, {'VV0000': -32539.5, 'VV0014': -31626.6}
+    wks = Workspace(dbf, comps, phases, eq_conds, parameters=shifted)
+    conds = {v.N: 1, v.P: 101325, v.T: (680, 740, 20), v.X('MG'): (0.8, 0.95, 0.05)}
+    strategy = TielineStrategy(dbf, comps, phases, conds, models=wks.models.unwrap(), phase_record_factory=wks.phase_record_factory, parameters=shifted)
+    assert strategy.phase_records is wks.phase_record_factory
+    strategy.add_nodes_from_conditions({v.N: 1, v.P: 101325, v.T: 725, v.X('MG'): 0.9})
+    # Another Workspace on the same phase records writes the database values into them
+    Workspace(dbf, comps, phases, eq_conds, models=wks.models.unwrap(), phase_record_factory=wks.phase_record_factory, parameters=database_values).eq
+    strategy.do_map()
+    eutectic_temperatures = [node.global_conditions[v.T] for node in strategy.node_queue.nodes if len(node.stable_composition_sets) == 3]
+    np.testing.assert_allclose(eutectic_temperatures, [716.520], atol=1e-3)
+    # A map at other values builds its own phase records, so the points of this map keep their values
+    other = TielineStrategy(dbf, comps, phases, conds, models=strategy.models, phase_record_factory=strategy.phase_records, parameters=database_values)
+    assert other.phase_records is not strategy.phase_records
+    np.testing.assert_array_equal(strategy.phase_records.param_values, [-33539.5, -31626.6])

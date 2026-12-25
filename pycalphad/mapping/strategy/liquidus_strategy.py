@@ -108,7 +108,6 @@ class LiquidusStrategy(MapStrategy):
         points. For a ternary liquidus projection, these are the binary invariants, and for a liquidus isotherm, the
         binary liquidus at the temperature of the isotherm.
         """
-        kwargs = dict(models=self.models, phase_record_factory=self.phase_records, **self._constant_kwargs())
         for conds in self._face_conditions():
             axes = [key for key, val in conds.items() if len(np.atleast_1d(val)) > 1]
             if len(axes) == 0:
@@ -117,9 +116,9 @@ class LiquidusStrategy(MapStrategy):
             face_map = self._face_map_cache.get(key)
             if face_map is None:
                 if len(axes) == 1:
-                    face_map = StepStrategy(self.dbf, self.components, self.phases, conds, **kwargs)
+                    face_map = StepStrategy(self.dbf, self.components, self.phases, conds, **self._submap_kwargs())
                 else:
-                    face_map = LiquidusStrategy(self.dbf, self.components, self.phases, conds, liquid_phase_name=self.liquid_phase_name, **kwargs)
+                    face_map = LiquidusStrategy(self.dbf, self.components, self.phases, conds, liquid_phase_name=self.liquid_phase_name, **self._submap_kwargs())
                     face_map._face_map_cache = self._face_map_cache
                 face_map.do_map()
                 self._face_map_cache[key] = face_map
