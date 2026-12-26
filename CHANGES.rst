@@ -1,8 +1,20 @@
 Release Notes
 =============
 
-Development
------------
+0.13.0 (2026-12-25)
+-------------------
+
+PyCalphad 0.13 has a new core for equilibrium calculations with many fixes to the solver and to mapping.
+Point equilibria have significant improvements to correctness and performance, making PyCalphad about 2.5x faster and using much less memory than PyCalphad 0.12.1.
+Conditions can be given for ``v.Component`` objects that are linear combinations of the elements, such as in oxide or chloride systems.
+Mapping now supports pseudobinary and pseudoternary phase diagrams and liquidus projections.
+
+This release contains breaking changes.
+Conditions have no default ``N``, so each set of conditions must include at least one extensive condition, such as ``v.N: 1``.
+Code that uses ``PhaseRecord`` objects or the ``eqsolver``, ``lower_convex_hull``, and ``starting_point`` modules must use the new entry points of the core.
+
+We will use the 0.13.X series of releases to prepare for PyCalphad 1.0.
+Users should expect additional deprecations over the 0.13.X series that will be removed in the 1.0 release.
 
 Breaking changes
 ^^^^^^^^^^^^^^^^
