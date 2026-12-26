@@ -10,7 +10,6 @@ from itertools import chain
 import numpy as np
 from numpy.testing import assert_allclose
 from pycalphad.codegen.phase_record_factory import PhaseRecordFactory
-from pycalphad.core.calculate import _jacobian_from_constraints
 from pycalphad.core.constants import MIN_SITE_FRACTION
 from pycalphad.core.polytope import sample
 from pycalphad.core.utils import instantiate_models
@@ -24,6 +23,20 @@ def test_surface(load_database):
     dbf = load_database()
     calculate(dbf, ['AL', 'CR', 'NI'], 'L12_FCC',
                 T=1273., mode='numpy')
+
+
+@select_database("alzn_mey.tdb")
+def test_grid_points_is_the_number_of_points_between_two_endmembers(load_database):
+    "grid_points=n puts n points between two endmembers, as grid_points=True puts pdens of them."
+    dbf = load_database()
+
+    def points(grid_points):
+        y = calculate(dbf, ['AL', 'ZN'], 'LIQUID', T=300, P=101325, pdens=3, grid_points=grid_points).Y.values
+        y = y.reshape(-1, y.shape[-1])
+        return len(y), len(np.unique(y, axis=0))
+    # Two endmembers, pdens points of the sample of one degree of freedom, then the line between the endmembers
+    assert [points(grid_points) for grid_points in (False, True, 7)] == [(2 + 3, 2 + 3), (2 + 3 + 3, 2 + 3 + 1),
+                                                                        (2 + 3 + 7, 2 + 3 + 7)]
 
 
 @select_database("alcrni.tdb")
@@ -62,13 +75,17 @@ def test_issue116(load_database):
     result_three_values = result_three.GM.values
     np.testing.assert_array_equal(np.squeeze(result_one_values), np.squeeze(result_two_values))
     np.testing.assert_array_equal(np.squeeze(result_one_values), np.squeeze(result_three_values))
-    # N is added automatically
-    assert len(result_one_values.shape) == 3  # N, T, points
+    # N is not a coordinate of calculate(). Only P and T are coordinates.
+    # An explicit N kwarg is ignored (filtered out) and does not add a dimension.
+    assert len(result_one_values.shape) == 2  # T, points
     assert result_one_values.shape[0] == 1
-    assert len(result_two_values.shape) == 4  # N, P, T, points
-    assert result_two_values.shape[:3] == (1, 1, 1)
-    assert len(result_three_values.shape) == 4  # N, P, T, points
-    assert result_three_values.shape[:3] == (1, 1, 1)
+    assert len(result_two_values.shape) == 3  # P, T, points
+    assert result_two_values.shape[:2] == (1, 1)
+    assert len(result_three_values.shape) == 3  # P, T, points (N ignored)
+    assert result_three_values.shape[:2] == (1, 1)
+    # N is not a coordinate of the calculate() output
+    assert 'N' not in result_one.coords
+    assert 'N' not in result_three.coords
 
     # NOT passing temperature when temperature is required by the Model raises
     with pytest.raises(ConditionError):
@@ -106,8 +123,8 @@ def test_calculate_with_parameters_vectorized(load_database):
                   'VV0010': [20468.91829601273, 21240.0], 'VV0011': [19601.617855958328, 14321.1],
                   'VV0012': [-4546.9325861738, -4923.18], 'VV0013': [-1640.6354331231278, -1962.8],
                   'VV0014': [-35682.950005357634, -31626.6]}
-    res = calculate(dbf, ['CU', 'MG'], ['HCP_A3'], parameters=parameters, T=743.15, P=1e5)
-    res_noparams = calculate(dbf, ['CU', 'MG'], ['HCP_A3'], parameters=None, T=743.15, P=1e5)
+    res = calculate(dbf, ['CU', 'MG'], ['HCP_A3', 'LIQUID'], parameters=parameters, T=743.15, P=1e5)
+    res_noparams = calculate(dbf, ['CU', 'MG'], ['HCP_A3', 'LIQUID'], parameters=None, T=743.15, P=1e5)
     param_values = []
     for symbol in sorted(parameters.keys()):
         param_values.append(parameters[symbol])
@@ -115,6 +132,19 @@ def test_calculate_with_parameters_vectorized(load_database):
     assert all(res['param_symbols'] == sorted([str(x) for x in parameters.keys()]))
     assert_allclose(np.squeeze(res['param_values'].values), param_values)
     assert_allclose(res.GM.isel(samples=1).values, res_noparams.GM.values)
+
+
+@select_database("al_parameter.tdb")
+def test_calculate_raises_for_parameters_that_the_phase_records_do_not_take(load_database):
+    "Calculate with phase records raises for parameters that the phase records were not built with."
+    dbf = load_database()
+    models = {'FCC_A1': Model(dbf, ['AL'], 'FCC_A1', parameters=['VV0000'])}
+    prf = PhaseRecordFactory(dbf, ['AL'], [v.P, v.T], models, parameters={'VV0000': 20000})
+    kwargs = dict(phase_records=prf, model=models, P=101325, T=500, points=np.array([[1.0]]))
+    assert_allclose(calculate(dbf, ['AL'], 'FCC_A1', **kwargs).GM.squeeze(), 20000.0)
+    assert_allclose(calculate(dbf, ['AL'], 'FCC_A1', parameters={'VV0000': 10000}, **kwargs).GM.squeeze(), 10000.0)
+    with pytest.raises(ValueError):
+        calculate(dbf, ['AL'], 'FCC_A1', parameters={'VV0001': 10000}, **kwargs)
 
 
 @select_database("alcrni.tdb")
@@ -260,7 +290,7 @@ def test_charged_phase_with_va_and_multiple_cation_charges(load_database):
     from the site fraction order used for points columns (... VA < V_POS2 <
     V_POS3), so charges assigned by species order ended up on the wrong columns
     and the sampled pseudo-endmembers violated charge balance, tripping the
-    feasibility assert in _sample_phase_constitution.
+    feasibility assert of the sampling.
     """
     dbf = load_database()
     # Site fraction (column) order: TI, TI_POS2, TI_POS3, V, VA, V_POS2, V_POS3 | O_NEG2, VA
@@ -439,15 +469,12 @@ def test_calculate_raises_if_no_feasible_points_exist():
     # SPINEL phase cannot charge balance, so even though it contains ZR, O, and VA, it must be suspended
     # as it is the only active phase, there will be no points and should raise
     with pytest.raises(ConditionError):
-        grid = calculate(dbf, ["O", "ZR", "VA"], ["SPINEL"], P=1e5, T=1000, fake_points=False, to_xarray=False)
+        grid = calculate(dbf, ["O", "ZR", "VA"], ["SPINEL"], P=1e5, T=1000, to_xarray=False)
     # SPINEL is filtered out before sampling (no warning), and GAS provides points
     with warnings.catch_warnings():
         warnings.simplefilter("error", UserWarning)
-        grid = calculate(dbf, ["O", "ZR", "VA"], ["GAS", "SPINEL"], P=1e5, T=1000, fake_points=False, to_xarray=False)
+        grid = calculate(dbf, ["O", "ZR", "VA"], ["GAS", "SPINEL"], P=1e5, T=1000, to_xarray=False)
     assert "SPINEL" not in set(grid.Phase.ravel())
-    # SPINEL is filtered out, so there are no active phases regardless of fake_points
-    with pytest.raises(ConditionError):
-        grid = calculate(dbf, ["O", "ZR", "VA"], ["SPINEL"], P=1e5, T=1000, fake_points=True, to_xarray=False)
 
 
 def test_calculate_raises_correctly_when_charged_phases_cannot_charge_balance():
@@ -472,19 +499,16 @@ def test_calculate_raises_correctly_when_charged_phases_cannot_charge_balance():
     dbf = Database(TDB)
 
     # Gas can always charge balance, all is well
-    grid = calculate(dbf, ["AL", "ZR", "VA"], ["GAS"], P=1e5, T=1000, fake_points=False, to_xarray=False)
+    grid = calculate(dbf, ["AL", "ZR", "VA"], ["GAS"], P=1e5, T=1000, to_xarray=False)
     # SPINEL cannot charge balance without a negative ion.
     # As it is the only active phase, there will be no points and should raise.
     with pytest.raises(ConditionError):
-        grid = calculate(dbf, ["AL", "ZR", "VA"], ["SPINEL"], P=1e5, T=1000, fake_points=False, to_xarray=False)
+        grid = calculate(dbf, ["AL", "ZR", "VA"], ["SPINEL"], P=1e5, T=1000, to_xarray=False)
     # SPINEL is filtered out before sampling (no warning), and GAS provides points
     with warnings.catch_warnings():
         warnings.simplefilter("error", UserWarning)
-        grid = calculate(dbf, ["AL", "ZR", "VA"], ["GAS", "SPINEL"], P=1e5, T=1000, fake_points=False, to_xarray=False)
+        grid = calculate(dbf, ["AL", "ZR", "VA"], ["GAS", "SPINEL"], P=1e5, T=1000, to_xarray=False)
     assert "SPINEL" not in set(grid.Phase.ravel())
-    # SPINEL is filtered out, so there are no active phases regardless of fake_points
-    with pytest.raises(ConditionError):
-        grid = calculate(dbf, ["AL", "ZR", "VA"], ["SPINEL"], P=1e5, T=1000, fake_points=True, to_xarray=False)
 
 
 def test_calculate_produces_no_infeasible_points_for_charged_phase():
@@ -516,8 +540,14 @@ def test_calculate_produces_no_infeasible_points_for_charged_phase():
 
     # When failing, this tends to produce constraint violations where the second sublattice (Al+3, Mg+2, Va) does not mass balance
     num_points = 2
-    model_constraints = model.get_internal_constraints()
-    constraint_jac, constraint_rhs = _jacobian_from_constraints(model_constraints, model.site_fractions)
+    phase_record = PhaseRecordFactory(dbf, comps, {v.N: 1, v.P: 101325, v.T: 1000}, {phase_name: model})[phase_name]
+    num_statevars, num_dof = phase_record.num_statevars, phase_record.phase_dof
+    # The internal constraints are linear in the site fractions
+    origin = np.concatenate([np.ones(num_statevars), np.zeros(num_dof)])
+    jac, values = np.zeros((phase_record.num_internal_cons, num_statevars + num_dof)), np.zeros(phase_record.num_internal_cons)
+    phase_record.internal_cons_jac(jac, origin)
+    phase_record.internal_cons_func(values, origin)
+    constraint_jac, constraint_rhs = jac[:, num_statevars:], -values
     extra_points = sample(num_points, np.full(constraint_jac.shape[1], MIN_SITE_FRACTION), np.ones(constraint_jac.shape[1]), A2=constraint_jac, b2=constraint_rhs)
     print(f"extra_points: {extra_points}")
     constraints_for_points = np.abs(constraint_jac.dot(extra_points.T).T)
@@ -542,3 +572,17 @@ def test_calculate_dof_state_variable_width_matches_phase_record(load_database):
     # Leading dims are the supplied state variables (N, T); trailing dim is 'points'.
     n_statevar_dims = res.GM.values.ndim - 1
     assert n_statevar_dims == prf["LIQUID"].num_statevars == len(prf.state_variables)
+
+
+@select_database("alzn_mey.tdb")
+def test_calculate_with_phase_records_made_without_parameters(load_database):
+    "Phase records made with parameters=None give the energies of the database parameters (gh-284)."
+    dbf = load_database()
+    comps = ['AL', 'ZN', 'VA']
+    models = instantiate_models(dbf, comps, ['LIQUID'])
+    phase_records = PhaseRecordFactory(dbf, comps, [v.P, v.T], models, parameters=None)
+    points = np.array([[0.3, 0.7], [0.6, 0.4]])
+    values = calculate(dbf, comps, 'LIQUID', P=101325, T=600, points=points, phase_records=phase_records, model=models)
+    expected = calculate(dbf, comps, 'LIQUID', P=101325, T=600, points=points)
+    assert_allclose(values.GM.values, expected.GM.values)
+

@@ -2,10 +2,12 @@
 The utils test module contains tests for pycalphad utilities.
 """
 
+import numpy as np
 import pytest
 from importlib.resources import files
 from pycalphad import Database, Model
-from pycalphad.core.utils import filter_phases, unpack_species, instantiate_models, generate_symmetric_group
+from pycalphad.core.utils import filter_phases, unpack_species, instantiate_models, generate_symmetric_group, \
+    potential_sum
 import pycalphad.tests.databases
 from pycalphad.tests.fixtures import select_database, load_database
 
@@ -528,3 +530,13 @@ def test_filter_ordered_disordered_phases_with_unmatched_constituents():
     comps = ['D', 'VA']
     for disordered, ordered in (('BCC_A2', 'BCC_B2'), ('FCC_A1', 'FCC_L12')):
         assert filter_phases(dbf_d_superset, unpack_species(dbf_d_superset, comps), [disordered, ordered]) == [disordered]
+
+
+def test_potential_sum_of_an_absent_element():
+    """
+    The term of an absent element, MU(MG) = -inf in Cu-Mg at X(MG) = 0 and 600 K, is zero for the amount of Mg at the
+    lower limit of the site fractions, and -inf for the amounts of CUMG2.
+    """
+    chemical_potentials = np.array([-95686.13718832, -np.inf])
+    assert potential_sum(chemical_potentials, [1 - 1e-14, 1e-14]) == -95686.13718832 * (1 - 1e-14)
+    assert potential_sum(chemical_potentials, [1 / 3, 2 / 3]) == -np.inf

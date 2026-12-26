@@ -4,7 +4,8 @@ from typing import Dict, Union, List, Optional
 from symengine import Basic, Mul, Pow, S
 import pycalphad.variables as v
 from pycalphad.core.composition_set import CompositionSet
-from pycalphad.core.solver import Solver
+from pycalphad.core.condition_rows import equilibrium_problem
+from pycalphad.core.equilibrium_system import Equilibrium
 from pycalphad.property_framework.types import ComputableProperty, JanssonDerivativeDeltas, \
     DifferentiableComputableProperty, ConditionableComputableProperty
 from pycalphad.property_framework import units
@@ -69,11 +70,19 @@ class ModelComputedProperty(object):
         else:
             return None
 
+    def _is_molar(self) -> bool:
+        "Whether the property is per mole of atoms, by its units (as in units.py)."
+        return '/ mol' in str(self.implementation_units)
+
     def compute_property(self, compsets: List[CompositionSet], cur_conds: Dict[str, float], chemical_potentials: npt.ArrayLike) -> npt.ArrayLike:
         if len(compsets) == 0:
             return np.nan
         if self.phase_name is None:
-            return np.sum([compset.NP*self._compute_per_phase_property(compset, cur_conds) for compset in compsets])
+            result = np.sum([compset.NP*self._compute_per_phase_property(compset, cur_conds) for compset in compsets])
+            # Per mole of atoms of the system. The system need not have one mole of atoms.
+            if self._is_molar():
+                return result / v.N.compute_property(compsets, cur_conds, chemical_potentials)
+            return result
         else:
             tokens = self.phase_name.split('#')
             phase_name = tokens[0]
@@ -98,6 +107,7 @@ class ModelComputedProperty(object):
 
         # Sundman et al, 2015, Eq. 73
         jansson_derivative = np.nan
+        total = 0.0
         for idx, compset in enumerate(compsets):
             grad_value = grad_values[idx]
             if grad_value is None or (compset.NP == 0 and not (compset.fixed)):
@@ -110,12 +120,17 @@ class ModelComputedProperty(object):
             delta_sitefracs = deltas.delta_sitefracs[idx]
 
             if self.phase_name is None:
+                total += compset.NP * func_value
                 jansson_derivative += deltas.delta_phase_amounts[idx] * func_value
                 jansson_derivative += compset.NP * np.dot(deltas.delta_statevars, grad_value[:len(state_variables)])
                 jansson_derivative += compset.NP * np.dot(delta_sitefracs, grad_value[len(state_variables):])
             else:
                 jansson_derivative += np.dot(deltas.delta_statevars, grad_value[:len(state_variables)])
                 jansson_derivative += np.dot(delta_sitefracs, grad_value[len(state_variables):])
+        if self.phase_name is None and self._is_molar():
+            # Per mole of atoms of the system, by the quotient rule, because the moles of the system can change too
+            moles = v.N.compute_property(compsets, cur_conds, chemical_potentials)
+            jansson_derivative = (jansson_derivative - total / moles * np.sum(deltas.delta_phase_amounts)) / moles
         return jansson_derivative
 
     def _compute_per_phase_property(self, compset: CompositionSet, cur_conds: Dict[str, float]) -> float:
@@ -195,6 +210,16 @@ class LinearCombination:
     def shape(self):
         return tuple()
 
+    def coefficients(self, phase_record):
+        "Coefficients of the numerator and of the denominator over the nonvacant elements (v.MolesRatio.coefficients)."
+        numerator = 0.0
+        for symbol, coef in zip(self.symbols[:-1], self.coefs[:-1]):
+            moles, moles_of_all = symbol.coefficients(phase_record)
+            numerator = numerator + coef * moles
+        # The constant term multiplies the sum of the mole fractions, which is one
+        numerator = numerator + self.coefs[-1] * moles_of_all
+        return numerator, moles_of_all if self.denominator == S.One else self.denominator.coefficients(phase_record)[0]
+
     def compute_property(self, compsets: List[CompositionSet], cur_conds: Dict[str, float], chemical_potentials: npt.ArrayLike) -> npt.ArrayLike:
         result = 0.0
         for symbol, coef in zip(self.symbols, self.coefs):
@@ -234,6 +259,9 @@ def as_property(inp: Union[str, Basic, ComputableProperty]) -> ComputablePropert
     prop = getattr(v, specified_prop, None)
     if prop is None:
         prop = ModelComputedProperty
+    if isinstance(prop, v.Moles) and begin_parens != end_parens:
+        # N and B are the moles and the mass of the system. With arguments, they are those of a component.
+        prop = v.Mass if isinstance(prop, v.Mass) else v.Moles
     if begin_parens != end_parens:
         specified_args = tuple(x.strip() for x in inp[begin_parens+1:end_parens].split(','))
         if not isinstance(prop, type):
@@ -243,11 +271,47 @@ def as_property(inp: Union[str, Basic, ComputableProperty]) -> ComputablePropert
                 prop_instance = prop(*(specified_args))
             else:
                 prop_instance = prop(*((specified_prop,)+specified_args))
+    elif isinstance(prop, type) and issubclass(prop, v.Moles):
+        # Moles and Mass without arguments are those of the system (v.N, v.B)
+        prop_instance = prop()
+    elif isinstance(prop, type):
+        prop_instance = prop(specified_prop)
     else:
-        if isinstance(prop, type):
-            prop = prop(specified_prop)
         prop_instance = prop
     return prop_instance
+
+def jansson_deltas(deltas):
+    """
+    The JanssonDerivativeDeltas of each column of the changes of the chemical potentials, state variables, amounts and
+    site fractions.
+    """
+    delta_chemical_potentials, delta_statevars, delta_phase_amounts, delta_site_fractions = deltas
+    return [JanssonDerivativeDeltas(delta_chemical_potentials=delta_chemical_potentials[:, k],
+                                    delta_statevars=delta_statevars[:, k],
+                                    delta_phase_amounts=delta_phase_amounts[:, k],
+                                    delta_sitefracs=[delta_y[:, k] for delta_y in delta_site_fractions],
+                                    delta_parameters=None)
+            for k in range(delta_chemical_potentials.shape[1])]
+
+
+def determined(prop, sensitivities, compsets, cur_conds, chemical_potentials):
+    "Whether the equilibrium of the sensitivities determines the differentiable property `prop`."
+    if sensitivities.null_space.shape[0] == 0:
+        return True
+    return sensitivities.determines([prop.jansson_derivative(compsets, cur_conds, chemical_potentials, deltas)
+                                     for deltas in jansson_deltas(sensitivities.of_unknowns())])
+
+
+def parameter_sensitivities(equilibrium):
+    """
+    The derivatives of the chemical potentials, state variables, amounts and site fractions of a current Equilibrium with
+    respect to the parameters of its phase records (EquilibriumSensitivities.of_parameters), with the derivatives of the
+    energies from the sources of the phase records.
+    """
+    gradients, hessians = zip(*(compset.phase_record.parameter_derivatives(compset.dof)
+                                for compset in equilibrium.composition_sets))
+    return equilibrium.sensitivities().of_parameters(list(gradients), list(hessians))
+
 
 class JanssonDerivative:
     def __init__(self, numerator: DifferentiableComputableProperty, denominator: ConditionableComputableProperty):
@@ -255,8 +319,8 @@ class JanssonDerivative:
         if not isinstance(self.numerator, DifferentiableComputableProperty):
             raise TypeError(f'{self.numerator} is not a differentiable property')
         self.denominator = as_property(denominator)
-        if not isinstance(self.denominator, ConditionableComputableProperty) or \
-                getattr(self.denominator, 'phase_name', None) is not None:
+        phase_local = getattr(self.denominator, 'phase_name', None) is not None
+        if not isinstance(self.denominator, v.StateVariable) or phase_local:
             raise TypeError(f'{self.denominator} cannot be used in the denominator of a Jansson derivative')
 
     @property
@@ -300,12 +364,15 @@ class JanssonDerivative:
     def compute_property(self, compsets, cur_conds, chemical_potentials):
         if len(compsets) == 0:
             return np.nan
-        solver = Solver()
-        spec = solver.get_system_spec(compsets, cur_conds)
-        state = spec.get_new_state(compsets)
-        state.chemical_potentials[:] = chemical_potentials
-        state.recompute(spec)
-        deltas = self.denominator.jansson_deltas(spec, state)
+        problem = equilibrium_problem(cur_conds, compsets[0].phase_record)
+        sensitivities = Equilibrium(list(compsets), problem, chemical_potentials, True).sensitivities()
+        delta_chemical_potentials, delta_statevars, delta_phase_amounts, delta_sitefracs = \
+            sensitivities.of_condition(str(self.denominator))
+        deltas = JanssonDerivativeDeltas(delta_chemical_potentials=delta_chemical_potentials,
+                                         delta_statevars=delta_statevars, delta_phase_amounts=delta_phase_amounts,
+                                         delta_sitefracs=delta_sitefracs, delta_parameters=None)
+        if not determined(self.numerator, sensitivities, compsets, cur_conds, chemical_potentials):
+            return np.nan
         return self.numerator.jansson_derivative(compsets, cur_conds, chemical_potentials, deltas)
 
     def __str__(self):

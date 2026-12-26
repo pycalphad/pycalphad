@@ -4,16 +4,52 @@ Release Notes
 Development
 -----------
 
+Breaking changes
+^^^^^^^^^^^^^^^^
+* ``N`` is no longer a state variable of ``PhaseRecord`` and ``CompositionSet``, and there is no default ``N`` condition. Conditions need at least one extensive condition (``N``, ``N(c)``, ``B`` or ``B(c)``), and the results of ``calculate`` have no ``N`` dimension (:issue:`695`, :issue:`805`)
+* The chemical potential of an element with no amount is ``-inf`` (:issue:`279`, :issue:`805`)
+* ``PhaseRecord`` objects are made by a phase record source, such as ``PhaseRecordFactory``, and have no ``mass_obj``, ``get_cons_len``, ``internal_cons_hess``, ``phase_local_cons_func`` and ``phase_local_cons_jac`` methods. ``calculate`` has no ``fake_points`` argument (:issue:`805`)
+* The ``eqsolver``, ``lower_convex_hull`` and ``starting_point`` modules are replaced by the entry points ``refine``, ``local_equilibrium``, ``find_candidates``, ``global_equilibrium`` and ``global_equilibria`` (:issue:`805`)
+* ``Solver``, ``map_binary``, and a list of species as components (more components than elements) are deprecated (:issue:`805`)
+* ``SolverBase`` and the ``solver`` argument of ``equilibrium`` and ``Workspace`` are removed. ``equilibrium`` and ``Solver`` raise ``TypeError`` for an unknown argument (:issue:`805`)
+
 Features
 ^^^^^^^^
+* Component bases with ``v.Component`` objects, which are linear combinations of the elements, for example ``AO2``, ``B2O3`` and ``O2``. Conditions and outputs are of the components of the basis (:issue:`692`, :issue:`805`)
+* New conditions and properties: ``N`` other than one and ``N(c)`` (:issue:`695`), ``B``, ``B(c)`` and ``Mass(c)`` (:issue:`696`), ``MU(c)`` of a component of several elements, and fractions of components in a phase, for example for para-equilibrium (:issue:`805`)
+* A candidate search refines the best grid points of each phase for the starting points, for the global minimum check after each local equilibrium and for mapping, so the starting grid is much coarser. Point equilibria are about 2.5x faster than in 0.12.1, and calculations over a range of conditions use up to 11x less memory (:issue:`805`)
+* ``Equilibrium.sensitivities()`` gives the response of an equilibrium to any condition or model parameter from one decomposition of the equilibrium system. Sensitivities are NaN only for properties that the equilibrium does not determine (:issue:`805`)
+* Mapping of pseudobinary and pseudoternary diagrams and of isopleths between two materials with ``v.Component`` objects, and with any number of axis variables (:issue:`438`, :issue:`805`)
 * Read and write TDB references (:issue:`813`)
 
 Fixes
 ^^^^^
+* Solver fixes (:issue:`805`):
+
+  * A component with no amount is absent, not dilute, so calculations on the edges of composition space work without a change of the components (:issue:`279`)
+  * Negative curvature, in a spinodal or between ordered and disordered configurations, is reflected so that each Newton step goes down, and a local equilibrium leaves saddle points (:issue:`670`, :issue:`746`)
+  * The solver converges on the residuals of the conditions, and needs converged chemical potentials while the residual of the amounts still decreases (:issue:`766`)
+  * Starting points of ordered phases from their disordered configurations (:issue:`762`)
+  * Composition sets leave where their amounts would go below zero, candidates enter by the ratio test at the limit of the Gibbs phase rule, and a chemical potential condition of one element is met by a search on its mole fraction
+
+* Mapping fixes: lines end where their regions end (at a pure component, where two phases reach one composition, at an axis limit or at a critical point), and the global minimum check finds ordered phases (:issue:`805`)
+* ``extract_parameters`` takes ``None`` as no parameters (:issue:`284`)
+* ``MU`` of a component by its name is of the component of the basis, as a ``MU`` condition is (:issue:`805`)
+* ``calculate`` with several values of the parameters works with more than one phase (:issue:`805`)
+* A component with an element that is not in the database raises ``ConditionError`` (:issue:`805`)
 * Fixes a bug where endmember ``L`` parameters were not counted as ``G`` in the reference energy (:issue:`807`)
 * Fixes a bug where the IHJ magnetic energy was zero when the temperature was exactly equal to the Curie or Néel temperature (:issue:`809`)
 * Fixes a bug where the full ``DATABASE_INFORMATION`` TDB keyword could not be read. TDB keywords now end only at whitespace (:issue:`228`)
 * Fixes TDB reading and writing of ``EXP`` and ``LN``, temperature limits, and type definitions (:issue:`420`, :issue:`455`)
+
+Documentation
+^^^^^^^^^^^^^
+* Mapping examples with ``v.Component`` objects: the KCl-NdCl3 pseudobinary, the KCl-LiCl-NdCl3 pseudoternary and the isopleth from Fe-18Cr-8Ni to Ni-20Cr, which uses the iron database of Hallstedt (2017). A binary example of Cu-O with MQMQA liquids (:issue:`805`)
+
+Maintenance
+^^^^^^^^^^^
+* A new core with a few entry points over ``PhaseRecord``, ``CompositionSet``, ``EquilibriumProblem``, ``Grid``, ``Equilibrium`` and ``EquilibriumSensitivities``. Every condition is a row of the equilibrium system, grids and their energies are kept between calculations, the results do not depend on earlier calculations or on threads, and the refinement of a composition set runs without the GIL (:issue:`805`)
+* The internal names of the core follow the definitions of elements, components, species and constituents (:issue:`226`)
 
 0.12.1 (2026-12-15)
 -------------------

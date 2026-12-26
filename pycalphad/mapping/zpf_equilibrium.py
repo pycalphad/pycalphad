@@ -3,19 +3,76 @@ import logging
 
 import numpy as np
 
-from pycalphad import calculate, variables as v
-from pycalphad.core.solver import Solver
+from pycalphad import variables as v
+from pycalphad.core.grid import Grid
+from pycalphad.core.sampling import point_sample, sample_phase_record
+from pycalphad.core.utils import potential_sum
+from pycalphad.core.minimizer import local_equilibrium
 from pycalphad.core.composition_set import CompositionSet
-from pycalphad.property_framework.metaproperties import DormantPhase
-from pycalphad.core.constants import COMP_DIFFERENCE_TOL
+from pycalphad.core.condition_rows import equilibrium_problem
+from pycalphad.core.problem import EquilibriumProblem
+from pycalphad.core.global_minimization import find_candidates, same_state
+from pycalphad.core.compset_refinement import refine
+from pycalphad.core.constants import STARTING_GRID_DENSITY, STARTING_GRID_LINE_POINTS
+from pycalphad.core.constants import MIN_DRIVING_FORCE
 from pycalphad.property_framework.computed_property import JanssonDerivative
 
-from pycalphad.mapping.primitives import Node, Point
+from pycalphad.mapping.primitives import Node, Point, NEAR_STATE_TOL
 import pycalphad.mapping.utils as map_utils
 
 _log = logging.getLogger(__name__)
 
-def update_equilibrium_with_new_conditions(point: Point, new_conditions: dict[v.StateVariable, str], free_var: v.StateVariable = None):
+def _refined_copy(cs: CompositionSet, chemical_potentials, state_variables, problem: EquilibriumProblem = None,
+                  leave_saddle_points: bool = True):
+    """
+    Copy of the composition set at the state variables, at the minimum of G - mu.N that refine finds from its site
+    fractions, and the driving force of that minimum. Without leave_saddle_points, the refinement stops at a saddle
+    point.
+    """
+    copy_cs = CompositionSet(cs.phase_record)
+    copy_cs.update(cs.dof[cs.phase_record.num_statevars:], cs.NP, state_variables)
+    problem = equilibrium_problem({}, cs.phase_record) if problem is None else problem
+    return copy_cs, refine(copy_cs, problem, np.asarray(chemical_potentials, dtype=np.float64), leave_saddle_points)
+
+def _continues(cs: CompositionSet, point: Point, problem: EquilibriumProblem = None):
+    """
+    Whether the state of the composition set continues at the point. Refined at the chemical potentials and state
+    variables of the point, the composition set has the composition and the driving force of a composition set of the
+    point (same_state), or is below the hyperplane of the point, where the global minimum check finds it.
+    The refinement descends only along the gradient, so a state that ends between the two points, as the B2 ordering
+    where it becomes a saddle point above D03, stops at the saddle point and is no state of the point.
+    """
+    phase_record = cs.phase_record
+    problem = equilibrium_problem({}, phase_record) if problem is None else problem
+    chemical_potentials = problem.internal_potentials(np.atleast_1d(np.squeeze(point.chemical_potentials)))
+    state_variables = point.stable_composition_sets[0].dof[:phase_record.num_statevars]
+    moved, driving_force = _refined_copy(cs, chemical_potentials, state_variables, problem, leave_saddle_points=False)
+    if driving_force > MIN_DRIVING_FORCE or same_state(moved, driving_force, list(point.stable_composition_sets),
+                                                       chemical_potentials) is not None:
+        return True
+    _log.info('%s refined at the conditions of the other point is %s, which is not a state of that point', cs, moved)
+    return False
+
+def changed_state(last_point: Point, new_point: Point, problem: EquilibriumProblem = None):
+    """
+    Index of a composition set that the step from last_point to new_point took from one state of its phase to another,
+    or None. The composition sets of the two points are in the same order.
+
+    The state of each composition set of one point continues at the other point (_continues), unless the step crossed a
+    first-order change between two states of one phase, for example the two-phase field of L12 and A1. The solver can
+    take a composition set over such a change with no change in the phases. Two composition sets of one phase that
+    change places, as past a critical point, keep their states.
+    """
+    for i, (before, after) in enumerate(zip(last_point.stable_composition_sets, new_point.stable_composition_sets)):
+        # A phase with fixed site fractions has one state
+        if before.phase_record.phase_dof == before.phase_record.num_internal_cons:
+            continue
+        if not (_continues(before, new_point, problem) and _continues(after, last_point, problem)):
+            return i
+    return None
+
+def update_equilibrium_with_new_conditions(point: Point, new_conditions: dict[v.StateVariable, str], free_vars: list[v.StateVariable] = (),
+                                           problem: EquilibriumProblem = None):
     """
     Update the point with a new set of conditions.
 
@@ -27,9 +84,11 @@ def update_equilibrium_with_new_conditions(point: Point, new_conditions: dict[v.
         The point to update.
     new_conditions : dict[v.StateVariable, str]
         The new set of conditions to apply.
-    free_var : v.StateVariable, optional
-        The variable to free when updating conditions. This is typically required
-        if a fixed composition set is specified, ensuring the Gibbs phase rule is conserved.
+    free_vars : list[v.StateVariable], optional
+        The variables to free when updating conditions, one per fixed composition set,
+        so that the Gibbs phase rule is conserved.
+    problem : EquilibriumProblem, optional
+        The problem of the fixed conditions of the map, for the absent elements (MapStrategy.system_info)
 
     Returns
     -------
@@ -49,52 +108,64 @@ def update_equilibrium_with_new_conditions(point: Point, new_conditions: dict[v.
         new_state_conds = map_utils.get_statevars_array(new_conditions, state_variables)
         cs.update(cs.dof[len(state_variables):], cs.NP, new_state_conds)
 
-    # Remove free variable condition if given - this assumes that Gibbs phase rule will be satisfy if done
-    if free_var is not None:
+    # Remove the conditions on the free variables, which assumes that the Gibbs phase rule holds without them
+    for free_var in free_vars:
         del new_conditions[free_var]
 
     # Keep track of original composition sets (these will be updated with the solver, but the original list will remain even if a phase becomes unstable)
     orig_cs = [cs for cs in comp_sets]
-    try:
-        solver = Solver(remove_metastable=True)
-        results = solver.solve(comp_sets, new_conditions)
-        if not results.converged:
-            return None
-    except Exception:
+    results = local_equilibrium(comp_sets, equilibrium_problem(new_conditions, comp_sets[0].phase_record))
+    comp_sets = results.composition_sets
+    if not results.converged:
         return None
 
-    # Add free variable back
-    if free_var is not None:
+    # Restore the conditions on the free variables, at their values in the new point
+    for free_var in free_vars:
         new_conditions[free_var] = free_var.compute_property(comp_sets, new_conditions, results.chemical_potentials)
 
     new_point = Point(new_conditions, np.array(results.chemical_potentials), [cs for cs in comp_sets if cs.fixed], [cs for cs in comp_sets if not cs.fixed])
     return new_point, orig_cs
 
-def _find_global_min_cs(point: Point, system_info: dict, pdens = 500, tol = 1e-5, num_candidates = 1):
+def _grid(system_info: dict, pdens: int, phases: dict):
     """
-    Finds potential composition set for global min check
+    The grid of the global minimum check, sampled once for each density as the starting grid of an equilibrium
+    calculation under the phase-local conditions of the map (the PhaseConditions `phases` of its problem).
+    """
+    grids = system_info.setdefault("grids", {})
+    if pdens not in grids:
+        phase_records = system_info["phase_records"]
+        grids[pdens] = Grid(phase_records, {name: sample_phase_record(phase_records[name], phases.get(name),
+                                                                      point_sample, STARTING_GRID_LINE_POINTS, pdens)
+                                            for name in phase_records.keys()})
+    return grids[pdens]
 
-    For each possible phase:
-        1. Sample DOF and find CS that maximizes driving force
-        2. Create a DormantPhase with CS and compute driving force with potentials at equilibrium
-            Or check the top N CS that maximizes driving force and compute driving force and take max
-        3. If driving force is positive, then new phase may be stable in when attempting to find a new node
+def _grid_at(system_info: dict, pdens: int, state_variables, phases: dict):
+    """
+    The grid of the global minimum check at the state variables. The grid of the last state variables is kept, because
+    the steps of a map at a fixed temperature, such as an isothermal section, share it.
+    """
+    key = (pdens, tuple(np.asarray(state_variables, dtype=np.float64)))
+    last = system_info.get("grid_at")
+    if last is None or last[0] != key:
+        last = system_info["grid_at"] = (key, _grid(system_info, pdens, phases).at(state_variables))
+    return last[1]
+
+def _find_global_min_cs(point: Point, system_info: dict, pdens = None, tol = 1e-5):
+    """
+    The composition set that an equilibrium calculation would add to the point, if any. The candidates are the grid
+    points of each phase with the largest driving forces, minimized at the chemical potentials of the point
+    (find_candidates).
 
     Parameters
     ----------
     point : Point
         Point to check global min
     system_info : dict
-        Dictionary containing information for pycalphad.calculate
+        Dictionary containing information for pycalphad.calculate, and the absent elements of the map (MapStrategy)
     pdens : int
-        Sampling density
+        Sampling density. By default the sampling density of the starting grid of an equilibrium calculation.
     tol : float
         Tolerance for whether a new CS is considered stable
-    num_candidates : int
-        Number of candidate CS to check driving force
-        To avoid redundant calculations, this will only check driving force
-        for unique phases. So setting this to a high number will not significantly
-        affect performance
 
     Returns
     -------
@@ -104,63 +175,17 @@ def _find_global_min_cs(point: Point, system_info: dict, pdens = 500, tol = 1e-5
 
     None : if no composition set was found below the current chemical potential hyperplane
     """
-    dbf = system_info["dbf"]
-    comps = system_info["comps"]
-    phases = system_info["phases"]
-    models = system_info["models"]
     phase_records = system_info["phase_records"]
-
-    # Get driving force and find index that maximized driving force
-    state_conds = {str(key): point.global_conditions[key] for key in point.global_conditions if map_utils.is_state_variable(key)}
-    samples = calculate(dbf, comps, phases, model=models, phase_records=phase_records, output="GM", to_xarray=False, pdens=pdens, **state_conds)
-    # Since we index y, phase_ids and dGs, we need to make sure they have 
-    # the following shape (where N = number of samples, C = number of components, 
-    # DOF = internal degrees of freedom):
-    # gm - (N,)
-    # x  - (N,C)
-    # y  - (N,DOF)
-    # phase_ids - (N,)
-    # mu - (C,)     mu is from point, so no N
-    # dGs - (N,)
-    # For most systems, these shapes are given after squeezing, however, two special cases exists:
-    # a) Unaries, where C = 1, so squeezing x will give a shape of (N,) and mu will give a scalar
-    # b) Single stoichiometric phase where DOF = 1, so squeezing y will give (N,)
-    #       Sampling a single stoichiometric phase may also give N = 1 as well
-    gm = np.atleast_1d(np.squeeze(samples.GM))
-    # Reshape x to 2D array of (N,C)
-    x = np.reshape(samples.X, (gm.shape[0], -1))
-    # Reshape y to 2D array of (N,DOF)
-    y = np.reshape(samples.Y, (gm.shape[0], -1))
-
-    phase_ids = np.atleast_1d(np.squeeze(samples.Phase))
-    mu = np.atleast_1d(np.squeeze(point.chemical_potentials))
-    dGs = np.dot(x, mu) - gm
-
-    # Get the sample with the largest driving force for each candidate phase
-    # from the top num_candidates samples by driving force.
-    # Avoid sorting the whole list for performance.
-    num_candidates = np.amin([num_candidates, len(dGs)])
-    threshold = np.partition(dGs, -num_candidates)[-num_candidates]
-    top_indices = np.flatnonzero(dGs >= threshold)
-    sorted_indices = top_indices[np.argsort(dGs[top_indices], kind='stable')[::-1]][:num_candidates]
-    sorted_phases = phase_ids[sorted_indices]
-    unique_phases = np.unique(sorted_phases)
-    phase_indices = [np.argmax(sorted_phases == p) for p in unique_phases]
-
+    chemical_potentials = np.array(np.atleast_1d(np.squeeze(point.chemical_potentials)), dtype=np.float64)
+    problem = system_info.get("problem") or equilibrium_problem({}, phase_records)
+    state_variables = map_utils.get_statevars_array(point.global_conditions, phase_records.state_variables)
+    grid = _grid_at(system_info, STARTING_GRID_DENSITY if pdens is None else pdens, state_variables, problem.phases)
+    candidates = find_candidates(list(point.stable_composition_sets), problem, chemical_potentials, grid)
     cs = None
     dG = 0
-    for phi in phase_indices:
-        index = sorted_indices[phi]
-        test_cs = CompositionSet(phase_records[str(phase_ids[index])])
-        # Create numpy array for site fractions. There seems to be some models where
-        # np.squeeze(points.Y) returns a non-writable array. Not sure why, but when it does,
-        # updating the composition set will fail with a ValueError: buffer source array
-        # is read only. Creating a new array for the site fractions seems to fix this issue
-        site_fracs = np.array(y[index][:test_cs.phase_record.phase_dof], dtype=np.float64)
-        test_cs.update(site_fracs, 1.0, map_utils.get_statevars_array(point.global_conditions, test_cs.phase_record.state_variables))
-        dormant_phase = DormantPhase(test_cs, None)
-        test_dg = point.get_property(dormant_phase.driving_force)
-        _log.debug(f"Testing phase {phase_ids[index]} with dG={dGs[index]} -> {test_dg} for global min.")
+    for test_cs in candidates:
+        test_dg = potential_sum(chemical_potentials, test_cs.X) - test_cs.energy
+        _log.debug('Testing phase %s with dG=%s for global min.', test_cs.phase_record.phase_name, test_dg)
         if test_dg > dG:
             dG = test_dg
             cs = test_cs
@@ -169,18 +194,18 @@ def _find_global_min_cs(point: Point, system_info: dict, pdens = 500, tol = 1e-5
     if dG < tol:
         return None
     else:
+        map_utils.update_cs_phase_frac(cs, 1.0)
         return cs, dG
     
-def find_global_min_point(point: Point, system_info: dict, pdens = 500, tol = 1e-5, num_candidates = 1):
+def find_global_min_point(point: Point, system_info: dict, pdens = None, tol = 1e-5):
     """
     Checks global min on current point and attempts to find a new point 
     with a new composition set if current point is not global min
 
-    1. Find potential new composition set for global min
+    1. Find potential new composition set for global min (_find_global_min_cs)
     2. If no composition set is found, then return
     3. If composition set is found, check that the new CS doesn't match
-       with a currently stable CS
-    4. Hope that this works on miscibility gaps
+       with a currently stable CS (_detect_degenerate_phase)
 
     Parameters
     ----------
@@ -192,11 +217,6 @@ def find_global_min_point(point: Point, system_info: dict, pdens = 500, tol = 1e
         Sampling density
     tol : float
         Tolerance for whether a new CS is considered stable
-    num_candidates : int
-        Number of candidate CS to check driving force
-        To avoid redundant calculations, this will only check driving force
-        for unique phases. So setting this to a high number will not significantly
-        affect performance
 
     Returns
     -------
@@ -206,38 +226,32 @@ def find_global_min_point(point: Point, system_info: dict, pdens = 500, tol = 1e
 
     None : if point is global min or global min was unable to be found
     """
-    min_cs_result = _find_global_min_cs(point, system_info, pdens, tol, num_candidates)
+    min_cs_result = _find_global_min_cs(point, system_info, pdens, tol)
     if min_cs_result is None:
         return None
-    else:
-        cs, dG = min_cs_result
-        
-        _log.info(f'Global min potentially detected. {point.stable_phases} + {cs.phase_record.phase_name} ({cs}) with dG = {dG}')
-        if _detect_degenerate_phase(point, cs):
-            new_point = Point(point.global_conditions, point.chemical_potentials, point.fixed_composition_sets, point.free_composition_sets)
-            map_utils.update_cs_phase_frac(cs, 1e-6)
-            new_point._free_composition_sets.append(cs)
-            return new_point
-        else:
-            _log.info('Global min was falsely detected. No global min found')
-            return None
+    cs, dG = min_cs_result
+    _log.info('Global min potentially detected. %s + %s (%s) with dG = %s', point.stable_phases, cs.phase_record.phase_name, cs, dG)
+    if not _detect_degenerate_phase(point.stable_composition_sets, cs):
+        _log.info('Global min was falsely detected. No global min found')
+        return None
+    new_point = Point(point.global_conditions, point.chemical_potentials, point.fixed_composition_sets, point.free_composition_sets)
+    map_utils.update_cs_phase_frac(cs, 1e-6)
+    new_point._free_composition_sets.append(cs)
+    return new_point
 
-def _detect_degenerate_phase(point: Point, new_cs: CompositionSet):
+def _detect_degenerate_phase(comp_sets: list[CompositionSet], new_cs: CompositionSet):
     """
-    Check that the new composition set detected during global min check is truely a new CS
+    Check that the new composition set detected during global min check is truly a new CS, and not a CS of the point
+    with the same phase and site fractions
 
-    1. Check phase name of new CS against original CS list
-    2. If phase name is same, check site fraction constituency between the two CS
-    3. If site fraction constituency is different, run a equilibrium calc between
-       the two CS to see if they merge. (There are some cases where the new CS is just
-       beyond the tolerance for site fraction check, in which solving for equilibrium will
-       fix this. In a sense, we can solve equilibrium for all CS pairs with the same name
-       and skip step 2, but step 2 will avoid just unecessary calculations)
+    The new CS is below the hyperplane of the point, so a CS of the same phase with other site fractions is another
+    state, for example on the other side of a miscibility gap, or the ordered state below a disordered CS at a saddle
+    point.
 
     Parameters
     ----------
-    point : Point
-        Point to compare new composition set against
+    comp_sets : [CompositionSet]
+        Composition sets of the point to compare new composition set against
     new_cs : CompositionSet
         Composition set to compare against the point
 
@@ -248,36 +262,43 @@ def _detect_degenerate_phase(point: Point, new_cs: CompositionSet):
         False if new_cs is the same CS as one already in the point
     """
     num_sv = new_cs.phase_record.num_statevars
-    for cs in point.stable_composition_sets:
+    for cs in comp_sets:
         if new_cs.phase_record.phase_name != cs.phase_record.phase_name:
             continue
 
-        if np.allclose(cs.dof[num_sv:], new_cs.dof[num_sv:], atol=10*COMP_DIFFERENCE_TOL):
+        if np.allclose(cs.dof[num_sv:], new_cs.dof[num_sv:], atol=NEAR_STATE_TOL):
             return False
-
-        ref_cs_copy = CompositionSet(cs.phase_record)
-        ref_cs_copy.update(cs.dof[num_sv:], 1, cs.dof[:num_sv])
-        new_cs_copy = CompositionSet(new_cs.phase_record)
-        new_cs_copy.update(new_cs.dof[num_sv:], 1e-6, new_cs.dof[:num_sv])
-        # Take conditions from current cs (use ref_cs_copy since we set moles to 1) rather than from point.global_conditions
-        # We want the composition conditions to be on the ref_cs_copy. This is sometimes not the case if ref_cs_copy is the zero-fraction phase
-        conds = {key: key.compute_property([ref_cs_copy], point.global_conditions, point.chemical_potentials) for key in point.global_conditions}
-        _log.info(f"Testing free equilibrium with {ref_cs_copy}, {new_cs_copy}")
-        try:
-            solver = Solver(remove_metastable=True)
-            results = solver.solve([ref_cs_copy, new_cs_copy], conds)
-            if not results.converged:
-                return False
-        except Exception:
-            return False
-
-        _log.info(f"Equilibrium: {ref_cs_copy}, {new_cs_copy}")
-        if np.allclose(ref_cs_copy.dof[num_sv:], new_cs_copy.dof[num_sv:], atol=10*COMP_DIFFERENCE_TOL):
-            return False
-
     return True
     
-def create_node_from_different_points(new_point: Point, orig_cs: list[CompositionSet], axis_vars : list[v.StateVariable]):
+def _keep_nearer_cs_on_line(added_cs: CompositionSet, line_cs: list[CompositionSet], last_point: Point):
+    """
+    At a node that adds a CS of a phase of the zpf line, a CS of the line of that phase takes the state of the added CS
+    if that state is nearer to its own state at the last point of the line, and the added CS takes the other state. A
+    solve from a point inside a miscibility gap can end with the two CS at either end of the gap
+
+    Parameters
+    ----------
+    added_cs : CompositionSet
+        CS that the node adds
+    line_cs : [CompositionSet]
+        CS of the zpf line at the node, in the order of last_point.stable_composition_sets
+    last_point : Point
+        Last point of the zpf line, or None (then nothing changes)
+    """
+    last_cs = [] if last_point is None else last_point.stable_composition_sets
+    same_phase = [(cs, last) for cs, last in zip(line_cs, last_cs) if cs.phase_record is added_cs.phase_record]
+    if len(line_cs) != len(last_cs):
+        return
+    for own_cs, last in same_phase:
+        before = np.asarray(last.X)
+        if np.max(np.abs(np.asarray(added_cs.X) - before)) < np.max(np.abs(np.asarray(own_cs.X) - before)):
+            num_sv = own_cs.phase_record.num_statevars
+            own_dof = np.array(own_cs.dof)
+            own_cs.update(added_cs.dof[num_sv:], own_cs.NP, own_dof[:num_sv])
+            added_cs.update(own_dof[num_sv:], 0.0, own_dof[:num_sv])
+            return
+
+def create_node_from_different_points(new_point: Point, orig_cs: list[CompositionSet], axis_vars : list[v.StateVariable], last_point: Point = None):
     """
     Between two points with different composition sets (only 1 different CS)
     Compute the node, freeing up the axis var and solving for it
@@ -293,6 +314,12 @@ def create_node_from_different_points(new_point: Point, orig_cs: list[Compositio
     axis_vars : [v.StateVariable]
         Variables to free when node finding
         One variable per fixed composition set
+    last_point : Point
+        Point that the step to new_point came from, with the composition sets of orig_cs in the same order
+        If a CS was removed, the node is solved from the composition sets of last_point, which were all in equilibrium.
+        The step leaves a CS that is no longer stable in an arbitrary state, which can be the state of another CS
+        If a CS was added to a CS of the same phase, the CS of the two that is nearer to the CS of last_point stays the
+        CS of the zpf line (_keep_nearer_cs_on_line)
 
     Returns
     -------
@@ -317,19 +344,15 @@ def create_node_from_different_points(new_point: Point, orig_cs: list[Compositio
     # Fix the unique CS
     if len(phases_added) == 1:
         fixed_cs = phases_added[0]
-    elif len(phases_removed) == 1:
+    elif last_point is not None:
+        orig_cs = new_cs = copy.deepcopy(last_point.stable_composition_sets)
+        fixed_cs = new_cs[prev_cs.index(phases_removed[0])]
+    else:
         fixed_cs = phases_removed[0]
         new_cs.append(fixed_cs)
 
     fixed_cs.fixed = True
     map_utils.update_cs_phase_frac(fixed_cs, 0.0)
-
-    # Set one free CS to NP=1 if all CS are NP=0
-    if (all(cs.NP == 0.0 for cs in new_cs)):
-        for cs in new_cs:
-            if not cs.fixed:
-                map_utils.update_cs_phase_frac(cs, 1.0)
-                break
 
     # Setup conditions and remove axis variable to free it
     solution_cs = [cs for cs in new_cs]
@@ -338,13 +361,17 @@ def create_node_from_different_points(new_point: Point, orig_cs: list[Compositio
         del new_conditions[av]
 
     # Solve equilibrium with fixed CS
-    try:
-        solver = Solver(remove_metastable=True)
-        results = solver.solve(solution_cs, new_conditions)
-        if not results.converged:
-            return None
-    except Exception:
+    results = local_equilibrium(solution_cs, equilibrium_problem(new_conditions, solution_cs[0].phase_record))
+    solution_cs = results.composition_sets
+    if not results.converged:
         return None
+
+    # Where the fixed CS has the configuration of another CS of its phase, the two are one state at the critical point of
+    # a continuous change, and there is no node
+    if not _detect_degenerate_phase([cs for cs in solution_cs if cs is not fixed_cs], fixed_cs):
+        return None
+
+    _keep_nearer_cs_on_line(fixed_cs, prev_cs if phases_added else [], last_point)
 
     # Add axis var back
     for av in axis_vars:
