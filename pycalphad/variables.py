@@ -815,7 +815,8 @@ class ChemicalPotential(StateVariable):
 
     def jansson_derivative(self, compsets, cur_conds, chemical_potentials, deltas: JanssonDerivativeDeltas):
         "Compute Jansson derivative with self as numerator, with the given deltas"
-        if len(compsets) == 0:
+        # A chemical potential that is not finite, for example the -inf of an absent element, has no derivative
+        if not np.all(np.isfinite(self.compute_property(compsets, cur_conds, chemical_potentials))):
             return np.full(self.shape, np.nan)
         return np.full(self.shape, sum(amount * deltas.delta_chemical_potentials[el]
                                        for el, amount in self._terms(compsets[0].phase_record)))

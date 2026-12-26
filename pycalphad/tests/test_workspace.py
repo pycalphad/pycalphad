@@ -128,6 +128,16 @@ def test_jansson_derivative_binary_temperature(load_database):
     # Checked by finite difference
     assert_allclose(y_dot, -28.775364)
 
+
+@select_database("alzn_mey.tdb")
+def test_jansson_derivatives_of_the_chemical_potential_of_an_absent_element_are_nan(load_database):
+    "The chemical potential of the absent ZN is -inf, so it has no derivatives, and that of AL has derivatives."
+    wks = Workspace(load_database(), ['AL', 'ZN', 'VA'], ['FCC_A1', 'LIQUID'], {v.N: 1, v.P: 1e5, v.T: 600, v.X('ZN'): 0})
+    assert np.isneginf(np.squeeze(wks.get('MU(ZN)')))
+    assert np.all(np.isnan(wks.get('MU(ZN).T', 'MU(ZN).N')))
+    assert np.isfinite(np.squeeze(wks.get('MU(AL).T')))
+
+
 @pytest.mark.solver
 @pytest.mark.parametrize("N", [1.0, 2.0, 5.0])
 @select_database("alzn_mey.tdb")

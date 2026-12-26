@@ -222,6 +222,36 @@ def test_xiong_magnetic_energy(load_database, phase_name, x_ni, temperature, exp
                  expected, mode='sympy')
 
 
+@pytest.mark.parametrize("element", ["FE", "CR"])
+@select_database("crfe_bcc_magnetic.tdb")
+def test_ihj_magnetic_energy_is_continuous_at_critical_temperature(load_database, element):
+    "IHJ magnetic energy is continuous at the Curie (Fe) and Neel (Cr) temperatures (gh-809)."
+    class MagneticModel(Model):
+        contributions = [('mag', 'magnetic_energy')]
+    dbf = load_database()
+    mod = MagneticModel(dbf, [element, 'VA'], 'BCC_A2')
+    endmember = {v.SiteFraction('BCC_A2', 0, element): 1, v.SiteFraction('BCC_A2', 1, 'VA'): 1}
+    critical_temperature = float(mod.TC.xreplace(endmember))
+    energy_below = calculate_output(mod, {v.T: np.nextafter(critical_temperature, 0), **endmember}, 'GM')
+    check_energy(mod, {v.T: critical_temperature, **endmember}, energy_below)
+
+
+@pytest.mark.parametrize("phase_name, element, critical_temperature", [
+    ("FCC_A1", "NI", 633.0),
+    ("BCC_A2", "CR", 311.5),
+])
+@select_database("CrNi-21Hao-3g.tdb")
+def test_xiong_magnetic_heat_capacity_at_critical_temperature(load_database, phase_name, element, critical_temperature):
+    "Xiong magnetic heat capacity at the Curie (Ni) and Neel (Cr) temperatures is the value above them (gh-809)."
+    class MagneticModel(Model):
+        contributions = [('mag', 'magnetic_energy')]
+    dbf = load_database()
+    mod = MagneticModel(dbf, [element, 'VA'], phase_name)
+    endmember = {v.SiteFraction(phase_name, 0, element): 1, v.SiteFraction(phase_name, 1, 'VA'): 1}
+    heat_capacity_above = calculate_output(mod, {v.T: np.nextafter(critical_temperature, np.inf), **endmember}, 'CPM')
+    check_output(mod, {v.T: critical_temperature, **endmember}, 'CPM', heat_capacity_above)
+
+
 # TERNARY TESTS
 @select_database("alcrni.tdb")
 def test_ternary_rkm_solution(load_database):

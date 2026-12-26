@@ -617,7 +617,8 @@ class MapStrategy:
         Given an axis variable and direction, test that we can step from the point
             If stepping doesn"t work, we continue to reduce the step size until it can (or until the step size is too small)
 
-        We check whether stepping is possible by checking if equilibrium converged, if it"s still global min and if the number of phases stayed the same
+        We check whether stepping is possible by checking if equilibrium converged, if it"s still global min, if the number of phases stayed the same
+        and if each composition set stayed in its state (zpf_equilibrium.changed_state)
             We"ll skip the other two checks (axis lims/distance and similar compositions) since technically, these are valid points that can be added
 
         Returns the step size if stepping works, otherwise None
@@ -646,7 +647,7 @@ class MapStrategy:
                     valid_point = False
                     break
 
-            if valid_point:
+            if valid_point and zeq.changed_state(point, step_results[0], self.system_info["problem"]) is None:
                 return curr_delta
 
         # If stepping failed, then returned None

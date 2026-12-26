@@ -150,6 +150,7 @@ class PhaseRecordFactory(object):
         self.models = models
         self.state_variables = sorted(get_state_variables(models=models, conds=state_variables), key=str)
         self.param_symbols, self.param_values = extract_parameters(parameters)
+        self.param_names = [str(symbol) for symbol in self.param_symbols]
         self._cache = {}
         self._grids = {}
 
@@ -257,9 +258,10 @@ class PhaseRecordFactory(object):
     def parameter_rows(self, parameters):
         "Rows of the values of the parameters in the order of param_symbols, which the parameters must have."
         param_symbols, param_values = extract_parameters(parameters)
-        if param_symbols != self.param_symbols:
-            raise ValueError(f'The phase records take the parameters {list(self.param_symbols)}, got '
-                             f'{list(param_symbols)}')
+        # The == of SymEngine symbols leaks references to False on Python 3.14 (python/cpython#158401)
+        param_names = [str(symbol) for symbol in param_symbols]
+        if param_names != self.param_names:
+            raise ValueError(f'The phase records take the parameters {self.param_names}, got {param_names}')
         return np.atleast_2d(param_values)
 
     def update_parameters(self, parameters):

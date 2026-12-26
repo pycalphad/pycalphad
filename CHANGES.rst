@@ -21,6 +21,7 @@ Features
 * ``Equilibrium.sensitivities()`` gives the response of an equilibrium to any condition or model parameter from one decomposition of the equilibrium system. Sensitivities are NaN only for properties that the equilibrium does not determine (:issue:`805`)
 * Mapping of pseudobinary and pseudoternary diagrams and of isopleths between two materials with ``v.Component`` objects, and with any number of axis variables (:issue:`438`, :issue:`805`)
 * ``LiquidusStrategy`` maps liquidus projections and liquidus isotherms of any number of components, with automatic starting points from the faces of the composition space (:issue:`806`)
+* Read and write TDB references (:issue:`813`)
 
 Fixes
 ^^^^^
@@ -37,6 +38,10 @@ Fixes
 * ``MU`` of a component by its name is of the component of the basis, as a ``MU`` condition is (:issue:`805`)
 * ``calculate`` with several values of the parameters works with more than one phase (:issue:`805`)
 * A component with an element that is not in the database raises ``ConditionError`` (:issue:`805`)
+* Fixes a bug where endmember ``L`` parameters were not counted as ``G`` in the reference energy (:issue:`807`)
+* Fixes a bug where the IHJ magnetic energy was zero when the temperature was exactly equal to the Curie or Néel temperature (:issue:`809`)
+* Fixes a bug where the full ``DATABASE_INFORMATION`` TDB keyword could not be read. TDB keywords now end only at whitespace (:issue:`228`)
+* Fixes TDB reading and writing of ``EXP`` and ``LN``, temperature limits, and type definitions (:issue:`420`, :issue:`455`)
 
 Documentation
 ^^^^^^^^^^^^^

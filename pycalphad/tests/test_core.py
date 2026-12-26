@@ -233,6 +233,27 @@ def test_sensitivities_to_parameters_equal_central_differences(load_database):
         assert_allclose(delta_amounts[:, idx], (amounts[0] - amounts[1]) / (2 * step), rtol=1e-6, atol=1e-12)
 
 
+@pytest.mark.filterwarnings("ignore:Type definitions using IF/THEN logic is not supported:UserWarning")
+@select_database("Al-Fe-O_Lindwall2015.tdb")
+def test_sensitivities_to_the_energy_of_an_absent_element_are_zero(load_database):
+    """
+    The energy of FeO in the ionic liquid does not change the equilibrium of Al-Fe without O, so the sensitivities of
+    the chemical potentials, amounts and site fractions to it are zero.
+    """
+    dbf = load_database()
+    temperature = 2000
+    # GFEOLIQ of the database at the temperature
+    parameters = {'GFEOLIQ': -137252 + 224.641 * temperature - 37.1815 * temperature * np.log(temperature)}
+    wks = Workspace(dbf, ['AL', 'FE', 'O', 'VA'], ['IONIC_LIQ'],
+                    {v.N: 1, v.P: 101325, v.T: temperature, v.X('O'): 0, v.X('AL'): 0.3}, parameters=parameters)
+    problem = equilibrium_problem(wks.conditions, wks.phase_record_factory)
+    result = Equilibrium(wks.get_composition_sets(), problem, np.squeeze(wks.eq.MU), True)
+    delta_mu, _, delta_amounts, delta_site_fractions = parameter_sensitivities(result)
+    assert_allclose(delta_mu, 0, atol=1e-9)
+    assert_allclose(delta_amounts, 0, atol=1e-12)
+    assert_allclose(delta_site_fractions[0], 0, atol=1e-12)
+
+
 @select_database("alzn_mey.tdb")
 def test_sensitivities_of_equivalent_conditions_follow_the_chain_rule(load_database):
     """

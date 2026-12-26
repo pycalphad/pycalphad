@@ -35,7 +35,7 @@ def without_absent_components(conds: Mapping,
             absent.extend(set(map(str, components)) - {str(key.species) for key, _ in fractions})
             removed.append(max(present, key=lambda fraction: fraction[1])[0])
         if len(removed) > 0:
-            conds = type(conds)(conds)
+            conds = dict(conds)
         for key in removed:
             del conds[key]
     return conds, absent
