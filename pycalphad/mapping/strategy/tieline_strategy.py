@@ -199,8 +199,6 @@ class TielineStrategy(MapStrategy):
         Here, we do a step mapping along the axis bounds and grab all the nodes
         The nodes of a step map is distinguished from starting points in that they have a parent
         """
-        map_kwargs = self._constant_kwargs()
-
         if self.num_potential_condition > 0:
             # Iterate through axis variables, and set conditions to fix axis variable at min or max
             for av in self.axis_vars:
@@ -221,7 +219,7 @@ class TielineStrategy(MapStrategy):
                             conds[av] = 1 - MIN_COMPOSITION
 
                     # Step map
-                    step = StepStrategy(self.dbf, self.components, self.phases, conds, models=self.models, phase_record_factory=self.phase_records, **map_kwargs)
+                    step = StepStrategy(self.dbf, self.components, self.phases, conds, **self._submap_kwargs())
                     step.do_map()
                     self.add_starting_points_from_step(step)
         else:
@@ -236,7 +234,7 @@ class TielineStrategy(MapStrategy):
                         conds[av] = MIN_COMPOSITION
 
                 # Step map
-                step = StepStrategy(self.dbf, self.components, self.phases, conds, models=self.models, phase_record_factory=self.phase_records, **map_kwargs)
+                step = StepStrategy(self.dbf, self.components, self.phases, conds, **self._submap_kwargs())
                 step.do_map()
                 self.add_starting_points_from_step(step)
 
@@ -246,7 +244,7 @@ class TielineStrategy(MapStrategy):
             del conds[self.axis_vars[0]]
 
             # Step map
-            step = StepStrategy(self.dbf, self.components, self.phases, conds, models=self.models, phase_record_factory=self.phase_records, **map_kwargs)
+            step = StepStrategy(self.dbf, self.components, self.phases, conds, **self._submap_kwargs())
             step.do_map()
             self.add_starting_points_from_step(step)
 
@@ -509,7 +507,7 @@ class TielineStrategy(MapStrategy):
             return
 
         _log.info('Attemping to add point at %s', copy_conds)
-        new_point = point_from_equilibrium(self.dbf, self.components, self.phases, copy_conds, models=self.models, phase_record_factory=self.phase_records)
+        new_point = point_from_equilibrium(self.dbf, self.components, self.phases, copy_conds, models=self.models, phase_record_factory=self.phase_records, parameters=self.parameters)
         if new_point is not None:
             # If new point is an invariant, then we add it as a starting point (point is added as a parent to prevent repeated exit calculations)
             # If new point is 2 phase, then we add it as a starting point the node being the exit

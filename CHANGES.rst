@@ -20,6 +20,7 @@ Features
 * A candidate search refines the best grid points of each phase for the starting points, for the global minimum check after each local equilibrium and for mapping, so the starting grid is much coarser. Point equilibria are about 2.5x faster than in 0.12.1, and calculations over a range of conditions use up to 11x less memory (:issue:`805`)
 * ``Equilibrium.sensitivities()`` gives the response of an equilibrium to any condition or model parameter from one decomposition of the equilibrium system. Sensitivities are NaN only for properties that the equilibrium does not determine (:issue:`805`)
 * Mapping of pseudobinary and pseudoternary diagrams and of isopleths between two materials with ``v.Component`` objects, and with any number of axis variables (:issue:`438`, :issue:`805`)
+* ``LiquidusStrategy`` maps liquidus projections and liquidus isotherms of any number of components, with automatic starting points from the faces of the composition space (:issue:`806`)
 * Read and write TDB references (:issue:`813`)
 
 Fixes
@@ -45,6 +46,7 @@ Fixes
 Documentation
 ^^^^^^^^^^^^^
 * Mapping examples with ``v.Component`` objects: the KCl-NdCl3 pseudobinary, the KCl-LiCl-NdCl3 pseudoternary and the isopleth from Fe-18Cr-8Ni to Ni-20Cr, which uses the iron database of Hallstedt (2017). A binary example of Cu-O with MQMQA liquids (:issue:`805`)
+* Liquidus projections of Al-Mg-Zn and of KCl-LiCl-NdCl3 with their invariant reactions (:issue:`806`)
 
 Maintenance
 ^^^^^^^^^^^

@@ -3,7 +3,7 @@ import numpy as np
 from pycalphad.mapping import TielineStrategy, plot_binary, plot_ternary
 import pycalphad.mapping.utils as map_utils
 
-def binplot(database, components, phases, conditions, return_strategy=False, plot_kwargs=None, **map_kwargs):
+def binplot(database, components, phases, conditions, return_strategy=False, plot_kwargs=None, parameters=None, **map_kwargs):
     """
     Calculate the binary isobaric phase diagram.
 
@@ -20,6 +20,8 @@ def binplot(database, components, phases, conditions, return_strategy=False, plo
         For binplot only one changing composition and one potential coordinate each is supported.
     return_strategy : bool, optional
         Return the TielineStrategy object in addition to the Axes. Defaults to False.
+    parameters : dict, optional
+        Maps SymEngine Symbol to numbers, for overriding the values of parameters in the Database.
     map_kwargs : dict, optional
         Additional keyword arguments to TielineStrategy().
     plot_kwargs : dict, optional
@@ -49,7 +51,7 @@ def binplot(database, components, phases, conditions, return_strategy=False, plo
     if (len(indep_comps) != 1) or (len(indep_pots) != 1):
         raise ValueError('binplot() requires exactly one composition coordinate and one potential coordinate')
 
-    strategy = TielineStrategy(database, components, phases, conditions, **map_kwargs)
+    strategy = TielineStrategy(database, components, phases, conditions, parameters=parameters, **map_kwargs)
 
     plot_kwargs = plot_kwargs if plot_kwargs is not None else dict()
     ax = plot_binary(strategy, **plot_kwargs)
@@ -61,7 +63,7 @@ def binplot(database, components, phases, conditions, return_strategy=False, plo
         return ax
 
 
-def ternplot(dbf, comps, phases, conds, x=None, y=None, return_strategy=False, map_kwargs=None, **plot_kwargs):
+def ternplot(dbf, comps, phases, conds, x=None, y=None, return_strategy=False, map_kwargs=None, parameters=None, **plot_kwargs):
     """
     Calculate the ternary isothermal, isobaric phase diagram.
 
@@ -95,6 +97,8 @@ def ternplot(dbf, comps, phases, conds, x=None, y=None, return_strategy=False, m
         Default = (1,0,0,1)
     map_kwargs : dict, optional
         Additional keyword arguments to TielineStrategy().
+    parameters : dict, optional
+        Maps SymEngine Symbol to numbers, for overriding the values of parameters in the Database.
     plot_kwargs : dict, optional
         Keyword arguments to plot_ternary().
 
@@ -112,7 +116,7 @@ def ternplot(dbf, comps, phases, conds, x=None, y=None, return_strategy=False, m
         raise ValueError('ternplot() requires exactly two composition coordinates')
 
     map_kwargs = map_kwargs if map_kwargs is not None else dict()
-    strategy = TielineStrategy(dbf, comps, phases, conds, **map_kwargs)
+    strategy = TielineStrategy(dbf, comps, phases, conds, parameters=parameters, **map_kwargs)
 
     ax = plot_ternary(strategy, x, y, **plot_kwargs)
     ax.set_xlim(0, 1)
