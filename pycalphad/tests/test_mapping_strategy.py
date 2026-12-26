@@ -1856,7 +1856,7 @@ def test_composition_sets_of_a_step_keep_their_state_where_no_node_is_found(load
 def test_liquidus_projection_and_isotherm(load_database):
     """
     Liquidus projection around the L + BCC + C14 + C15 invariant of Cr-Fe-Nb (1866.7 K) and the liquidus isotherm above
-    it. Each map is mapped when its data is read, without do_map.
+    the invariant. Each map is mapped when its data is read, without do_map.
     """
     dbf = load_database()
     comps = ["CR", "FE", "NB", "VA"]
@@ -1886,7 +1886,7 @@ def test_liquidus_strategy_monotectic():
     strategy.do_map()
     # fcc(A) liquidus on both sides of the miscibility gap, fcc(B) liquidus and the boundary of the miscibility gap
     assert sorted(zpf_line.stable_phases_with_multiplicity for zpf_line in strategy.zpf_lines) == [["FCC_A1", "LIQUID"]] * 3 + [["LIQUID", "LIQUID#2"]]
-    # The eutectic is found once, though it is reached by the liquidus on both sides
+    # The eutectic is found once, even though the liquidus lines on both sides reach the eutectic
     invariants = sorted((invariant.phases, invariant.y[0]) for invariant in strategy.get_invariant_data(v.X("B"), v.T))
     assert [phases for phases, _ in invariants] == [["FCC_A1", "FCC_A1#2", "LIQUID"], ["FCC_A1", "LIQUID", "LIQUID#2"]]
     assert np.allclose([T for _, T in invariants], [892.6, 981.1], atol=0.5)
@@ -2004,7 +2004,7 @@ def test_liquidus_of_defined_components(load_database):
 def test_liquidus_projection_line_steps_in_the_axis_variable_that_changes_the_most(load_database):
     """
     In the KCl-LiCl-NdCl3 liquidus projection started from the KCl-LiCl eutectic, the HALITE + K2NDCL5 line from the
-    ternary eutectic near 628 K changes most in X(NDCL3), one of three axis variables. It steps in X(NDCL3) down to the
+    ternary eutectic near 628 K changes most in X(NDCL3), one of three axis variables. The line steps in X(NDCL3) to the
     lowest temperature of the map.
     """
     dbf = load_database()
@@ -2026,7 +2026,7 @@ def test_liquidus_projection_line_steps_in_the_axis_variable_that_changes_the_mo
 
 @select_database("cumg_parameters.tdb")
 def test_mapping_with_parameters(load_database):
-    "Mapping keeps parameters as symbols and maps at their values."
+    "Mapping keeps parameters as symbols and maps at the given parameter values."
     dbf = load_database()
     # CUMG2 (VV0000) 1 kJ/mol more stable than in the database, where the eutectic is at 707.199 K
     parameters = {'VV0000': -33539.5, 'VV0014': -31626.6}
@@ -2050,7 +2050,7 @@ def test_mapping_with_workspace_models_and_phase_records(load_database):
     strategy = TielineStrategy(dbf, comps, phases, conds, models=wks.models.unwrap(), phase_record_factory=wks.phase_record_factory, parameters=shifted)
     assert strategy.phase_records is wks.phase_record_factory
     strategy.add_nodes_from_conditions({v.N: 1, v.P: 101325, v.T: 725, v.X('MG'): 0.9})
-    # Another Workspace on the same phase records writes the database values into them
+    # Another Workspace on the same phase records writes the database values into the shared phase records
     Workspace(dbf, comps, phases, eq_conds, models=wks.models.unwrap(), phase_record_factory=wks.phase_record_factory, parameters=database_values).eq
     strategy.do_map()
     eutectic_temperatures = [node.global_conditions[v.T] for node in strategy.node_queue.nodes if len(node.stable_composition_sets) == 3]

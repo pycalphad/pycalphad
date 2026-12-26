@@ -24,9 +24,9 @@ class LiquidusStrategy(MapStrategy):
     """
     Map strategy for liquidus projections and liquidus isotherms
 
-    Maps the lines where the liquid is in equilibrium with zero amounts of N-1 other phases, for N axis variables,
-    so the global composition is the liquid composition. In a system of C components, the lines depend on the axis
-    variables.
+    For N axis variables, maps the lines where the liquid is in equilibrium with N-1 other phases at zero amount, so
+    the global composition equals the composition of the liquid. In a system of C components, the lines depend on the
+    axis variables.
 
     - With temperature and C-1 compositions as axis variables, the lines are the monovariant lines (liquid + C-1
       solids) of the liquidus projection, and the nodes are its invariant points (liquid + C solids).
@@ -41,7 +41,8 @@ class LiquidusStrategy(MapStrategy):
     Attributes
     ----------
     dependent_component : v.Species or None
-        The component without a condition on its fraction or its chemical potential, if there is exactly one
+        The one component that has no condition on its mole fraction or its chemical potential. None if no component or
+        more than one component has no such condition.
     """
     def __init__(self, dbf: Database, components: list[str], phases: list[str], conditions: dict[v.StateVariable, Union[float, tuple[float]]], liquid_phase_name: str = 'LIQUID', **kwargs):
         super().__init__(dbf, components, phases, conditions, **kwargs)
@@ -51,15 +52,17 @@ class LiquidusStrategy(MapStrategy):
         without_condition = self._components_without_condition()
         self.dependent_component = without_condition[0] if len(without_condition) == 1 else None
         self._face_maps = []
-        # Shared with the face maps, so that a face of two faces, for example a corner, is mapped once
+        # Shared with the face maps, so that a face that two faces share, for example a corner of the composition
+        # triangle, is mapped once
         self._face_map_cache = {}
 
     @property
     def face_maps(self):
         """
-        Maps on the faces of the axis limits and on their faces, each map once, which give the automatic starting
-        points. For a ternary liquidus projection, these are the maps of the binary and unary subsystems. Reading them
-        maps this strategy, as reading its data does.
+        The maps that give the automatic starting points, on the faces of the axis limits and on the faces of those
+        faces. Each face is mapped once. For a ternary liquidus projection, the face maps are the maps of the binary and
+        unary subsystems. Reading face_maps maps this strategy first if this strategy is not mapped, as reading its data
+        does.
         """
         self._ensure_mapped()
         return self._face_maps
@@ -89,8 +92,9 @@ class LiquidusStrategy(MapStrategy):
     def _face_conditions(self):
         """
         Conditions on the composition faces of the axis limits. Each composition axis is at its minimum, and the
-        dependent component is at zero if the axis limits reach it. A component at zero is absent, so its face is the
-        subsystem without it.
+        dependent component is at zero if the axis limits reach compositions where the mole fraction of the dependent
+        component is zero. A component at zero is absent, so the face of a component is the subsystem without that
+        component.
         """
         composition_axes = [av for av in self.axis_vars if isinstance(av, v.MoleFraction)]
         faces = [{**self.conditions, av: min(self.axis_lims[av])} for av in composition_axes]
@@ -104,9 +108,10 @@ class LiquidusStrategy(MapStrategy):
 
     def generate_automatic_starting_points(self):
         """
-        Maps each composition face of the axis limits (with one fewer axis variable) and uses its nodes as starting
-        points. For a ternary liquidus projection, these are the binary invariants, and for a liquidus isotherm, the
-        binary liquidus at the temperature of the isotherm.
+        Maps each composition face of the axis limits (with one fewer axis variable) and uses the nodes of each face map
+        as starting points. For a ternary liquidus projection, the starting points are the binary invariant points.
+        For a liquidus isotherm, the starting points are the points of the binary liquidus at the temperature of the
+        isotherm.
         """
         for conds in self._face_conditions():
             axes = [key for key, val in conds.items() if len(np.atleast_1d(val)) > 1]
@@ -130,8 +135,8 @@ class LiquidusStrategy(MapStrategy):
         Adds starting points from another map of the same system. If the other map has one fewer axis variable, its
         nodes are points on the lines of this map, for example the binary invariants for a ternary liquidus projection.
         If it has one more axis variable, the points where its lines cross the conditions of this map are nodes of this
-        map, for example the points of the lines of a liquidus projection at the temperature of an isotherm. The other
-        map is mapped first if it is not.
+        map, for example the points of the lines of a liquidus projection at the temperature of an isotherm. If the
+        other map is not mapped, it is mapped first.
         """
         other._ensure_mapped()
         nodes = [node for node in other.node_queue.nodes if node.exit_hint == ExitHint.NORMAL]
@@ -141,8 +146,8 @@ class LiquidusStrategy(MapStrategy):
 
     def _crossings(self, other: MapStrategy):
         """
-        Points of the lines of other (and of its face maps) next to where they cross the condition of this map that is an
-        axis variable of other
+        Points of the lines of other, and of the face maps of other, next to where the lines cross the condition of this
+        map that is an axis variable of other
         """
         crossing_vars = [av for av in other.axis_vars if av not in self.axis_vars and av in self.conditions]
         if len(crossing_vars) != 1:
@@ -161,11 +166,12 @@ class LiquidusStrategy(MapStrategy):
         point
 
         A point of another map, or of an equilibrium where other phases have an amount, need not meet the conditions of
-        this map, so the point is solved at these conditions. A node frees all axis variables, and a point on a line
-        keeps its value of the first axis variable. A point on a face of the composition domain moves off the face
-        (_off_the_face) and keeps its composition of the component of the face. A solve with all axis variables free can
-        end far from point, for example on a metastable part of a monovariant line outside the axis limits, so a point of
-        this map is inside the axis limits. The direction test of its exit finds a metastable point.
+        this map, so the point is solved at the conditions of this map. For a node, all axis variables are free. For a
+        point on a line, the first axis variable keeps its value. A point on a face of the composition domain is first
+        moved into the composition domain (_off_the_face), and the mole fraction of the component of the face stays at
+        MIN_COMPOSITION. A solve with all axis variables free can end far from point, for example on a metastable part
+        of a monovariant line outside the axis limits, so a solved point outside the axis limits is rejected. The
+        direction test of the exit detects a solved point that is metastable.
         """
         num_comp_sets = len(point.stable_composition_sets)
         if self.liquid_phase_name not in point.stable_phases or num_comp_sets not in (len(self.axis_vars), len(self.axis_vars) + 1):
@@ -206,12 +212,13 @@ class LiquidusStrategy(MapStrategy):
 
     def _off_the_face(self, point: Point, conds: dict, face: v.MoleFraction):
         """
-        Moves the liquid of point and the conditions conds MIN_COMPOSITION towards the component of face, into the
+        Moves the liquid of point and the conditions conds by MIN_COMPOSITION toward the component of face, into the
         composition domain where the lines step (map_utils.step_limits). Returns None if the liquid has no equilibrium
         there.
 
         WORKAROUND: The solver does not always converge on a step where a component changes from absent to present and
-        other phases are fixed at zero amount. It converges for the liquid alone, and then for all phases.
+        other phases are fixed at zero amount. The solver converges if the step is solved for the liquid alone first,
+        and then for all phases.
         """
         for av in self.axis_vars:
             if isinstance(av, v.MoleFraction):

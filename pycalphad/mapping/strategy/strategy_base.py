@@ -109,7 +109,8 @@ class MapStrategy:
         self.num_potential_condition = len([av for av in self.axis_vars if av in state_vars])
         self.num_fixed_potentials = len([key for key in self.conditions if isinstance(key, (v.IndependentPotential, v.ChemicalPotential)) and key not in self.axis_vars])
         self.phase_records = kwargs.get('phase_record_factory')
-        # Phase records with other parameter values are not shared, so that the points of their other map keep their values
+        # A new PhaseRecordFactory is built if the given PhaseRecordFactory has other parameter values, so that this map
+        # does not write its parameter values into the phase records of another map
         if self.phase_records is None or not np.array_equal(self.phase_records.parameter_rows(self.parameters)[0], self.phase_records.param_values):
             self.phase_records = PhaseRecordFactory(self.dbf, self.components, state_vars, self.models, parameters=self.parameters)
 
