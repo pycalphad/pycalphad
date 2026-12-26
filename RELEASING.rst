@@ -17,11 +17,16 @@ Replace their values with the last public release's version number and the new v
 #. ``sphinx-apidoc -f -H 'API Documentation' -o docs/api/ pycalphad/ pycalphad/tests 'pycalphad/core/*.pxd' 'pycalphad/core/*.so'`` to regenerate the API documentation.
 #. In ``CHANGES.rst``, rename the ``Development`` heading to ``0.2 (YYYY-MM-DD)`` with the release date, make its underline as long as the new heading, and check that the release notes include the changes since the last version.
    ``git log --oneline --no-decorate --color 0.1^..develop`` can be used to list the changes since the last version.
+#. ``git checkout -b release-0.2``
 #. ``git add docs/api CHANGES.rst`` to stage the updated documentation.
 #. ``git commit -m "REL: 0.2"`` to commit the changes.
-#. ``git push origin develop``
+#. Push the ``release-0.2`` branch to your fork and open a pull request to ``develop`` with the title ``REL: 0.2``. The ``develop`` branch accepts changes only through pull requests.
+#. **Verify that all continuous integration test and build workflows pass**, then squash and merge the pull request.
+#. ``git checkout develop``
+#. ``git pull``
+#. **Verify that all continuous integration test and build workflows pass on** ``develop``.
 #. ``git checkout master``
-#. ``git merge develop`` (do not create a merge commit)
+#. ``git merge --ff-only develop`` (do not create a merge commit)
 #. ``git push origin master``
 #. **Verify that all continuous integration test and build workflows pass.**
 #. Create a release on GitHub
