@@ -6,7 +6,7 @@ Development
 
 Fixes
 ^^^^^
-* Fixes a bug where isopleths could miss phase boundaries that start at an invariant
+* Fixes a bug where isopleths could miss phase boundaries that start at an invariant (:issue:`815`)
 
 0.13.0 (2026-12-25)
 -------------------
