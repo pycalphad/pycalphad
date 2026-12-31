@@ -1758,6 +1758,39 @@ def test_miscibility_gap_zpf_line_ends_at_critical_point(load_database):
     assert all(np.argmax(T) in (0, len(T) - 1) for T in Ts)
 
 
+@select_database("KLiNdCl.tdb")
+def test_isopleth_lines_from_invariants_that_cross_the_axis_limits(load_database):
+    """
+    The section from the LiCl-KCl eutectic to NdCl3 has invariants at 627.8 K and 670.0 K, which the step maps along the
+    axis limits find first. The zpf lines that leave the invariants inside the axis limits are mapped, each one time,
+    for example the two sides of the narrow HALITE + K2NDCL5 field up to its tip near 722 K.
+    """
+    dbf = load_database()
+    KCL, LICL, NDCL3, CL2 = (v.Component(name, constituents) for name, constituents in (
+        ("KCL", {"K": 1, "CL": 1}), ("LICL", {"LI": 1, "CL": 1}), ("NDCL3", {"ND": 1, "CL": 3}), ("CL2", {"CL": 2})))
+    eutectic = as_property(v.X(LICL) - 1.45098*v.X(KCL))
+    conds = {v.P: 1e5, v.N: 1, v.T: (600, 850, 10), v.X(NDCL3): (0, 0.5, 0.02), eutectic: 0, v.MU(CL2): -400000}
+    strategy = IsoplethStrategy(dbf, [KCL, LICL, NDCL3, CL2, "VA"], ["IONIC_LIQUID", "HALITE", "K2NDCL5", "RECL3"], conds)
+    strategy.do_map()
+
+    def ends_of_lines(fixed_phase, *free_phases):
+        lines = [np.column_stack([zpf_line.get_var_list(v.T), zpf_line.get_var_list(v.X(NDCL3))])[[0, -1]] for zpf_line in strategy.zpf_lines
+                 if zpf_line.fixed_phases == [fixed_phase] and sorted(zpf_line.free_phases) == sorted(free_phases)]
+        return np.moveaxis(sorted(sorted(ends.tolist()) for ends in lines), -1, 0)
+    T, x = ends_of_lines("IONIC_LIQUID", "HALITE", "K2NDCL5")
+    np.testing.assert_allclose(T, [[627.8, 722], [670.0, 722]], atol=1)
+    np.testing.assert_allclose(x, [[0.1628, 0.1685], [0.1693, 0.1685]], atol=5e-4)
+    T, x = ends_of_lines("RECL3", "IONIC_LIQUID", "K2NDCL5")
+    np.testing.assert_allclose(T, [[670.0, 694.2]], atol=0.1)
+    np.testing.assert_allclose(x, [[0.3189, 0.3647]], atol=5e-4)
+
+    # The ends of the invariants are on the section, in mole fractions and in mass fractions
+    x, w = [{(round(float(y), 1), round(float(x), 4)) for data in strategy.get_invariant_data(var, v.T) for x, y in zip(data.x, data.y)}
+            for var in (v.X(NDCL3), v.W(NDCL3))]
+    assert x == {(627.8, 0.0), (627.8, 0.009), (627.8, 0.1628), (670.0, 0.1693), (670.0, 0.3189), (670.0, 1.0)}
+    assert w == {(627.8, 0.0), (627.8, 0.0393), (627.8, 0.4674), (670.0, 0.4792), (670.0, 0.6788), (670.0, 1.0)}
+
+
 @select_database("crtiv_ghosh.tdb")
 def test_isopleth_zpf_line_continues_past_plait_point(load_database):
     """

@@ -7,6 +7,7 @@ import numpy as np
 
 from pycalphad import Database, variables as v
 from pycalphad.core.composition_set import CompositionSet
+from pycalphad.core.constants import COMPOSITION_RESOLUTION
 
 from pycalphad.mapping.primitives import ZPFLine, Node, Point, ExitHint, Direction, MIN_COMPOSITION
 from pycalphad.property_framework.units import to_display_units
@@ -143,7 +144,7 @@ class IsoplethStrategy(MapStrategy):
                   has at most p-1 phases and is defined by fixing 1 phase
                   so for any combination of p-2 phases, we can fix 1 of the other phases to construct the ZPF surface
         We test the exits by going through combinations of n-2 phases (assuming a and b are the other two phases)
-          Create a matrix of NP*x = X and test if NP is positive for all phases
+          Create a matrix of NP*x = X and test that NP is not negative for any phase
           If this is true, then we create two exits, one with (n-2) (a) and (n-2) (b) and only add it as
           a candidate exit if the node has not encountered it before or if it has not been calculated (although this should not happen)
         """
@@ -157,76 +158,63 @@ class IsoplethStrategy(MapStrategy):
             cs_phase_names = [cs.phase_record.phase_name for cs in trial_stable_compsets]
             _log.info('Testing %s for exit.', cs_phase_names)
 
-            phase_NP = self._invariant_phase_fractions(node, trial_stable_compsets)
+            phase_NP = self._invariant_phase_fractions(trial_stable_compsets)
             if phase_NP is None:
                 continue
 
-            if all(phase_NP > 0):
-                for fixed_ind in fixed_indices:
-                    # Set fixed phase as the phase in the trial comp set that we didn't test for
-                    candidate_point = Point.with_copy(node.global_conditions, node.chemical_potentials, [node.stable_composition_sets[fixed_ind]], list(trial_stable_compsets))
+            for fixed_ind in fixed_indices:
+                # Set fixed phase as the phase in the trial comp set that we didn't test for
+                candidate_point = Point.with_copy(node.global_conditions, node.chemical_potentials, [node.stable_composition_sets[fixed_ind]], list(trial_stable_compsets))
 
-                    # Define the fixed CS as fixed to NP=0
-                    for cs in candidate_point._fixed_composition_sets:
-                        cs.fixed = True
-                        map_utils.update_cs_phase_frac(cs, 0.0)
+                # Define the fixed CS as fixed to NP=0
+                for cs in candidate_point._fixed_composition_sets:
+                    cs.fixed = True
+                    map_utils.update_cs_phase_frac(cs, 0.0)
 
-                    # The free composition sets of an exit have an amount of at least 1e-6. Exits with no amount lose
-                    # boundaries, for example of the field of three liquids of Fe-Mn-S at X(S) = 0.05.
-                    for cs, ph_amt in zip(candidate_point._free_composition_sets, phase_NP):
-                        cs.fixed = False
-                        map_utils.update_cs_phase_frac(cs, np.amax([ph_amt, 1e-6]))
+                # The free composition sets of an exit have an amount of at least 1e-6. Exits with no amount lose
+                # boundaries, for example of the field of three liquids of Fe-Mn-S at X(S) = 0.05.
+                for cs, ph_amt in zip(candidate_point._free_composition_sets, phase_NP):
+                    cs.fixed = False
+                    map_utils.update_cs_phase_frac(cs, np.amax([ph_amt, 1e-6]))
 
-                    # Update axis variables with new point
-                    for av in self.axis_vars:
-                        candidate_point.global_conditions[av] = candidate_point.get_property(av)
+                # Update axis variables with new point
+                for av in self.axis_vars:
+                    candidate_point.global_conditions[av] = candidate_point.get_property(av)
+                if not self._is_within_step_limits(candidate_point):
+                    continue
 
-                    # Check if a) candidate has already been added as an exit (this shouldn't happen) and b) node has already encountered this exit
-                    added = any(candidate_point.compare_consider_fixed_cs(candidate_exits) for candidate_exits in exits)
-                    exit_has_been_encountered = node.has_point_been_encountered(candidate_point, True)
-                    _log.info('Attempting to add %s, %s for exit.', candidate_point.fixed_phases, candidate_point.free_phases)
-                    if not added and not exit_has_been_encountered:
-                        _log.info('Found candidate exit: %s, %s, %s', candidate_point.fixed_phases, candidate_point.free_phases, candidate_point.global_conditions)
-                        exits.append(candidate_point)
-                        exit_dirs.append(None)
+                # Check if a) candidate has already been added as an exit (this shouldn't happen) and b) node has already encountered this exit
+                added = any(candidate_point.compare_consider_fixed_cs(candidate_exits) for candidate_exits in exits)
+                exit_has_been_encountered = node.has_point_been_encountered(candidate_point, True)
+                _log.info('Attempting to add %s, %s for exit.', candidate_point.fixed_phases, candidate_point.free_phases)
+                if not added and not exit_has_been_encountered:
+                    _log.info('Found candidate exit: %s, %s, %s', candidate_point.fixed_phases, candidate_point.free_phases, candidate_point.global_conditions)
+                    exits.append(candidate_point)
+                    exit_dirs.append(None)
 
-    def _invariant_phase_fractions(self, node: Node, trial_stable_compsets: list[CompositionSet]):
+    def _is_within_step_limits(self, point: Point):
+        "Whether the point is where a zpf line can step. A node on an axis limit also has exits outside the limits."
+        for av in self.axis_vars:
+            lower, upper = map_utils.step_limits(av, self.axis_lims[av])
+            if not lower <= point.global_conditions[av] <= upper:
+                return False
+        return True
+
+    def _invariant_phase_fractions(self, trial_stable_compsets: list[CompositionSet]):
         """
-        Given a list of composition sets, compute the phase fraction for each phase using the fixed node global conditions
+        The fractions of the composition sets, in moles of atoms, at which their mixture meets the fixed conditions of the
+        map, or None if there are no such fractions
 
-        Global conditions will account for the size of the system (v.N, v.B or an amount of a component) and v.X (or linear combination of v.X)
-            The size of the system is also included to make the matrix full rank
-            This ignores the axis variables we're mapping against along with v.T and v.P
-
-        Linear system will be composed of equations of sum(condition_alpha * NP_alpha) = condition_global
-
-        Since the exits from an invariant is n-2 free phases + 1 fixed phase, we need C-1 fixed conditions (assuming we're mapping along one potential and one composition variable)
-            C is number of components
-            For now, this is essentially the size of the system + C-2 composition or linear combination variables
-
-        NOTE: this is its own function since we use this for plotting as well
+        An exit from an invariant of C components has C-1 free phases. Their fractions follow from the C-2 fixed
+        compositions of the map and the sum of the fractions. If the composition of one phase is on the isopleth, the
+        fractions of the other phases are zero.
         """
-        # NOTE: The conditions of a map include the size of the system, so fixed_var always contains the size of the
-        # system
-        fixed_var = [av for av in node.global_conditions if not isinstance(av, (v.IndependentPotential, v.ChemicalPotential)) and av not in self.axis_vars]
-
-        # Phase matrix is all conditions of fixed variable (for v.X, we use the composition set value, rather than global)
-        # b is the value of the global condition
-        phase_X_matrix = np.zeros((len(fixed_var), len(trial_stable_compsets)))
-        b = np.zeros((len(fixed_var), 1))
-        for i in range(len(fixed_var)):
-            for j in range(len(trial_stable_compsets)):
-                phase_X_matrix[i,j] = node.get_local_property(trial_stable_compsets[j], fixed_var[i])
-            b[i,0] = np.squeeze(node.global_conditions[fixed_var[i]])
-
-        # If the matrix is not full rank, then ignore it as a potential exit
+        coefficients, rhs = self.system_info["problem"].of_mole_fractions()
+        phase_X_matrix = coefficients @ np.transpose([cs.X for cs in trial_stable_compsets])
         if np.linalg.matrix_rank(phase_X_matrix) != phase_X_matrix.shape[0]:
             return None
-
-        # An exit is valid if the phase fractions are positive. No phase fraction is larger than 1, because the row of
-        # the size of the system makes the phase fractions sum to 1
-        phase_NP = np.matmul(np.linalg.inv(phase_X_matrix), b).flatten()
-        return phase_NP
+        phase_NP = np.linalg.solve(phase_X_matrix, rhs)
+        return None if np.any(phase_NP < -COMPOSITION_RESOLUTION) else np.maximum(phase_NP, 0)
 
     def _non_invariant_exits(self, node: Node, exits: list[Point], exit_dirs: list[Direction]):
         """
@@ -335,24 +323,14 @@ class IsoplethStrategy(MapStrategy):
                 phase_set = []
                 
                 for trial_stable_compsets in itertools.permutations(node.stable_composition_sets, len(node.stable_composition_sets)-2):
-                    # Get phase fraction for combination of phases and node conditions
-                    phase_NP = self._invariant_phase_fractions(node, trial_stable_compsets)
+                    phase_NP = self._invariant_phase_fractions(trial_stable_compsets)
                     if phase_NP is None:
                         continue
-
-                    # If phase combination is valid, then extract x and y values
-                    if all(phase_NP > 0):
-                        if map_utils.is_state_variable(x):
-                            x_vals.append(to_display_units(node.get_property(x), node.stable_composition_sets, x))
-                        else:
-                            x_val = sum(node.get_local_property(cs, x)*cs_NP for cs, cs_NP in zip(trial_stable_compsets, phase_NP))
-                            x_vals.append(to_display_units(x_val, _composition_sets_with_phase_fractions(trial_stable_compsets, phase_NP), x))
-                        if map_utils.is_state_variable(y):
-                            y_vals.append(to_display_units(node.get_property(y), node.stable_composition_sets, y))
-                        else:
-                            y_val = sum(node.get_local_property(cs, y)*cs_NP for cs, cs_NP in zip(trial_stable_compsets, phase_NP))
-                            y_vals.append(to_display_units(y_val, _composition_sets_with_phase_fractions(trial_stable_compsets, phase_NP), y))
-                        phase_set.append(sorted([cs.phase_record.phase_name for cs in trial_stable_compsets]))
+                    mixture = Point(node.global_conditions, node.chemical_potentials, [],
+                                    _composition_sets_with_phase_fractions(trial_stable_compsets, phase_NP))
+                    x_vals.append(to_display_units(mixture.get_property(x), mixture.stable_composition_sets, x))
+                    y_vals.append(to_display_units(mixture.get_property(y), mixture.stable_composition_sets, y))
+                    phase_set.append(sorted([cs.phase_record.phase_name for cs in trial_stable_compsets]))
 
                 data = []
                 # We break the rules here since a point on an isopleth node corresponds to
