@@ -4,7 +4,6 @@ from collections import OrderedDict
 from functools import partial
 from symengine import log, S, Symbol
 from tinydb import where
-from pycalphad.model import _MAX_PARAM_NESTING
 import pycalphad.variables as v
 from pycalphad.core.utils import unpack_species, wrap_symbol
 from pycalphad import Model
@@ -661,33 +660,6 @@ class ModelMQMQA(Model):
         self.models.clear()
         for key, value in self.__class__.contributions:
             self.models[key] = S(getattr(self, value)(dbe))
-
-    @staticmethod
-    def symbol_replace(obj, symbols):
-        """
-        Substitute values of symbols into 'obj'.
-
-        Parameters
-        ----------
-        obj : symengine object
-        symbols : dict mapping symengine.Symbol to symengine object
-
-        Returns
-        -------
-        symengine object
-        """
-        try:
-            # Need to do more substitutions to catch symbols that are functions
-            # of other symbols
-            for iteration in range(_MAX_PARAM_NESTING):
-                obj = obj.xreplace(symbols)
-                # Symbols without a value, e.g. parameters kept symbolic, cannot be substituted by further passes
-                if obj.free_symbols.isdisjoint(symbols):
-                    break
-        except AttributeError:
-            # Can't use xreplace on a float
-            pass
-        return obj
 
     def _build_reference_model(self, preserve_ideal=True):
         raise NotImplementedError()

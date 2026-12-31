@@ -1130,6 +1130,17 @@ def test_MQMQA_quadruplet_species_have_the_elements_of_their_ions(load_database)
 
 
 @select_database("Shishin_Fe-Sb-O-S_slag.dat")
+def test_MQMQA_endmember_is_extrapolated(load_database):
+    "MQMQA endmember energies extrapolate above their last temperature range (gh-816)."
+    dbf = load_database()
+    # The Gibbs energy of the SB+3/O-2 endmember of SLAG-LIQ has temperature ranges up to 1729 K
+    mod = Model(dbf, ["SB", "O"], "SLAG-LIQ")
+    SB3 = v.Species("SB+3", constituents={"SB": 1.0}, charge=3)
+    O = v.Species("O-2", constituents={"O": 1.0}, charge=-2)
+    check_energy(mod, {v.T: 1873, mod._X_ijkl(SB3, SB3, O, O): 1}, -247488.48)
+
+
+@select_database("Shishin_Fe-Sb-O-S_slag.dat")
 def test_MQMQA_SUBQ_Q_mixing_1000K(load_database):
     dbf = load_database()
 
