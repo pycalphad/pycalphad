@@ -1791,6 +1791,24 @@ def test_isopleth_lines_from_invariants_that_cross_the_axis_limits(load_database
     assert w == {(627.8, 0.0), (627.8, 0.0393), (627.8, 0.4674), (670.0, 0.4792), (670.0, 0.6788), (670.0, 1.0)}
 
 
+@select_database("KLiNdCl.tdb")
+def test_isopleth_zpf_line_does_not_jump_to_a_node_past_its_highest_temperature(load_database):
+    """
+    The boundary of IONIC_LIQUID + HALITE where K2NDCL5 appears is nearly flat below its highest temperature near 717 K.
+    A step in T from X(LICL) = 0.97 goes past that temperature, to the node at X(LICL) = 0.54. The zpf line has the points
+    between.
+    """
+    dbf = load_database()
+    KCL, LICL, NDCL3, CL2 = (v.Component(name, constituents) for name, constituents in (
+        ("KCL", {"K": 1, "CL": 1}), ("LICL", {"LI": 1, "CL": 1}), ("NDCL3", {"ND": 1, "CL": 3}), ("CL2", {"CL": 2})))
+    conds = {v.P: 1e5, v.N: 1, v.T: (616, 740, 5), v.X(LICL): (0.4, 1, 0.025), as_property(v.X(KCL) - 1.4093*v.X(NDCL3)): 0, v.MU(CL2): -400000}
+    strategy = IsoplethStrategy(dbf, [KCL, LICL, NDCL3, CL2, "VA"], ["IONIC_LIQUID", "HALITE", "K2NDCL5", "RECL3"], conds)
+    strategy.do_map()
+    x, = [zpf_line.get_var_list(v.X(LICL)) for zpf_line in strategy.zpf_lines if zpf_line.fixed_phases == ["K2NDCL5"] and sorted(zpf_line.free_phases) == ["HALITE", "IONIC_LIQUID"]]
+    np.testing.assert_allclose([min(x), max(x)], [0.5415, 0.9982], atol=1e-3)
+    assert np.max(np.abs(np.diff(x))) < 0.03
+
+
 @select_database("crtiv_ghosh.tdb")
 def test_isopleth_zpf_line_continues_past_plait_point(load_database):
     """
