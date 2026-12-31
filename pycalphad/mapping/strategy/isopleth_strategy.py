@@ -146,7 +146,7 @@ class IsoplethStrategy(MapStrategy):
         We test the exits by going through combinations of n-2 phases (assuming a and b are the other two phases)
           Create a matrix of NP*x = X and test that NP is not negative for any phase
           If this is true, then we create two exits, one with (n-2) (a) and (n-2) (b) and only add it as
-          a candidate exit if the node has not encountered it before or if it has not been calculated (although this should not happen)
+          a candidate exit if the node has not encountered it before
         """
         # Make a list of indices for bookkeeping free and fixed composition sets
         indices = np.arange(len(node.stable_composition_sets))
@@ -183,11 +183,8 @@ class IsoplethStrategy(MapStrategy):
                 if not self._is_within_step_limits(candidate_point):
                     continue
 
-                # Check if a) candidate has already been added as an exit (this shouldn't happen) and b) node has already encountered this exit
-                added = any(candidate_point.compare_consider_fixed_cs(candidate_exits) for candidate_exits in exits)
-                exit_has_been_encountered = node.has_point_been_encountered(candidate_point, True)
                 _log.info('Attempting to add %s, %s for exit.', candidate_point.fixed_phases, candidate_point.free_phases)
-                if not added and not exit_has_been_encountered:
+                if not node.has_point_been_encountered(candidate_point, True):
                     _log.info('Found candidate exit: %s, %s, %s', candidate_point.fixed_phases, candidate_point.free_phases, candidate_point.global_conditions)
                     exits.append(candidate_point)
                     exit_dirs.append(None)

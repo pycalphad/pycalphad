@@ -1784,6 +1784,9 @@ def test_isopleth_lines_from_invariants_that_cross_the_axis_limits(load_database
     np.testing.assert_allclose(T, [[670.0, 694.2]], atol=0.1)
     np.testing.assert_allclose(x, [[0.3189, 0.3647]], atol=5e-4)
 
+    # The 670.0 K invariant goes to NdCl3, but the map has no zpf lines past the axis limit
+    assert max(np.max(zpf_line.get_var_list(v.X(NDCL3))) for zpf_line in strategy.zpf_lines) < 0.51
+
     # The ends of the invariants are on the section, in mole fractions and in mass fractions
     x, w = [{(round(float(y), 1), round(float(x), 4)) for data in strategy.get_invariant_data(var, v.T) for x, y in zip(data.x, data.y)}
             for var in (v.X(NDCL3), v.W(NDCL3))]
@@ -1807,6 +1810,21 @@ def test_isopleth_zpf_line_does_not_jump_to_a_node_past_its_highest_temperature(
     x, = [zpf_line.get_var_list(v.X(LICL)) for zpf_line in strategy.zpf_lines if zpf_line.fixed_phases == ["K2NDCL5"] and sorted(zpf_line.free_phases) == ["HALITE", "IONIC_LIQUID"]]
     np.testing.assert_allclose([min(x), max(x)], [0.5415, 0.9982], atol=1e-3)
     assert np.max(np.abs(np.diff(x))) < 0.03
+
+
+@select_database("Al-Cu-Y.tdb")
+def test_step_does_not_go_back_to_the_node_where_its_zpf_line_starts(load_database):
+    """
+    AL2Y + AL7CU2Y3 + LIQUID is stable between two nodes, at W(AL) = 0.424 and 0.370. The liquid vanishes at the second
+    node, but the solve for that node can find the first node. The step continues to the end of the axis.
+    """
+    dbf = load_database()
+    conds = {v.P: 101325, v.N: 1, v.T: 1650, v.W("CU"): 0.017, v.W("AL"): (0, 0.98, 0.025)}
+    strategy = StepStrategy(dbf, ["AL", "CU", "Y"], ["LIQUID", "AL2Y", "AL7CU2Y3"], conds)
+    strategy.do_map()
+    ends = [zpf_line.get_var_list(v.W("AL"))[[0, -1]] for zpf_line in strategy.zpf_lines if sorted(zpf_line.stable_phases) == ["AL2Y", "AL7CU2Y3", "LIQUID"]]
+    np.testing.assert_allclose(ends, [[0.4242, 0.3695]], atol=1e-3)
+    assert min(np.min(zpf_line.get_var_list(v.W("AL"))) for zpf_line in strategy.zpf_lines) < 1e-5
 
 
 @select_database("crtiv_ghosh.tdb")
