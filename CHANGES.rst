@@ -1,6 +1,13 @@
 Release Notes
 =============
 
+Development
+-----------
+
+Fixes
+^^^^^
+* Fixes a bug where the energy of an MQMQA phase was zero above the last temperature range of an endmember. MQMQA endmember energies now extrapolate outside their temperature ranges, as the parameters of other phases do (:issue:`816`, :issue:`817`)
+
 0.13.0 (2026-12-25)
 -------------------
 
