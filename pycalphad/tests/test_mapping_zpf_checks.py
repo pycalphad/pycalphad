@@ -111,6 +111,12 @@ def test_check_axis_values(load_database):
     new_node = zchk.check_axis_values(zpf_line, step_result, axis_data, **extra_args)
     assert zpf_line.status == ZPFState.REACHED_LIMIT
 
+    # check_axis_values for change in value above distance threshold
+    axis_data["axis_lims"][v.T] = (300, 1000)
+    extra_args["normalize_factor"][v.T] = 0.1
+    new_node = zchk.check_axis_values(zpf_line, step_result, axis_data, **extra_args)
+    assert zpf_line.status == ZPFState.FAILED
+
 @select_database("alzn_mey.tdb")
 def test_check_similar_phase_composition(load_database):
     #Create initial point

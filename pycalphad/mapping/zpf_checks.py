@@ -382,11 +382,16 @@ def check_on_the_line(zpf_line: ZPFLine, step_results: tuple[Point, list[Composi
 
 def check_axis_values(zpf_line: ZPFLine, step_results: tuple[Point, list[CompositionSet]], axis_data: Mapping, **kwargs):
     """
-    Checks if axis values are within axis limits
+    Checks both if axis values are within axis limits and if the axis values hadn"t moved to far from previous point
 
-    2 possible outcomes
-        a) Axes are within limits -> pass
+    The two checks are separated from here so that _ends_at_node can use them for a node
+
+    The first step from a pure component can go past an extremum of the zpf line to a point far away with the same phases
+
+    3 possible outcomes
+        a) Axes are within limits and minimal distance change -> pass
         b) The step went to a limit of its axis, or another axis is outside its limits -> end zpf line with graceful ending
+        c) Distance changed too much -> end zpf line with unexpected ending
 
     Parameters
     ----------
@@ -400,15 +405,22 @@ def check_axis_values(zpf_line: ZPFLine, step_results: tuple[Point, list[Composi
     Returns
     -------
     None - this check does not produce any new nodes
-    This will end zpf_line with REACHED_LIMIT if the test failed
+    This will end zpf_line with FAILED or REACHED_LIMIT depending on test that failed
     """
     if step_results is None:
         return None
 
-    axis_vars, axis_lims = axis_data["axis_vars"], axis_data["axis_lims"]
+    axis_vars, axis_delta, axis_lims = axis_data["axis_vars"], axis_data["axis_delta"], axis_data["axis_lims"]
 
     new_point, orig_cs = step_results
+    prev_point = zpf_line.points[-1]
     new_point_vars = {av: new_point.get_property(av) for av in axis_vars}
+    prev_point_vars = {av: prev_point.get_property(av) for av in axis_vars}
+
+    if not _check_axis_values_by_distance(prev_point_vars, new_point_vars, axis_data, **kwargs):
+        _log.info("Variable more than distance threshold. Failing ZPF line")
+        zpf_line.status = ZPFState.FAILED
+        return None
 
     lower, upper = map_utils.step_limits(zpf_line.axis_var, axis_lims[zpf_line.axis_var])
     at_step_limit = not lower < new_point.global_conditions[zpf_line.axis_var] < upper
