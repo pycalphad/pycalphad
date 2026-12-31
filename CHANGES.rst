@@ -1,6 +1,15 @@
 Release Notes
 =============
 
+Development
+-----------
+
+Fixes
+^^^^^
+* Isopleths have the phase boundaries that start at an invariant which crosses the axis limits. Before, these boundaries could be missing
+* The exits and the ends of the invariants of an isopleth are at the right compositions for conditions and plots in mass fractions, and for ``v.Component`` objects
+* A zpf line does not jump past its highest or lowest temperature to a node far from the line
+
 0.13.0 (2026-12-25)
 -------------------
 
