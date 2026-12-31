@@ -469,8 +469,8 @@ def check_change_in_phases(zpf_line: ZPFLine, step_results: tuple[Point, list[Co
         # A node fixes one composition set, so there is no node if the phases change by more than one
         # (zpf_equilibrium.create_node_from_different_points)
         new_node = None if do_not_create_node else zeq.create_node_from_different_points(new_point, orig_cs, axis_data["axis_vars"], zpf_line.points[-1])
-        # The phase that vanished has an amount at the last point, so the node is ahead. The solve can also go back to
-        # the node where the zpf line starts.
+        # The phases are the same from the start of the zpf line to the last point, so the node is ahead. A step over two
+        # nodes can remove a phase that has no amount at the start of the zpf line, and the solve then goes back there.
         if new_node is not None and _is_ahead(zpf_line, new_node) and _ends_at_node(zpf_line, new_node, axis_data, **kwargs):
             return new_node
         if not _take_smaller_step(zpf_line, axis_data["axis_delta"], **kwargs):

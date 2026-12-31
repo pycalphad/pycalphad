@@ -1815,8 +1815,9 @@ def test_isopleth_zpf_line_does_not_jump_to_a_node_past_its_highest_temperature(
 @select_database("Al-Cu-Y.tdb")
 def test_step_does_not_go_back_to_the_node_where_its_zpf_line_starts(load_database):
     """
-    AL2Y + AL7CU2Y3 + LIQUID is stable between two nodes, at W(AL) = 0.424 and 0.370. The liquid vanishes at the second
-    node, but the solve for that node can find the first node. The step continues to the end of the axis.
+    AL2Y + AL7CU2Y3 + LIQUID is stable between two nodes, at W(AL) = 0.424, where AL7CU2Y3 has no amount, and 0.370, where
+    the liquid has no amount. A step over the nodes at 0.370 and 0.367 leads to AL2Y + LIQUID. The node without AL7CU2Y3
+    is the first node, so the step must be smaller to find the second node.
     """
     dbf = load_database()
     conds = {v.P: 101325, v.N: 1, v.T: 1650, v.W("CU"): 0.017, v.W("AL"): (0, 0.98, 0.025)}
