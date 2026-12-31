@@ -6,7 +6,7 @@ import numpy as np
 from pycalphad import variables as v
 from pycalphad.core.composition_set import CompositionSet
 
-from pycalphad.mapping.primitives import ZPFLine, Point, ZPFState, NEAR_STATE_TOL
+from pycalphad.mapping.primitives import Node, ZPFLine, Point, ZPFState, NEAR_STATE_TOL
 import pycalphad.mapping.utils as map_utils
 import pycalphad.mapping.zpf_equilibrium as zeq
 
@@ -275,6 +275,26 @@ def _take_smaller_step(zpf_line: ZPFLine, axis_delta: Mapping, **kwargs):
     zpf_line.status = ZPFState.ATTEMPT_NEW_STEP
     return True
 
+def _ends_at_node(zpf_line: ZPFLine, new_point: Point, new_node: Node | None, axis_data: Mapping, **kwargs):
+    """
+    Returns True and ends the zpf line if the node is within the axis limits and on the step to the new point
+
+    A node on the step is near the last point of the zpf line and near the new point. A step past a turning point of the
+    zpf line, for example the highest temperature of a three-phase region, can lead to a node that is far from the zpf
+    line or back to the node where the zpf line starts.
+    """
+    if new_node is None:
+        return False
+    axis_vars = axis_data["axis_vars"]
+    last_vars, new_vars, node_vars = [{av: point.get_property(av) for av in axis_vars} for point in (zpf_line.points[-1], new_point, new_node)]
+    if not (_check_axis_values_within_limit(node_vars, axis_data)
+            and _check_axis_values_by_distance(last_vars, node_vars, axis_data, **kwargs)
+            and _check_axis_values_by_distance(new_vars, node_vars, axis_data, **kwargs)):
+        return False
+    _log.info('New node found. %s, %s, %s', new_node.global_conditions, new_node.fixed_phases, new_node.free_phases)
+    zpf_line.status = ZPFState.NEW_NODE_FOUND
+    return True
+
 def _node_where_composition_set_jumped(zpf_line: ZPFLine, new_point: Point, axis_vars: list[v.StateVariable], index: int | None = None):
     """
     The node with both states, before and after, of the composition set at `index`, or None if there is no such node.
@@ -345,14 +365,8 @@ def check_on_the_line(zpf_line: ZPFLine, step_results: tuple[Point, list[Composi
         if _take_smaller_step(zpf_line, axis_delta, **kwargs):
             return None
         new_node = _node_where_composition_set_jumped(zpf_line, new_point, axis_vars, changed)
-        if new_node is not None:
-            # The new point left the line, so the node is compared with the last point of the line
-            prev_point_vars = {av: zpf_line.points[-1].get_property(av) for av in axis_vars}
-            new_node_vars = {av: new_node.get_property(av) for av in axis_vars}
-            if _check_axis_values_within_limit(new_node_vars, axis_data) and _check_axis_values_by_distance(prev_point_vars, new_node_vars, axis_data, **kwargs):
-                _log.info('New node found where a composition set jumped. %s, %s, %s', new_node.global_conditions, new_node.fixed_phases, new_node.free_phases)
-                zpf_line.status = ZPFState.NEW_NODE_FOUND
-                return new_node
+        if _ends_at_node(zpf_line, new_point, new_node, axis_data, **kwargs):
+            return new_node
         if not leaves:
             # A state that ends at the smallest step with no node between the two states changes continuously, as an
             # ordering that starts at a second-order transition
@@ -412,12 +426,12 @@ def check_axis_values(zpf_line: ZPFLine, step_results: tuple[Point, list[Composi
 def check_change_in_phases(zpf_line: ZPFLine, step_results: tuple[Point, list[CompositionSet]], axis_data: Mapping, **kwargs):
     """
     If the number of phases changed upon stepping, then attempt to create a new node
-        If making the new node was unsuccessful, then we end the zpf line anyways
 
-    3 possible outcomes
+    4 possible outcomes
         a) No change in phases -> pass
         b) Change in phases, node successfully found -> process new node and end zpf line with graceful ending
-        c) Change in phases, node not found -> end zpf line with unexpected ending
+        c) Change in phases, node not found -> take the step again with a smaller size
+        d) Change in phases, node not found at the smallest step -> end zpf line with unexpected ending
 
     Parameters
     ----------
@@ -441,37 +455,19 @@ def check_change_in_phases(zpf_line: ZPFLine, step_results: tuple[Point, list[Co
     if step_results is None:
         return None
 
-    axis_vars, axis_delta, axis_lims = axis_data["axis_vars"], axis_data["axis_delta"], axis_data["axis_lims"]
     do_not_create_node = kwargs.get("do_not_create_node", False)    #For testing/debugging purposes
 
     new_point, orig_cs = step_results
-    new_point_vars = {av: new_point.get_property(av) for av in axis_vars}
-    num_different_phases = len(set(orig_cs).symmetric_difference(set(new_point.stable_composition_sets)))
-    if num_different_phases != 0:
+    if set(orig_cs) != set(new_point.stable_composition_sets):
         _log.info("Number of phases changed")
-        # By default, assumed the zpf failed. When we successfully find a new node, then we change this
-        zpf_line.status = ZPFState.FAILED
-
         # A node fixes one composition set, so there is no node if the phases change by more than one
         # (zpf_equilibrium.create_node_from_different_points)
-        if do_not_create_node:
-            new_node = None
-        else:
-            new_node = zeq.create_node_from_different_points(new_point, orig_cs, axis_vars, zpf_line.points[-1])
-
-        # If the new node was successfully created, then process the node, otherwise, we unexpectedly ended
-        if new_node is not None:
-            new_node_vars = {av: new_node.get_property(av) for av in axis_vars}
-            # Check that new node satisfy axis limits and distance between nodes
-            # If not, then the zpf line ends unexpectedly
-            check_axis = _check_axis_values_within_limit(new_node_vars, axis_data)
-            check_dist =_check_axis_values_by_distance(new_point_vars, new_node_vars, axis_data, **kwargs)
-            if check_axis and check_dist:
-                _log.info('New node found successfully. %s, %s, %s', new_node.global_conditions, new_node.fixed_phases, new_node.free_phases)
-                zpf_line.status = ZPFState.NEW_NODE_FOUND
-                return new_node
-
-        _log.info("New node could not be found. Failing ZPF line")
+        new_node = None if do_not_create_node else zeq.create_node_from_different_points(new_point, orig_cs, axis_data["axis_vars"], zpf_line.points[-1])
+        if _ends_at_node(zpf_line, new_point, new_node, axis_data, **kwargs):
+            return new_node
+        if not _take_smaller_step(zpf_line, axis_data["axis_delta"], **kwargs):
+            _log.info("New node could not be found. Failing ZPF line")
+            zpf_line.status = ZPFState.FAILED
 
     return None
 
@@ -510,7 +506,6 @@ def check_global_min(zpf_line: ZPFLine, step_results: tuple[Point, list[Composit
     if step_results is None:
         return None
 
-    axis_vars, axis_delta, axis_lims = axis_data["axis_vars"], axis_data["axis_delta"], axis_data["axis_lims"]
     global_check_interval = kwargs.get("global_check_interval", 1)
     pdens = kwargs.get("pdens", None)
     tol = kwargs.get("tol", 1e-4)
@@ -518,33 +513,16 @@ def check_global_min(zpf_line: ZPFLine, step_results: tuple[Point, list[Composit
     do_not_create_node = kwargs.get("do_not_create_node", False)    #For testing/debugging purposes
 
     new_point, orig_cs = step_results
-    new_point_vars = {av: new_point.get_property(av) for av in axis_vars}
     if len(zpf_line.points) % global_check_interval == 0:
         global_test_point = zeq.find_global_min_point(new_point, system_info, pdens, tol)
         if global_test_point is not None:
             _log.info('Global min detected. %s -> %s', new_point.stable_phases, global_test_point.stable_phases)
-            # By default, assumed the zpf failed. When we successfully find a new node, then we change this
-            zpf_line.status = ZPFState.FAILED
-
-            if do_not_create_node:
-                new_node = None
-            else:
-                new_node = zeq.create_node_from_different_points(global_test_point, new_point.stable_composition_sets, axis_vars, zpf_line.points[-1])
-
-            if new_node is not None:
-                new_node_vars = {av: new_node.get_property(av) for av in axis_vars}
-                # Check that new node satisfy axis limits and distance between nodes
-                # If not, then the zpf line ends unexpectedly
-                check_axis = _check_axis_values_within_limit(new_node_vars, axis_data)
-                check_dist =_check_axis_values_by_distance(new_point_vars, new_node_vars, axis_data, **kwargs)
-                # check_dist = True
-                if check_axis and check_dist:
-                    zpf_line.status = ZPFState.NEW_NODE_FOUND
-                    _log.info('New node found successfully. %s, %s, %s', new_node.global_conditions, new_node.fixed_phases, new_node.free_phases)
-                    return new_node
-
-            if not _take_smaller_step(zpf_line, axis_delta, **kwargs):
+            new_node = None if do_not_create_node else zeq.create_node_from_different_points(global_test_point, new_point.stable_composition_sets, axis_data["axis_vars"], zpf_line.points[-1])
+            if _ends_at_node(zpf_line, new_point, new_node, axis_data, **kwargs):
+                return new_node
+            if not _take_smaller_step(zpf_line, axis_data["axis_delta"], **kwargs):
                 _log.info("New node could not be found. Failing ZPF line")
+                zpf_line.status = ZPFState.FAILED
 
 def check_similar_phase_composition(zpf_line: ZPFLine, step_results: tuple[Point, list[CompositionSet]], axis_data: Mapping, **kwargs):
     """
