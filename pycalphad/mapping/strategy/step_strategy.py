@@ -72,7 +72,6 @@ class StepStrategy(MapStrategy):
                         continue
                     # comps x phases
                     phase_matrix = np.array([cs.X for cs in trial_stable_cs]).T
-                    # amounts of the elements. A condition such as X(AL) can be the fraction of a component of the same name.
                     element_amounts = sum(cs.NP * np.array(cs.X) for cs in node.stable_composition_sets)
                     # phase fraction
                     phase_NP = np.linalg.lstsq(phase_matrix, element_amounts, rcond=None)[0].flatten()
