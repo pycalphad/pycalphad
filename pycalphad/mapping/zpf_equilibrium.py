@@ -377,7 +377,12 @@ def create_node_from_different_points(new_point: Point, orig_cs: list[Compositio
     for av in axis_vars:
         new_conditions[av] = av.compute_property(solution_cs, new_conditions, results.chemical_potentials)
 
-    # Create node with parent between thr previous point
+    # Create node with parent between the previous point
+    # The parent is on the zpf line, where a CS that the node removes is free
+    if phases_removed:
+        free_cs = copy.deepcopy(fixed_cs)
+        free_cs.fixed = False
+        orig_cs = [free_cs if cs is fixed_cs else cs for cs in orig_cs]
     parent = Point(new_conditions, np.array(results.chemical_potentials), [cs for cs in orig_cs if cs.fixed], [cs for cs in orig_cs if not cs.fixed])
     new_node = Node(new_conditions, np.array(results.chemical_potentials), [cs for cs in solution_cs if cs.fixed], [cs for cs in solution_cs if not cs.fixed], parent)
     return new_node

@@ -1758,6 +1758,76 @@ def test_miscibility_gap_zpf_line_ends_at_critical_point(load_database):
     assert all(np.argmax(T) in (0, len(T) - 1) for T in Ts)
 
 
+@select_database("KLiNdCl.tdb")
+def test_isopleth_lines_from_invariants_that_cross_the_axis_limits(load_database):
+    """
+    The section from the LiCl-KCl eutectic to NdCl3 has invariants at 627.8 K and 670.0 K, which the step maps along the
+    axis limits find first. The zpf lines that leave the invariants inside the axis limits are mapped, each one time,
+    for example the two sides of the narrow HALITE + K2NDCL5 field up to its tip near 722 K.
+    """
+    dbf = load_database()
+    KCL, LICL, NDCL3, CL2 = (v.Component(name, constituents) for name, constituents in (
+        ("KCL", {"K": 1, "CL": 1}), ("LICL", {"LI": 1, "CL": 1}), ("NDCL3", {"ND": 1, "CL": 3}), ("CL2", {"CL": 2})))
+    eutectic = as_property(v.X(LICL) - 1.45098*v.X(KCL))
+    conds = {v.P: 1e5, v.N: 1, v.T: (600, 850, 10), v.X(NDCL3): (0, 0.5, 0.02), eutectic: 0, v.MU(CL2): -400000}
+    strategy = IsoplethStrategy(dbf, [KCL, LICL, NDCL3, CL2, "VA"], ["IONIC_LIQUID", "HALITE", "K2NDCL5", "RECL3"], conds)
+    strategy.do_map()
+
+    def ends_of_lines(fixed_phase, *free_phases):
+        lines = [np.column_stack([zpf_line.get_var_list(v.T), zpf_line.get_var_list(v.X(NDCL3))])[[0, -1]] for zpf_line in strategy.zpf_lines
+                 if zpf_line.fixed_phases == [fixed_phase] and sorted(zpf_line.free_phases) == sorted(free_phases)]
+        return np.moveaxis(sorted(sorted(ends.tolist()) for ends in lines), -1, 0)
+    T, x = ends_of_lines("IONIC_LIQUID", "HALITE", "K2NDCL5")
+    np.testing.assert_allclose(T, [[627.8, 722], [670.0, 722]], atol=1)
+    np.testing.assert_allclose(x, [[0.1628, 0.1685], [0.1693, 0.1685]], atol=5e-4)
+    T, x = ends_of_lines("RECL3", "IONIC_LIQUID", "K2NDCL5")
+    np.testing.assert_allclose(T, [[670.0, 694.2]], atol=0.1)
+    np.testing.assert_allclose(x, [[0.3189, 0.3647]], atol=5e-4)
+
+    # The 670.0 K invariant goes to NdCl3, but the map has no zpf lines past the axis limit
+    assert max(np.max(zpf_line.get_var_list(v.X(NDCL3))) for zpf_line in strategy.zpf_lines) < 0.51
+
+    # The ends of the invariants are on the section, in mole fractions and in mass fractions
+    x, w = [{(round(float(y), 1), round(float(x), 4)) for data in strategy.get_invariant_data(var, v.T) for x, y in zip(data.x, data.y)}
+            for var in (v.X(NDCL3), v.W(NDCL3))]
+    assert x == {(627.8, 0.0), (627.8, 0.009), (627.8, 0.1628), (670.0, 0.1693), (670.0, 0.3189), (670.0, 1.0)}
+    assert w == {(627.8, 0.0), (627.8, 0.0393), (627.8, 0.4674), (670.0, 0.4792), (670.0, 0.6788), (670.0, 1.0)}
+
+
+@select_database("KLiNdCl.tdb")
+def test_isopleth_zpf_line_does_not_jump_to_a_node_past_its_highest_temperature(load_database):
+    """
+    The boundary of IONIC_LIQUID + HALITE where K2NDCL5 appears is nearly flat below its highest temperature near 717 K.
+    A step in T from X(LICL) = 0.97 goes past that temperature, to the node at X(LICL) = 0.54. The zpf line has the points
+    between.
+    """
+    dbf = load_database()
+    KCL, LICL, NDCL3, CL2 = (v.Component(name, constituents) for name, constituents in (
+        ("KCL", {"K": 1, "CL": 1}), ("LICL", {"LI": 1, "CL": 1}), ("NDCL3", {"ND": 1, "CL": 3}), ("CL2", {"CL": 2})))
+    conds = {v.P: 1e5, v.N: 1, v.T: (616, 740, 5), v.X(LICL): (0.4, 1, 0.025), as_property(v.X(KCL) - 1.4093*v.X(NDCL3)): 0, v.MU(CL2): -400000}
+    strategy = IsoplethStrategy(dbf, [KCL, LICL, NDCL3, CL2, "VA"], ["IONIC_LIQUID", "HALITE", "K2NDCL5", "RECL3"], conds)
+    strategy.do_map()
+    x, = [zpf_line.get_var_list(v.X(LICL)) for zpf_line in strategy.zpf_lines if zpf_line.fixed_phases == ["K2NDCL5"] and sorted(zpf_line.free_phases) == ["HALITE", "IONIC_LIQUID"]]
+    np.testing.assert_allclose([min(x), max(x)], [0.5415, 0.9982], atol=1e-3)
+    assert np.max(np.abs(np.diff(x))) < 0.03
+
+
+@select_database("Al-Cu-Y.tdb")
+def test_step_does_not_go_back_to_the_node_where_its_zpf_line_starts(load_database):
+    """
+    AL2Y + AL7CU2Y3 + LIQUID is stable between two nodes, at W(AL) = 0.424, where AL7CU2Y3 has no amount, and 0.370, where
+    the liquid has no amount. A step over the nodes at 0.370 and 0.367 leads to AL2Y + LIQUID. The node without AL7CU2Y3
+    is the first node, so the step must be smaller to find the second node.
+    """
+    dbf = load_database()
+    conds = {v.P: 101325, v.N: 1, v.T: 1650, v.W("CU"): 0.017, v.W("AL"): (0, 0.98, 0.025)}
+    strategy = StepStrategy(dbf, ["AL", "CU", "Y"], ["LIQUID", "AL2Y", "AL7CU2Y3"], conds)
+    strategy.do_map()
+    ends = [zpf_line.get_var_list(v.W("AL"))[[0, -1]] for zpf_line in strategy.zpf_lines if sorted(zpf_line.stable_phases) == ["AL2Y", "AL7CU2Y3", "LIQUID"]]
+    np.testing.assert_allclose(ends, [[0.4242, 0.3695]], atol=1e-3)
+    assert min(np.min(zpf_line.get_var_list(v.W("AL"))) for zpf_line in strategy.zpf_lines) < 1e-5
+
+
 @select_database("crtiv_ghosh.tdb")
 def test_isopleth_zpf_line_continues_past_plait_point(load_database):
     """
