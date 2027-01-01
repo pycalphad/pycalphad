@@ -2129,3 +2129,20 @@ def test_mapping_with_workspace_models_and_phase_records(load_database):
     other = TielineStrategy(dbf, comps, phases, conds, models=strategy.models, phase_record_factory=strategy.phase_records, parameters=database_values)
     assert other.phase_records is not strategy.phase_records
     np.testing.assert_array_equal(strategy.phase_records.param_values, [-33539.5, -31626.6])
+
+
+@select_database("COST507.tdb")
+def test_step_past_invariant_with_component_named_as_element(load_database):
+    """
+    X(AL) and X(SI) are fractions of the components AL, SI and MG2SI, not of the elements. The step in T continues past
+    the eutectic at 830.6 K, as it does for the same alloy with elements as components.
+    """
+    dbf = load_database()
+    MG2SI = v.Component("MG2SI", {"MG": 2, "SI": 1})
+    conds = {v.P: 101325, v.N: 1, v.T: (780, 920, 20), v.X("SI"): 0.02, v.X(MG2SI): 0.02}
+    strategy = StepStrategy(dbf, ["AL", "SI", MG2SI, "VA"], ["LIQUID", "FCC_A1", "DIAMOND_A4", "MG2SI"], conds)
+    strategy.do_map()
+    T = np.concatenate([zpf_line.get_var_list(v.T) for zpf_line in strategy.zpf_lines])
+    np.testing.assert_allclose([min(T), max(T)], [780, 920])
+    assert {tuple(sorted(zpf_line.stable_phases)) for zpf_line in strategy.zpf_lines} == {
+        ("DIAMOND_A4", "FCC_A1", "MG2SI"), ("FCC_A1", "LIQUID", "MG2SI"), ("FCC_A1", "LIQUID"), ("LIQUID",)}

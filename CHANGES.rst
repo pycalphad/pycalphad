@@ -6,6 +6,7 @@ Development
 
 Fixes
 ^^^^^
+* Fixes a bug where steps in temperature could stop at an invariant if a component has the name of an element, such as the components AL, SI and MG2SI (:issue:`818`)
 * Fixes a bug where isopleths could miss phase boundaries that start at an invariant (:issue:`815`)
 * Fixes a bug where the energy of an MQMQA phase was zero above the last temperature range of an endmember. MQMQA endmember energies now extrapolate outside their temperature ranges, as the parameters of other phases do (:issue:`816`, :issue:`817`)
 

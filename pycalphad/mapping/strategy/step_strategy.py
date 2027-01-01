@@ -72,10 +72,9 @@ class StepStrategy(MapStrategy):
                         continue
                     # comps x phases
                     phase_matrix = np.array([cs.X for cs in trial_stable_cs]).T
-                    # composition list
-                    global_comps = [node.get_property(v.X(e)) for e in self.elements]
+                    element_amounts = sum(cs.NP * np.array(cs.X) for cs in node.stable_composition_sets)
                     # phase fraction
-                    phase_NP = np.linalg.lstsq(phase_matrix, global_comps, rcond=None)[0].flatten()
+                    phase_NP = np.linalg.lstsq(phase_matrix, element_amounts, rcond=None)[0].flatten()
                     if all(phase_NP > 0):
                         candidate_point = Point.with_copy(node.global_conditions, node.chemical_potentials, [], list(trial_stable_cs))
                         # Since we have the phase fraction, we can update the cs with them
