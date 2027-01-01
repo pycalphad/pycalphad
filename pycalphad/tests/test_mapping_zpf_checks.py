@@ -194,8 +194,12 @@ def test_check_change_in_phases(load_database):
         assert len(new_node.stable_composition_sets) == 2
         assert np.isclose(new_node.get_property(v.T), 622.456, rtol=1e-3)
     
-    # check_change_in_phases for same phase becoming unstable and new node could not be found -> zpf line failed
+    # check_change_in_phases for same phase becoming unstable and new node could not be found -> smaller step, and at the
+    # smallest step the zpf line failed
     extra_args["do_not_create_node"] = True
+    new_node = zchk.check_change_in_phases(zpf_line, step_result, axis_data, **extra_args)
+    assert zpf_line.status == ZPFState.ATTEMPT_NEW_STEP and zpf_line.current_delta == delta_T / 2
+    zpf_line.current_delta = delta_T * extra_args["min_delta_ratio"]
     new_node = zchk.check_change_in_phases(zpf_line, step_result, axis_data, **extra_args)
     assert zpf_line.status == ZPFState.FAILED
 

@@ -465,21 +465,20 @@ class NodeQueue():
         if force:
             self.nodes.append(candidate_node)
             return True
-        else:
-            # If node is already in node queue, then add the parent to the list
-            # of encountered points in the node
-            for other in self.nodes:
-                if other == candidate_node:
-                    # If checking that the parent is also the same (and from the same direction)
-                    if check_parent:
-                        if (other.parent == candidate_node.parent) and (other.axis_var == candidate_node.axis_var) and (other.axis_direction == candidate_node.axis_direction):
-                            return False
-                    else:
-                        other.encountered_points.append(candidate_node.parent)
-                        return False
-            else:
-                self.nodes.append(candidate_node)
-                return True
+        for other in self.nodes:
+            # The other exits of a starting point are not searched, so a starting point does not replace the node that has
+            # the same composition sets
+            is_starting_point = other.exit_hint == ExitHint.POINT_IS_EXIT and candidate_node.exit_hint == ExitHint.NORMAL
+            if is_starting_point or other != candidate_node:
+                continue
+            if not check_parent:
+                other.encountered_points.append(candidate_node.parent)
+                return False
+            # The parent must also be the same, and from the same direction
+            if (other.parent == candidate_node.parent) and (other.axis_var == candidate_node.axis_var) and (other.axis_direction == candidate_node.axis_direction):
+                return False
+        self.nodes.append(candidate_node)
+        return True
 
     def get_next_node(self):
         if len(self.nodes) > self._current_node_index:
